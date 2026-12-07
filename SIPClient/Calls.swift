@@ -59,6 +59,7 @@ final class VoiceCall: ObservableObject {
     private var registration: CheckedContinuation<Void, Error>?
     private var call: Call?
     private var attempt: UUID?
+    private var connectedAt: ContinuousClock.Instant?
     private var audioActive = false
     private var rooms = [String: ChatRoom]()
     private var outgoing = [UUID: (ChatMessage, ChatMessageDelegateStub)]()
@@ -395,6 +396,11 @@ final class VoiceCall: ObservableObject {
         } catch { finish(.failed, error: AppLanguage.text("通话已关闭，未收到挂断确认。")) }
     }
 
+    var connectedSeconds: Int64 {
+        guard let connectedAt else { return 0 }
+        return max(0, connectedAt.duration(to: .now).components.seconds)
+    }
+
     func toggleMute() {
         guard phase == .connected, let core else { return }
         muted.toggle()
@@ -436,7 +442,9 @@ final class VoiceCall: ObservableObject {
         case .OutgoingRinging, .OutgoingEarlyMedia:
             if phase == .connecting { phase = .ringing }
         case .Connected, .StreamsRunning:
-            if phase != .ending { phase = .connected }
+            guard phase != .ending else { return }
+            if connectedAt == nil { connectedAt = .now }
+            phase = .connected
         case .Error:
             let message: String
             switch eventCall.reason {
@@ -463,6 +471,7 @@ final class VoiceCall: ObservableObject {
     private func resetCall() {
         attempt = nil
         call = nil
+        connectedAt = nil
         if audioActive {
             try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
             audioActive = false

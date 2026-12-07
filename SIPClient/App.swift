@@ -1121,7 +1121,20 @@ private struct CallControls: View {
                 .font(.system(size: 40, weight: .medium))
                 .lineLimit(1)
                 .minimumScaleFactor(0.5)
-            Text(voiceCall.phase.label).foregroundStyle(.secondary)
+            VStack(spacing: 8) {
+                Text(voiceCall.phase.label).foregroundStyle(.secondary)
+                if voiceCall.phase == .connected {
+                    TimelineView(.periodic(from: .now, by: 1)) { _ in
+                        let seconds = voiceCall.connectedSeconds
+                        let style = Duration.TimeFormatStyle(
+                            pattern: seconds >= 3600 ? .hourMinuteSecond : .minuteSecond(padMinuteToLength: 2),
+                            locale: AppLanguage.formattingLocale
+                        )
+                        Text(Duration.seconds(seconds), format: style)
+                            .font(.title2.monospacedDigit())
+                    }
+                }
+            }
             if voiceCall.phase == .incoming {
                 HStack(spacing: 20) {
                     Button(AppLanguage.text("拒接"), systemImage: "phone.down.fill") { voiceCall.hangUp() }
