@@ -1,0 +1,1395 @@
+import PhotosUI
+import QuickLook
+import Security
+import SwiftUI
+import UniformTypeIdentifiers
+
+@main
+struct ExtensionApp: App {
+    @StateObject private var model = PhoneModel()
+
+    var body: some Scene {
+        WindowGroup {
+            if model.account != nil {
+                Dashboard(model: model)
+            } else {
+                Login(model: model)
+            }
+        }
+    }
+}
+
+enum DeliveryState: Int, Codable, Comparable {
+    case submitted, received, read
+
+    static func < (lhs: Self, rhs: Self) -> Bool { lhs.rawValue < rhs.rawValue }
+
+    var symbol: String {
+        switch self {
+        case .submitted: "checkmark"
+        case .received: "checkmark.circle"
+        case .read: "checkmark.circle.fill"
+        }
+    }
+
+    var label: String {
+        switch self {
+        case .submitted: "已投送"
+        case .received: "已接收"
+        case .read: "已读"
+        }
+    }
+}
+
+private struct TrackedMessage {
+    static let prefix = "SIPCLIENT-MESSAGE:"
+    let id: UUID
+    let text: String
+
+    var body: String { Self.prefix + id.uuidString + ":" + text }
+
+    init(id: UUID, text: String) {
+        self.id = id
+        self.text = text
+    }
+
+    init?(_ body: String) {
+        guard body.hasPrefix(Self.prefix) else { return nil }
+        let payload = body.dropFirst(Self.prefix.count)
+        let idLength = 36
+        guard payload.count > idLength, let id = UUID(uuidString: String(payload.prefix(idLength))),
+              payload.dropFirst(idLength).first == ":" else { return nil }
+        self.init(id: id, text: String(payload.dropFirst(idLength + 1)))
+    }
+}
+
+private struct MessageReceipt {
+    static let prefix = "SIPCLIENT-RECEIPT:"
+    let id: UUID
+    let state: DeliveryState
+
+    var body: String { Self.prefix + id.uuidString + ":" + String(state.rawValue) }
+
+    init(id: UUID, state: DeliveryState) {
+        self.id = id
+        self.state = state
+    }
+
+    init?(_ body: String) {
+        guard body.hasPrefix(Self.prefix) else { return nil }
+        let fields = body.dropFirst(Self.prefix.count).split(separator: ":")
+        guard fields.count == 2, let id = UUID(uuidString: String(fields[0])),
+              let value = Int(fields[1]), let state = DeliveryState(rawValue: value),
+              state > .submitted else { return nil }
+        self.init(id: id, state: state)
+    }
+}
+
+struct OutgoingMessage: Codable, Identifiable {
+    var id = UUID()
+    let recipient: String
+    let text: String
+    let sentAt: Date
+    let status: Int
+    var incoming: Bool? = nil
+    var attachment: ChatAttachment? = nil
+    var delivery: DeliveryState? = nil
+    var remoteID: UUID? = nil
+    var acknowledged: DeliveryState? = nil
+    var cpimID: String? = nil
+    var dispositions: Set<String>? = nil
+
+    var isUnread: Bool { incoming == true && delivery == .received }
+
+    var receiptDue: DeliveryState? {
+        guard incoming == true, remoteID != nil || cpimID != nil else { return nil }
+        let state = delivery ?? .received
+        let requested: DeliveryState
+        if let dispositions {
+            if state == .read, dispositions.contains("display") { requested = .read }
+            else if dispositions.contains("positive-delivery") { requested = .received }
+            else { return nil }
+        } else {
+            requested = state
+        }
+        return requested > (acknowledged ?? .submitted) ? requested : nil
+    }
+
+    var summary: String { attachment.map { "[\($0.kind.label)] \($0.name)" } ?? text }
+}
+
+@MainActor
+final class PhoneModel: ObservableObject {
+    @Published private(set) var account: SIPAccount?
+    @Published private(set) var sending = false
+    @Published private(set) var connecting = false
+    @Published private(set) var history: [OutgoingMessage] = []
+    @Published private(set) var typingPeers = Set<String>()
+
+    var unreadByConversation: [String: Int] {
+        history.reduce(into: [:]) { counts, message in
+            if message.isUnread { counts[message.recipient, default: 0] += 1 }
+        }
+    }
+    @Published var error: String?
+    @Published var uploadToken = ""
+    @AppStorage("attachmentServer") var attachmentServer = ""
+
+    var attachmentService: AttachmentService? {
+        AttachmentService(address: attachmentServer, token: uploadToken)
+    }
+    let voice = VoiceCall()
+    private var client: VoiceCall?
+    private var receiptTask: Task<Void, Never>?
+    private var visibleConversation: String?
+    private var inFlight: (id: UUID, recipient: String, state: DeliveryState)?
+
+    private func historyKey(_ account: SIPAccount) -> String {
+        "messages.\(account.user)@\(account.host):\(account.port)"
+    }
+
+    func login(host: String, port: UInt16, user: String, password: String) async -> Bool {
+        guard !connecting else { return false }
+        connecting = true
+        defer { connecting = false }
+        let candidate = SIPAccount(host: host, port: port, user: user, password: password)
+        let transport = voice
+        do {
+            try await transport.start(account: candidate)
+            client = transport
+            account = candidate
+            history = UserDefaults.standard.data(forKey: historyKey(candidate))
+                .flatMap { try? JSONDecoder().decode([OutgoingMessage].self, from: $0) } ?? []
+            transport.onMessage = { [weak self] sender, text, id, contentType in
+                self?.receive(from: sender, text: text, id: id, contentType: contentType)
+            }
+            transport.onTyping = { [weak self] sender, typing in
+                if typing { self?.typingPeers.insert(sender) }
+                else { self?.typingPeers.remove(sender) }
+            }
+            transport.onReceipt = { [weak self] sender, id, state in
+                guard let self, let account = self.account else { return }
+                self.applyReceipt(id: id, state: state, from: sender, account: account)
+            }
+            flushReceipts()
+            return true
+        } catch {
+            transport.stop()
+            self.error = error.localizedDescription
+            return false
+        }
+    }
+
+    func send(to recipient: String, text: String, media: DraftMedia? = nil,
+              useCPIM: Bool = false) async -> Bool {
+        guard let client, let account, !sending else { return false }
+        sending = true
+        defer { sending = false }
+        do {
+            var attachment: ChatAttachment?
+            if let media {
+                guard let service = attachmentService else { throw AttachmentError.configuration }
+                attachment = try await service.upload(media.data, name: media.name, kind: media.kind)
+            }
+            let body = try attachment?.wireText() ?? text
+            let id = UUID()
+            inFlight = (id, recipient, .submitted)
+            defer { inFlight = nil }
+            let status: Int
+            if attachment == nil && useCPIM {
+                let cpim = CPIMMessage.text(body, id: id, from: account.identity,
+                                            to: "sip:\(recipient)@\(account.host)")
+                do {
+                    status = try await client.message(to: recipient, body: cpim, contentType: CPIMMessage.type, messageID: id)
+                } catch SIPError.response(415) {
+                    status = try await client.message(to: recipient, body: body, messageID: id)
+                }
+            } else if attachment == nil {
+                status = try await client.message(to: recipient, body: body, messageID: id)
+            } else {
+                let tracked = TrackedMessage(id: id, text: body)
+                status = try await client.message(to: recipient, body: tracked.body, messageID: id)
+            }
+            save(OutgoingMessage(id: id, recipient: recipient, text: text, sentAt: .now, status: status,
+                                 attachment: attachment, delivery: inFlight?.state), for: account)
+            return true
+        } catch {
+            self.error = error.localizedDescription
+            return false
+        }
+    }
+
+    private func receive(from sender: String, text: String, id: UUID?, contentType: String) {
+        guard let account else { return }
+        let cpim = contentType == CPIMMessage.type ? CPIMMessage(text) : nil
+        let type = cpim?.contentType ?? contentType
+        let body = cpim?.body ?? text
+        if type == CPIMMessage.notificationType {
+            if let notification = IMDN.decode(body) {
+                applyReceipt(id: notification.id, state: notification.displayed ? .read : .received,
+                             from: sender, account: account)
+            }
+            return
+        }
+        guard type == "text/plain" else { return }
+
+        let tracked = cpim == nil ? TrackedMessage(body) : nil
+        if cpim == nil, id == nil, tracked == nil, let receipt = MessageReceipt(body) {
+            applyReceipt(id: receipt.id, state: receipt.state, from: sender, account: account)
+            return
+        }
+        let remoteID = tracked?.id ?? id
+        let content = tracked?.text ?? body
+        let cpimID = cpim?.id
+        if history.contains(where: { message in
+            message.incoming == true && message.recipient == sender &&
+            ((remoteID != nil && message.remoteID == remoteID) || (cpimID != nil && message.cpimID == cpimID))
+        }) { return }
+        if visibleConversation == sender { client?.markRead(sender) }
+        typingPeers.remove(sender)
+        save(OutgoingMessage(recipient: sender, text: content, sentAt: .now, status: 200,
+                             incoming: true, attachment: ChatAttachment.decode(content),
+                             delivery: visibleConversation == sender ? .read : .received, remoteID: remoteID,
+                             cpimID: cpimID, dispositions: cpim?.dispositions), for: account)
+        flushReceipts()
+    }
+
+    private func applyReceipt(id: UUID, state: DeliveryState, from sender: String, account: SIPAccount) {
+        if let index = history.firstIndex(where: {
+            $0.incoming != true && $0.recipient == sender && $0.id == id
+        }), state > (history[index].delivery ?? .submitted) {
+            history[index].delivery = state
+            persist(for: account)
+        } else if let current = inFlight, current.id == id, current.recipient == sender,
+                  state > current.state {
+            inFlight?.state = state
+        }
+    }
+
+    func composing(to recipient: String) {
+        guard visibleConversation == recipient else { return }
+        client?.compose(to: recipient)
+    }
+
+    func showConversation(_ recipient: String) {
+        visibleConversation = recipient
+        client?.markRead(recipient)
+        guard let account else { return }
+        let unread = history.indices.filter {
+            history[$0].incoming == true && history[$0].recipient == recipient && history[$0].delivery != .read
+        }
+        for index in unread { history[index].delivery = .read }
+        if !unread.isEmpty { persist(for: account) }
+        flushReceipts()
+    }
+
+    func hideConversation(_ recipient: String) {
+        if visibleConversation == recipient { visibleConversation = nil }
+    }
+
+    private func flushReceipts() {
+        guard receiptTask == nil, history.contains(where: { $0.receiptDue != nil }),
+              let client, let account else { return }
+        receiptTask = Task { @MainActor [weak self] in
+            defer {
+                if self?.client === client { self?.receiptTask = nil }
+            }
+            var retryAfter: [UUID: Date] = [:]
+            while !Task.isCancelled, let self, self.client === client {
+                if self.sending {
+                    try? await Task.sleep(for: .milliseconds(200))
+                    continue
+                }
+                let waiting = self.history.filter { $0.receiptDue != nil }
+                guard !waiting.isEmpty else { return }
+                let now = Date.now
+                guard let message = waiting.last(where: { (retryAfter[$0.id] ?? .distantPast) <= now }),
+                      let state = message.receiptDue else {
+                    try? await Task.sleep(for: .seconds(1))
+                    continue
+                }
+                self.sending = true
+                let result: Int?
+                if let id = message.cpimID {
+                    let body = CPIMMessage.receipt(for: id, displayed: state == .read,
+                                                   from: account.identity,
+                                                   to: "sip:\(message.recipient)@\(account.host)")
+                    result = try? await client.message(to: message.recipient, body: body, contentType: CPIMMessage.type)
+                } else if let id = message.remoteID {
+                    let receipt = MessageReceipt(id: id, state: state)
+                    result = try? await client.message(to: message.recipient, body: receipt.body)
+                } else {
+                    result = nil
+                }
+                self.sending = false
+                guard !Task.isCancelled, self.client === client else { return }
+                if result != nil, let index = self.history.firstIndex(where: { $0.id == message.id }) {
+                    retryAfter.removeValue(forKey: message.id)
+                    self.history[index].acknowledged = state
+                    self.persist(for: account)
+                } else {
+                    retryAfter[message.id] = Date.now.addingTimeInterval(5)
+                }
+            }
+        }
+    }
+
+    private func save(_ message: OutgoingMessage, for account: SIPAccount) {
+        history.insert(message, at: 0)
+        persist(for: account)
+    }
+
+    private func persist(for account: SIPAccount) {
+        if let data = try? JSONEncoder().encode(history) {
+            UserDefaults.standard.set(data, forKey: historyKey(account))
+        }
+    }
+
+    func clearChatHistory() {
+        guard let account, let client, !sending else { return }
+        client.clearChatHistory()
+        history.removeAll()
+        UserDefaults.standard.removeObject(forKey: historyKey(account))
+    }
+
+    func logout() async {
+        guard let client, !sending else { return }
+        receiptTask?.cancel()
+        receiptTask = nil
+        visibleConversation = nil
+        client.onMessage = nil
+        client.onReceipt = nil
+        client.onTyping = nil
+        typingPeers.removeAll()
+        sending = true
+        client.stop()
+        self.client = nil
+        account = nil
+        uploadToken = ""
+        history = []
+        sending = false
+    }
+}
+
+private enum SavedSIPPassword {
+    private static let service = "local.sip.extensionclient.credentials"
+
+    static func load(for account: String) -> String? {
+        var query = attributes(for: account)
+        query[kSecReturnData as String] = true
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
+        var item: CFTypeRef?
+        guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess,
+              let data = item as? Data else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+
+    @discardableResult
+    static func save(_ password: String, for account: String) -> Bool {
+        guard !password.isEmpty else { return false }
+        let query = attributes(for: account)
+        let value = [kSecValueData as String: Data(password.utf8)]
+        let status = SecItemUpdate(query as CFDictionary, value as CFDictionary)
+        if status == errSecSuccess { return true }
+        guard status == errSecItemNotFound else { return false }
+        var item = query.merging(value) { original, _ in original }
+        item[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        return SecItemAdd(item as CFDictionary, nil) == errSecSuccess
+    }
+
+    private static func attributes(for account: String) -> [String: Any] {
+        [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account
+        ]
+    }
+}
+
+struct Login: View {
+    @ObservedObject var model: PhoneModel
+    @State private var host = "tt.amazonberry.win"
+    @State private var port = "5060"
+    @State private var user = "1006"
+    @State private var password = ""
+
+    private var credentialKey: String { "\(user)@\(host.lowercased()):\(port)" }
+
+    private var valid: Bool {
+        SIPAccount.validUser(user) && !password.isEmpty &&
+        (UInt16(port) ?? 0) > 0 &&
+        host.range(of: #"^[A-Za-z0-9.-]{1,253}$"#, options: .regularExpression) != nil
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("SIP 账号") {
+                    TextField("分机号", text: $user).textInputAutocapitalization(.never).autocorrectionDisabled()
+                    SecureField("密码", text: $password).textContentType(.password)
+                }
+                Section("服务器") {
+                    TextField("域名", text: $host).textInputAutocapitalization(.never).autocorrectionDisabled()
+                    TextField("UDP 端口", text: $port).keyboardType(.numberPad)
+                }
+                Section {
+                    Button {
+                        guard let serverPort = UInt16(port), valid else { return }
+                        let credentials = SIPAccount(host: host, port: serverPort, user: user, password: password)
+                        let key = credentialKey
+                        Task {
+                            if await model.login(host: credentials.host, port: credentials.port,
+                                                 user: credentials.user, password: credentials.password) {
+                                if !SavedSIPPassword.save(credentials.password, for: key) {
+                                    model.error = "已登录，但无法将密码保存到钥匙串。"
+                                }
+                                password = ""
+                            }
+                        }
+                    } label: {
+                        if model.connecting { ProgressView() }
+                        else { Text("登录").frame(maxWidth: .infinity) }
+                    }.disabled(!valid || model.connecting)
+                }
+            }
+            .navigationTitle("分机登录")
+            .task(id: credentialKey) {
+                #if DEBUG
+                if credentialKey == "1006@tt.amazonberry.win:5060",
+                   let initialPassword = getenv("SIP_INITIAL_PASSWORD") {
+                    let initial = String(cString: initialPassword)
+                    unsetenv("SIP_INITIAL_PASSWORD")
+                    if SavedSIPPassword.save(initial, for: credentialKey) {
+                        password = initial
+                        return
+                    }
+                }
+                #endif
+                password = SavedSIPPassword.load(for: credentialKey) ?? ""
+            }
+            .sipError(model)
+        }
+    }
+}
+
+private enum Page: Hashable { case contacts, phone, messages, settings }
+
+private enum HistoryDeletion: String, Identifiable {
+    case chats, calls
+
+    var id: Self { self }
+    var title: String { self == .chats ? "清空聊天记录" : "清空通话记录" }
+}
+
+struct Dashboard: View {
+    @ObservedObject var model: PhoneModel
+    @AppStorage(SIPContact.storageKey) private var savedContacts = Data()
+    @State private var tab = Page.messages
+    @State private var conversations: [String] = []
+    @State private var composing = false
+    @State private var recipient = ""
+    @State private var showCall = false
+    @State private var historyToDelete: HistoryDeletion?
+
+    var body: some View {
+        let unread = model.unreadByConversation
+        let totalUnread = unread.values.reduce(0, +)
+        let contacts = SIPContact.byRecipient(savedContacts, account: model.account)
+        return TabView(selection: $tab) {
+            NavigationStack {
+                ContactsPage(account: model.account, dial: dialContact, openMessages: openConversation)
+            }.tabItem { Label("通讯录", systemImage: "person.crop.rectangle") }.tag(Page.contacts)
+
+            NavigationStack {
+                PhonePage(voiceCall: model.voice, isSelected: tab == .phone, contacts: contacts, openMessages: openConversation)
+            }.tabItem { Label("电话", systemImage: "phone") }.tag(Page.phone)
+
+            NavigationStack(path: $conversations) {
+                List(recentConversations) { message in
+                    Button {
+                        conversations.append(message.recipient)
+                    } label: {
+                        let unreadCount = unread[message.recipient, default: 0]
+                        let contact = contacts[message.recipient]
+                        HStack(spacing: 12) {
+                            ContactAvatar(data: contact?.avatar, size: 36)
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack {
+                                    Text(contact?.displayName(fallback: message.recipient) ?? message.recipient)
+                                        .font(.headline.weight(unreadCount > 0 ? .bold : .semibold))
+                                        .lineLimit(1)
+                                    Spacer()
+                                    Text(message.sentAt.formatted(.relative(presentation: .named)))
+                                        .font(.caption).foregroundStyle(.secondary)
+                                }
+                                HStack(spacing: 8) {
+                                    Text(message.summary)
+                                        .fontWeight(unreadCount > 0 ? .bold : .regular)
+                                        .lineLimit(1)
+                                        .foregroundStyle(.secondary)
+                                    Spacer(minLength: 0)
+                                    if unreadCount > 0 {
+                                        Text(unreadCount.formatted())
+                                            .font(.caption.weight(.semibold))
+                                            .foregroundStyle(.white)
+                                            .padding(.horizontal, 7)
+                                            .frame(minWidth: 20, minHeight: 20)
+                                            .background(Color.red, in: Capsule())
+                                            .accessibilityLabel("\(unreadCount) 条未读消息")
+                                    }
+                                    if message.incoming != true {
+                                        DeliveryStatusIcon(state: message.delivery ?? .submitted)
+                                            .font(.caption)
+                                    }
+                                }
+                            }
+                        }
+                        .padding(.vertical, 4)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+                .overlay {
+                    if recentConversations.isEmpty {
+                        ContentUnavailableView {
+                            Label("暂无聊天记录", systemImage: "bubble.left.and.bubble.right")
+                        } actions: {
+                            Button("新建聊天") { startConversation() }
+                        }
+                    }
+                }
+                .navigationTitle("信息")
+                .toolbar {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button("新建聊天", systemImage: "square.and.pencil") { startConversation() }
+                    }
+                }
+                .navigationDestination(for: String.self) { destination in
+                    Conversation(model: model, recipient: destination, contact: contacts[destination])
+                }
+                .sheet(isPresented: $composing) {
+                    NavigationStack {
+                        Form {
+                            TextField("好友分机号", text: $recipient)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                                .onSubmit { createConversation() }
+                        }
+                        .navigationTitle("新建聊天")
+                        .navigationBarTitleDisplayMode(.inline)
+                        .toolbar {
+                            ToolbarItem(placement: .cancellationAction) {
+                                Button("取消") { composing = false }
+                            }
+                            ToolbarItem(placement: .confirmationAction) {
+                                Button("打开") { createConversation() }.disabled(!SIPAccount.validUser(recipient))
+                            }
+                        }
+                    }
+                    .presentationDetents([.medium])
+                }
+            }
+            .tabItem { Label("信息", systemImage: "message") }
+            .badge(totalUnread)
+            .tag(Page.messages)
+
+            NavigationStack {
+                Form {
+                    if let account = model.account {
+                        LabeledContent("分机", value: account.user)
+                        LabeledContent("服务器", value: account.host)
+                        LabeledContent("传输", value: "UDP \(account.port)")
+                    }
+                    Section("附件服务") {
+                        TextField("HTTPS 服务地址", text: $model.attachmentServer)
+                            .keyboardType(.URL)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                        SecureField("上传令牌", text: $model.uploadToken)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                    }
+                    Section("本机记录") {
+                        Button("清空聊天记录", role: .destructive) { historyToDelete = .chats }
+                            .disabled(model.sending)
+                        Button("清空通话记录", role: .destructive) { historyToDelete = .calls }
+                            .disabled(model.voice.phase.active)
+                    }
+
+                    Button("退出登录", role: .destructive) {
+                        Task { await model.logout() }
+                    }.disabled(model.sending)
+                }
+                .navigationTitle("设置")
+                .alert(item: $historyToDelete) { deletion in
+                    Alert(
+                        title: Text(deletion.title),
+                        message: Text("将删除当前 SIP 账号在这台设备上的对应记录，删除后无法恢复。"),
+                        primaryButton: .destructive(Text("清空")) {
+                            switch deletion {
+                            case .chats: model.clearChatHistory()
+                            case .calls:
+                                if !model.voice.phase.active { model.voice.clearRecentCalls() }
+                            }
+                        },
+                        secondaryButton: .cancel(Text("取消"))
+                    )
+                }
+            }.tabItem { Label("设置", systemImage: "gearshape") }.tag(Page.settings)
+        }
+        .onReceive(model.voice.$phase) { phase in
+            if phase == .incoming {
+                if tab == .phone { return }
+                showCall = true
+            }
+        }
+        .fullScreenCover(isPresented: $showCall) {
+            NavigationStack {
+                CallControls(voiceCall: model.voice, contact: contacts[model.voice.number]) {
+                    model.voice.reset()
+                    showCall = false
+                }
+                .navigationTitle("语音通话")
+                .navigationBarTitleDisplayMode(.inline)
+            }
+            .interactiveDismissDisabled()
+        }
+        .sipError(model)
+    }
+
+    private var recentConversations: [OutgoingMessage] {
+        var recipients = Set<String>()
+        return model.history.filter { recipients.insert($0.recipient).inserted }
+    }
+
+    private func startConversation() {
+        recipient = ""
+        composing = true
+    }
+
+    private func createConversation() {
+        guard SIPAccount.validUser(recipient) else { return }
+        composing = false
+        openConversation(recipient)
+    }
+
+    private func dialContact(_ number: String) {
+        guard model.voice.phase == .idle, VoiceCall.canDial(number) else { return }
+        showCall = true
+        Task { await model.voice.dial(number) }
+    }
+
+    private func openConversation(_ number: String) {
+        conversations = [number]
+        tab = .messages
+    }
+}
+
+private struct PhonePage: View {
+    @ObservedObject var voiceCall: VoiceCall
+    let isSelected: Bool
+    let contacts: [String: SIPContact]
+    let openMessages: (String) -> Void
+    @State private var showingDialPad = false
+    @State private var selectedNumber: String?
+
+    var body: some View {
+        List(voiceCall.recentCalls) { call in
+            let contact = contacts[call.number]
+            HStack(spacing: 12) {
+                Button {
+                    selectedNumber = call.number
+                } label: {
+                    HStack(spacing: 12) {
+                        ContactAvatar(data: contact?.avatar, size: 38)
+
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack(spacing: 6) {
+                                Text(contact?.displayName(fallback: call.number) ?? call.number)
+                                    .font(.headline)
+                                    .lineLimit(1)
+                                if let contact, !contact.name.isEmpty, contact.name != call.number {
+                                    Text(call.number).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                }
+                            }
+                            CallTimeLabel(call: call)
+                        }
+                        Spacer(minLength: 4)
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityHint("打开通话详情")
+
+                Button {
+                    dial(call.number)
+                } label: {
+                    Image(systemName: "phone.fill")
+                        .font(.body.weight(.semibold))
+                        .frame(width: 44, height: 44)
+                        .background(.tint.opacity(0.12), in: Circle())
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel("回拨 \(call.number)")
+                .disabled(voiceCall.phase != .idle || !VoiceCall.canDial(call.number))
+            }
+            .padding(.vertical, 4)
+        }
+        .overlay {
+            if voiceCall.recentCalls.isEmpty {
+                ContentUnavailableView("暂无通话记录", systemImage: "phone")
+            }
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            HStack {
+                Spacer()
+                Button {
+                    showingDialPad = true
+                } label: {
+                    Image(systemName: "circle.grid.3x3.fill")
+                        .font(.title2.weight(.semibold))
+                        .frame(width: 54, height: 46)
+                }
+                .buttonStyle(.borderedProminent)
+                .buttonBorderShape(.circle)
+                .accessibilityLabel("打开拨号键盘")
+            }
+            .padding(.horizontal, 20)
+            .padding(.bottom, 8)
+        }
+        .navigationTitle("电话")
+        .navigationDestination(item: $selectedNumber) { number in
+            CallDetails(
+                voiceCall: voiceCall,
+                number: number,
+                contact: contacts[number],
+                dial: { dial(number) },
+                openMessages: { openMessages(number) }
+            )
+        }
+        .onChange(of: voiceCall.phase) { _, phase in
+            if phase == .incoming && isSelected { showingDialPad = true }
+        }
+        .sheet(isPresented: $showingDialPad) {
+            NavigationStack { DialPad(voiceCall: voiceCall, contacts: contacts) }
+        }
+    }
+
+    private func dial(_ number: String) {
+        guard voiceCall.phase == .idle, VoiceCall.canDial(number) else { return }
+        showingDialPad = true
+        Task { await voiceCall.dial(number) }
+    }
+}
+
+private struct CallTimeLabel: View {
+    let call: RecentCall
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: call.icon)
+                .fontWeight(.semibold)
+                .foregroundStyle(call.connected ? .green : .red)
+                .accessibilityLabel(call.direction + (call.connected ? "，已接通" : "，未接通"))
+            Text(call.startedAt.shortCommunicationTime)
+                .foregroundStyle(.secondary)
+        }
+        .font(.caption)
+    }
+}
+
+private struct CallDetails: View {
+    @ObservedObject var voiceCall: VoiceCall
+    let number: String
+    let contact: SIPContact?
+    let dial: () -> Void
+    let openMessages: () -> Void
+
+    private var calls: [RecentCall] { voiceCall.recentCalls.filter { $0.number == number } }
+
+    var body: some View {
+        List {
+            Section {
+                VStack(spacing: 8) {
+                    ContactAvatar(data: contact?.avatar, size: 64)
+                    Text(contact?.displayName(fallback: number) ?? number)
+                        .font(.title2.weight(.semibold))
+                    if let contact, !contact.name.isEmpty, contact.name != number {
+                        Text(number).font(.subheadline).foregroundStyle(.secondary)
+                    }
+                    if let address = calls.first?.address {
+                        Text(address)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .textSelection(.enabled)
+                    }
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 12)
+
+                HStack(spacing: 12) {
+                    Button(action: dial) {
+                        Label("通话", systemImage: "phone")
+                            .frame(maxWidth: .infinity, minHeight: 32)
+                    }
+                    .disabled(voiceCall.phase != .idle || !VoiceCall.canDial(number))
+
+                    Button(action: openMessages) {
+                        Label("信息", systemImage: "message")
+                            .frame(maxWidth: .infinity, minHeight: 32)
+                    }
+                    .disabled(!SIPAccount.validUser(number))
+                }
+                .buttonStyle(.bordered)
+            }
+
+            if let contact, !contact.company.isEmpty || !contact.title.isEmpty || !contact.notes.isEmpty {
+                Section("好友资料") {
+                    if !contact.company.isEmpty { LabeledContent("公司", value: contact.company) }
+                    if !contact.title.isEmpty { LabeledContent("职位", value: contact.title) }
+                    if !contact.notes.isEmpty { LabeledContent("备注", value: contact.notes) }
+                }
+            }
+
+            Section("通话记录") {
+                ForEach(calls) { call in
+                    HStack {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(call.direction).font(.headline)
+                            CallTimeLabel(call: call)
+                        }
+                        Spacer()
+                        Text(durationLabel(for: call))
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                    .accessibilityElement(children: .combine)
+                }
+            }
+        }
+        .navigationTitle("号码详情")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func durationLabel(for call: RecentCall) -> String {
+        guard call.connected else { return "未接通" }
+        return Duration.seconds(call.duration)
+            .formatted(.time(pattern: call.duration >= 3600 ? .hourMinuteSecond : .minuteSecond))
+    }
+}
+
+private struct DialPad: View {
+    @ObservedObject var voiceCall: VoiceCall
+    let contacts: [String: SIPContact]
+    @Environment(\.dismiss) private var dismiss
+    @State private var number = ""
+
+    private let keys = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "*", "0", "#"]
+    private let columns = Array(repeating: GridItem(.flexible(), spacing: 12), count: 3)
+
+    var body: some View {
+        ScrollView {
+            VStack(spacing: 20) {
+                if voiceCall.phase != .idle {
+                    CallControls(voiceCall: voiceCall, contact: contacts[voiceCall.number]) {
+                        voiceCall.reset()
+                        if number.isEmpty { dismiss() }
+                    }
+                } else {
+                    keypad
+                }
+            }
+            .frame(maxWidth: 340)
+            .padding(24)
+            .frame(maxWidth: .infinity)
+        }
+        .navigationTitle(voiceCall.phase == .idle ? "拨号键盘" : "语音通话")
+        .navigationBarTitleDisplayMode(.inline)
+        .interactiveDismissDisabled(voiceCall.phase.active)
+        .onDisappear { voiceCall.reset() }
+        .toolbar {
+            ToolbarItem(placement: .cancellationAction) {
+                Button("关闭") {
+                    voiceCall.reset()
+                    dismiss()
+                }.disabled(voiceCall.phase.active)
+            }
+        }
+        .alert("语音通话", isPresented: Binding(get: { voiceCall.error != nil }, set: { if !$0 { voiceCall.error = nil } })) {
+            Button("好", role: .cancel) { voiceCall.error = nil }
+        } message: {
+            Text(voiceCall.error ?? "")
+        }
+    }
+
+    private var keypad: some View {
+        VStack(spacing: 20) {
+            Text(number.isEmpty ? "输入分机号" : number)
+                .font(number.isEmpty ? .title2 : .system(size: 40, weight: .medium, design: .monospaced))
+                .foregroundStyle(number.isEmpty ? .secondary : .primary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.5)
+                .frame(maxWidth: .infinity, minHeight: 52)
+                .accessibilityLabel("分机号")
+                .accessibilityValue(number.isEmpty ? "未输入" : number)
+
+            LazyVGrid(columns: columns, spacing: 12) {
+                ForEach(keys, id: \.self) { key in
+                    Button {
+                        if number.count < 32 { number.append(key) }
+                    } label: {
+                        Text(key)
+                            .font(.system(size: 28, weight: .medium))
+                            .frame(maxWidth: .infinity, minHeight: 58)
+                            .background(Color(uiColor: .secondarySystemFill), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(number.count >= 32)
+                }
+            }
+
+            HStack(spacing: 12) {
+                Button(action: call) {
+                    Label("拨号", systemImage: "phone.fill")
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(.green)
+                .disabled(number.isEmpty)
+
+                Button {
+                    if !number.isEmpty { number.removeLast() }
+                } label: {
+                    Image(systemName: "delete.left")
+                        .frame(minWidth: 44, minHeight: 44)
+                }
+                .accessibilityLabel("删除末位")
+                .disabled(number.isEmpty)
+            }
+
+        }
+    }
+
+    private func call() {
+        let destination = number
+        Task { await voiceCall.dial(destination) }
+    }
+}
+
+private struct CallControls: View {
+    @ObservedObject var voiceCall: VoiceCall
+    let contact: SIPContact?
+    let close: () -> Void
+
+    var body: some View {
+        VStack(spacing: 24) {
+            if let contact { ContactAvatar(data: contact.avatar, size: 64) }
+            Text(contact?.displayName(fallback: voiceCall.number) ?? voiceCall.number)
+                .font(.system(size: 40, weight: .medium))
+                .lineLimit(1)
+                .minimumScaleFactor(0.5)
+            Text(voiceCall.phase.label).foregroundStyle(.secondary)
+            if voiceCall.phase == .incoming {
+                HStack(spacing: 20) {
+                    Button("拒接", systemImage: "phone.down.fill") { voiceCall.hangUp() }
+                        .buttonStyle(.borderedProminent).tint(.red)
+                    Button("接听", systemImage: "phone.fill") { Task { await voiceCall.answer() } }
+                        .buttonStyle(.borderedProminent).tint(.green)
+                }
+            } else if voiceCall.phase.active {
+                HStack(spacing: 24) {
+                    Button(voiceCall.muted ? "取消静音" : "静音",
+                           systemImage: voiceCall.muted ? "mic.slash.fill" : "mic") {
+                        voiceCall.toggleMute()
+                    }
+                    Button(voiceCall.speaker ? "关闭扬声器" : "扬声器",
+                           systemImage: voiceCall.speaker ? "speaker.wave.3.fill" : "speaker.wave.2") {
+                        voiceCall.toggleSpeaker()
+                    }
+                }
+                .buttonStyle(.bordered)
+                .disabled(voiceCall.phase != .connected)
+                Button("挂断", systemImage: "phone.down.fill") { voiceCall.hangUp() }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.red)
+                    .disabled(voiceCall.phase == .ending)
+            } else {
+                Button("关闭", action: close).buttonStyle(.borderedProminent)
+            }
+            if let error = voiceCall.error { Text(error).font(.footnote).foregroundStyle(.secondary) }
+        }
+        .padding(24)
+    }
+}
+
+struct DraftMedia {
+    let name: String
+    let kind: MediaKind
+    let data: Data
+}
+
+struct Conversation: View {
+    @ObservedObject var model: PhoneModel
+    let recipient: String
+    let contact: SIPContact?
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var draft = ""
+    @State private var showingEmoji = false
+    @State private var importingFile = false
+    @State private var choosingPhoto = false
+    @State private var selectedPhoto: PhotosPickerItem?
+    @State private var pendingMedia: DraftMedia?
+    @State private var loadingPhoto = false
+    @State private var recordingTask: Task<Void, Never>?
+    @State private var startingRecorder = false
+    @StateObject private var recorder = VoiceRecorder()
+
+    private let emoji = ["😀", "😂", "😊", "😍", "🤔", "😢", "😅", "👍", "👏", "🙏", "❤️", "🎉", "👋", "👌", "🔥", "✅"]
+
+    @AppStorage("cpimEnabledConversations") private var cpimEnabledConversations = ""
+    @State private var confirmCPIM = false
+
+    private var conversationKey: String {
+        guard let account = model.account else { return recipient }
+        return "\(account.user)@\(account.host):\(account.port)/\(recipient)"
+    }
+
+    private var useCPIM: Bool {
+        cpimEnabledConversations.split(separator: ",").contains(Substring(conversationKey))
+    }
+
+    private func setCPIM(_ enabled: Bool) {
+        var entries = Set(cpimEnabledConversations.split(separator: ",").map(String.init))
+        if enabled { entries.insert(conversationKey) }
+        else { entries.remove(conversationKey) }
+        cpimEnabledConversations = entries.sorted().joined(separator: ",")
+    }
+
+    private var messages: [OutgoingMessage] {
+        model.history.filter { $0.recipient == recipient }.reversed()
+    }
+
+    var body: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                if messages.isEmpty {
+                    ContentUnavailableView("暂无聊天记录", systemImage: "message")
+                }
+                LazyVStack(alignment: .trailing, spacing: 10) {
+                    ForEach(messages) { message in
+                        MessageBubble(model: model, message: message)
+                        .id(message.id)
+                    }
+                }.padding()
+            }
+            .defaultScrollAnchor(.bottom)
+            .scrollDismissesKeyboard(.interactively)
+            .onChange(of: messages.last?.id) { _, id in
+                if let id { withAnimation { proxy.scrollTo(id, anchor: .bottom) } }
+            }
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            VStack(spacing: 0) {
+                if model.typingPeers.contains(recipient) {
+                    Text("对方正在输入…")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 14)
+                        .padding(.top, 8)
+                }
+                if showingEmoji {
+                    ScrollView(.horizontal) {
+                        HStack(spacing: 4) {
+                            ForEach(emoji, id: \.self) { symbol in
+                                Button {
+                                    draft.append(symbol)
+                                } label: {
+                                    Text(symbol)
+                                        .font(.title2)
+                                        .frame(width: 44, height: 44)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .padding(.horizontal)
+                    }
+                    .scrollIndicators(.hidden)
+                }
+                if let media = pendingMedia {
+                    HStack {
+                        Label(media.name, systemImage: media.kind.icon)
+                            .lineLimit(1)
+                        Spacer()
+                        Button("移除附件", systemImage: "xmark.circle.fill") {
+                            pendingMedia = nil
+                        }
+                        .labelStyle(.iconOnly)
+                        .disabled(model.sending)
+                    }
+                    .padding(.horizontal)
+                    .padding(.top, 8)
+                }
+                HStack(alignment: .bottom, spacing: 4) {
+                    if recorder.recording {
+                        Button("完成录音", systemImage: "stop.circle.fill") { finishRecording() }
+                            .tint(.red)
+                            .padding(.horizontal, 8)
+                            .frame(height: 44)
+                        Spacer()
+                    } else {
+                        Menu {
+                            Button("图片", systemImage: "photo") { choosingPhoto = true }
+                            Button("文件", systemImage: "doc") { importingFile = true }
+                            Button("录制语音", systemImage: "mic") { beginRecording() }
+                        } label: {
+                            Image(systemName: "plus.circle").font(.title2).frame(width: 44, height: 44)
+                        }
+                        .accessibilityLabel("添加附件")
+                        .disabled(model.sending || loadingPhoto || startingRecorder)
+
+                        Button {
+                            showingEmoji.toggle()
+                        } label: {
+                            Image(systemName: showingEmoji ? "face.smiling.fill" : "face.smiling")
+                                .font(.title2)
+                                .frame(width: 44, height: 44)
+                        }
+                        .accessibilityLabel(showingEmoji ? "收起表情" : "选择表情")
+
+                        TextField("输入消息", text: $draft, axis: .vertical)
+                            .lineLimit(1...5)
+                            .textFieldStyle(.roundedBorder)
+                            .padding(.vertical, 6)
+
+                        Button(action: send) {
+                            Image(systemName: "arrow.up.circle.fill")
+                                .font(.system(size: 30))
+                                .frame(width: 44, height: 44)
+                        }
+                        .accessibilityLabel("发送")
+                        .disabled(model.sending || loadingPhoto || startingRecorder ||
+                                  (pendingMedia == nil && draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
+                    }
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+            }
+            .background(.bar)
+        }
+        .navigationTitle(contact?.displayName(fallback: recipient) ?? recipient)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar(.hidden, for: .tabBar)
+        .toolbar {
+            if let contact {
+                ToolbarItem(placement: .principal) {
+                    HStack(spacing: 6) {
+                        ContactAvatar(data: contact.avatar, size: 26)
+                        Text(contact.displayName(fallback: recipient)).font(.headline).lineLimit(1)
+                    }
+                }
+            }
+            ToolbarItem(placement: .topBarTrailing) {
+                Menu("消息选项", systemImage: "ellipsis.circle") {
+                    if useCPIM {
+                        Button("关闭标准回执", systemImage: "text.bubble") { setCPIM(false) }
+                    } else {
+                        Button("启用标准回执", systemImage: "checkmark.bubble") { confirmCPIM = true }
+                    }
+                }
+            }
+        }
+        .confirmationDialog("启用标准回执？", isPresented: $confirmCPIM, titleVisibility: .visible) {
+            Button("启用") { setCPIM(true) }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("只有确认对方客户端支持 CPIM 时才启用。否则对方可能看到消息封装内容。")
+        }
+        .photosPicker(isPresented: $choosingPhoto, selection: $selectedPhoto, matching: .images)
+        .onChange(of: selectedPhoto) { _, photo in
+            guard let photo else { return }
+            loadPhoto(photo)
+        }
+        .fileImporter(isPresented: $importingFile, allowedContentTypes: [.item]) { result in
+            do {
+                let url = try result.get()
+                let accessed = url.startAccessingSecurityScopedResource()
+                defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+                try stageFile(url, kind: .file, name: url.lastPathComponent)
+            } catch {
+                if (error as NSError).code != NSUserCancelledError {
+                    model.error = error.localizedDescription
+                }
+            }
+        }
+        .onChange(of: draft) { _, value in
+            if scenePhase == .active, !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                model.composing(to: recipient)
+            }
+        }
+        .onAppear {
+            if scenePhase == .active { model.showConversation(recipient) }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { model.showConversation(recipient) }
+            else { model.hideConversation(recipient) }
+        }
+        .onDisappear {
+            model.hideConversation(recipient)
+            recordingTask?.cancel()
+            if let recording = recorder.stop() { try? FileManager.default.removeItem(at: recording) }
+        }
+    }
+
+    private func loadPhoto(_ photo: PhotosPickerItem) {
+        loadingPhoto = true
+        Task {
+            defer {
+                selectedPhoto = nil
+                loadingPhoto = false
+            }
+            do {
+                guard let data = try await photo.loadTransferable(type: Data.self) else { throw AttachmentError.size }
+                let suffix = photo.supportedContentTypes.first?.preferredFilenameExtension ?? "jpg"
+                try stage(data, name: "图片.\(suffix)", kind: .image)
+            } catch { model.error = error.localizedDescription }
+        }
+    }
+
+    private func beginRecording() {
+        startingRecorder = true
+        recordingTask = Task {
+            defer { startingRecorder = false }
+            do { try await recorder.start() }
+            catch is CancellationError { }
+            catch { model.error = error.localizedDescription }
+        }
+    }
+
+    private func finishRecording() {
+        guard let url = recorder.stop() else { return }
+        defer { try? FileManager.default.removeItem(at: url) }
+        do { try stageFile(url, kind: .voice, name: "语音消息.m4a") }
+        catch { model.error = error.localizedDescription }
+    }
+
+    private func stageFile(_ url: URL, kind: MediaKind, name: String) throws {
+        let metadata = try url.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey])
+        guard metadata.isRegularFile == true, let size = metadata.fileSize,
+              size > 0, size <= AttachmentService.maxSize else { throw AttachmentError.size }
+        try stage(Data(contentsOf: url), name: name, kind: kind)
+    }
+
+    private func stage(_ data: Data, name: String, kind: MediaKind) throws {
+        guard !data.isEmpty, data.count <= AttachmentService.maxSize else { throw AttachmentError.size }
+        pendingMedia = DraftMedia(name: name, kind: kind, data: data)
+    }
+
+    private func send() {
+        let original = draft
+        let body = original.trimmingCharacters(in: .whitespacesAndNewlines)
+        let media = pendingMedia
+        let standardReceipts = useCPIM
+        Task {
+            if await model.send(to: recipient, text: body, media: media, useCPIM: standardReceipts) {
+                if media != nil { pendingMedia = nil }
+                else if draft == original { draft = "" }
+            }
+        }
+    }
+}
+
+private struct DeliveryStatusIcon: View {
+    let state: DeliveryState
+
+    var body: some View {
+        Image(systemName: state.symbol)
+            .foregroundStyle(state == .read ? Color.accentColor : .secondary)
+            .accessibilityLabel(Text(state.label))
+    }
+}
+
+private struct MessageBubble: View {
+    @ObservedObject var model: PhoneModel
+    let message: OutgoingMessage
+    @State private var preview: URL?
+    @State private var downloading = false
+
+    private var incoming: Bool { message.incoming == true }
+
+    var body: some View {
+        VStack(alignment: incoming ? .leading : .trailing, spacing: 3) {
+            Group {
+                if let attachment = message.attachment {
+                    Button { open(attachment) } label: {
+                        if downloading {
+                            ProgressView()
+                        } else {
+                            Label(attachment.name, systemImage: attachment.kind.icon)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(downloading)
+                    .quickLookPreview($preview)
+                } else {
+                    Text(message.text).textSelection(.enabled)
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 9)
+            .foregroundStyle(incoming ? Color.primary : .white)
+            .background(incoming ? Color(uiColor: .secondarySystemBackground) : .accentColor,
+                        in: RoundedRectangle(cornerRadius: 18))
+            HStack(spacing: 5) {
+                Text(message.sentAt.shortCommunicationTime)
+                    .foregroundStyle(.secondary)
+                if !incoming {
+                    DeliveryStatusIcon(state: message.delivery ?? .submitted)
+                }
+            }
+            .font(.caption2)
+            .accessibilityElement(children: .combine)
+        }
+        .frame(maxWidth: .infinity, alignment: incoming ? .leading : .trailing)
+        .padding(incoming ? .trailing : .leading, 42)
+    }
+
+    private func open(_ attachment: ChatAttachment) {
+        guard let service = model.attachmentService else {
+            model.error = AttachmentError.configuration.localizedDescription
+            return
+        }
+        downloading = true
+        Task {
+            defer { downloading = false }
+            do { preview = try await service.download(attachment) }
+            catch { model.error = error.localizedDescription }
+        }
+    }
+}
+
+private extension View {
+    func sipError(_ model: PhoneModel) -> some View {
+        alert("SIP", isPresented: Binding(get: { model.error != nil }, set: { if !$0 { model.error = nil } })) {
+            Button("好", role: .cancel) { model.error = nil }
+        } message: {
+            Text(model.error ?? "")
+        }
+    }
+}
+
+private extension Date {
+    var shortCommunicationTime: String {
+        let calendar = Calendar.current
+        let now = Date.now
+        if calendar.isDate(self, inSameDayAs: now) {
+            return formatted(.dateTime.hour().minute())
+        }
+        let monthDayAndTime = Date.FormatStyle.dateTime.month(.defaultDigits).day().hour().minute()
+        if calendar.isDate(self, equalTo: now, toGranularity: .year) {
+            return formatted(monthDayAndTime)
+        }
+        return formatted(monthDayAndTime.year())
+    }
+}

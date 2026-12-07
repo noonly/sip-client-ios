@@ -1,0 +1,14 @@
+{
+  "originHash" : "315db6adda953333f4ba58ca818b11ea1b0e8077d70b5c5604d9ccf1af7c1d38",
+  "pins" : [
+    {
+      "identity" : "linphone-sdk-swift-ios",
+      "kind" : "remoteSourceControl",
+      "location" : "https://gitlab.linphone.org/BC/public/linphone-sdk-swift-ios.git",
+      "state" : {
+        "revision" : "96e204546b03979a438c384670359e9503ffd74b"
+      }
+    }
+  ],
+  "version" : 3
+}
