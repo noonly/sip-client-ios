@@ -11,7 +11,7 @@ struct RecentCall: Identifiable {
     let incoming: Bool
     let connected: Bool
 
-    var direction: String { incoming ? String(localized: "来电") : String(localized: "去电") }
+    var direction: String { incoming ? AppLanguage.text("来电") : AppLanguage.text("去电") }
     var icon: String { incoming ? "arrow.down.left" : "arrow.up.right" }
 }
 
@@ -23,13 +23,13 @@ final class VoiceCall: ObservableObject {
         var label: String {
             switch self {
             case .idle: ""
-            case .incoming: String(localized: "来电")
-            case .connecting: String(localized: "正在连接…")
-            case .ringing: String(localized: "对方振铃中…")
-            case .connected: String(localized: "通话中")
-            case .ending: String(localized: "正在挂断…")
-            case .ended: String(localized: "通话已结束")
-            case .failed: String(localized: "通话未能接通")
+            case .incoming: AppLanguage.text("来电")
+            case .connecting: AppLanguage.text("正在连接…")
+            case .ringing: AppLanguage.text("对方振铃中…")
+            case .connected: AppLanguage.text("通话中")
+            case .ending: AppLanguage.text("正在挂断…")
+            case .ended: AppLanguage.text("通话已结束")
+            case .failed: AppLanguage.text("通话未能接通")
             }
         }
 
@@ -163,7 +163,7 @@ final class VoiceCall: ObservableObject {
         guard let sdkAccount else { return }
         recentCalls = sdkAccount.callLogs.enumerated().map { index, log in
             let address = log.remoteAddress
-            let number = address?.username ?? address?.asStringUriOnly() ?? String(localized: "未知分机")
+            let number = address?.username ?? address?.asStringUriOnly() ?? AppLanguage.text("未知分机")
             let timestamp = log.startDate
             return RecentCall(id: log.callId ?? "\(timestamp)/\(index)",
                               number: number, address: address?.asStringUriOnly(),
@@ -321,7 +321,7 @@ final class VoiceCall: ObservableObject {
         let allowed = await microphoneAllowed()
         guard self.attempt == attempt else { return }
         guard allowed else {
-            finish(.failed, error: String(localized: "请在 iPhone 设置中允许麦克风访问。"))
+            finish(.failed, error: AppLanguage.text("请在 iPhone 设置中允许麦克风访问。"))
             return
         }
 
@@ -331,12 +331,12 @@ final class VoiceCall: ObservableObject {
             let params = try audioParameters(core, for: nil)
             try startAudio(core)
             guard let outgoing = core.inviteAddressWithParams(addr: address, params: params) else {
-                finish(.failed, error: String(localized: "SIP 呼叫未能发起，请检查分机号和网络。"))
+                finish(.failed, error: AppLanguage.text("SIP 呼叫未能发起，请检查分机号和网络。"))
                 return
             }
             call = outgoing
         } catch {
-            finish(.failed, error: String(localized: "无法启动语音通话，请检查网络和麦克风权限。"))
+            finish(.failed, error: AppLanguage.text("无法启动语音通话，请检查网络和麦克风权限。"))
         }
     }
 
@@ -347,7 +347,7 @@ final class VoiceCall: ObservableObject {
         guard self.call === call, phase == .connecting else { return }
         guard allowed else {
             try? call.decline(reason: .Declined)
-            finish(.failed, error: String(localized: "请在 iPhone 设置中允许麦克风访问。"))
+            finish(.failed, error: AppLanguage.text("请在 iPhone 设置中允许麦克风访问。"))
             return
         }
         do {
@@ -356,7 +356,7 @@ final class VoiceCall: ObservableObject {
             try call.acceptWithParams(params: params)
         } catch {
             try? call.terminate()
-            finish(.failed, error: String(localized: "无法接听此通话。"))
+            finish(.failed, error: AppLanguage.text("无法接听此通话。"))
         }
     }
 
@@ -392,7 +392,7 @@ final class VoiceCall: ObservableObject {
         do {
             if ringing { try call.decline(reason: .Declined) }
             else { try call.terminate() }
-        } catch { finish(.failed, error: String(localized: "通话已关闭，未收到挂断确认。")) }
+        } catch { finish(.failed, error: AppLanguage.text("通话已关闭，未收到挂断确认。")) }
     }
 
     func toggleMute() {
@@ -406,7 +406,7 @@ final class VoiceCall: ObservableObject {
         do {
             try AVAudioSession.sharedInstance().overrideOutputAudioPort(speaker ? .none : .speaker)
             speaker.toggle()
-        } catch { self.error = String(localized: "无法切换音频输出。") }
+        } catch { self.error = AppLanguage.text("无法切换音频输出。") }
     }
 
     func reset() {
@@ -425,7 +425,7 @@ final class VoiceCall: ObservableObject {
             } else {
                 call = eventCall
                 incoming = true
-                number = eventCall.remoteAddress?.username ?? String(localized: "未知分机")
+                number = eventCall.remoteAddress?.username ?? AppLanguage.text("未知分机")
                 error = nil
                 phase = .incoming
             }
@@ -440,12 +440,12 @@ final class VoiceCall: ObservableObject {
         case .Error:
             let message: String
             switch eventCall.reason {
-            case .Busy: message = String(localized: "对方正在通话。")
-            case .Declined: message = String(localized: "对方拒接了来电。")
-            case .NotFound: message = String(localized: "服务器找不到这个分机。")
-            case .Forbidden, .Unauthorized: message = String(localized: "SIP 服务器拒绝了通话请求。")
-            case .NotAnswered, .NoResponse: message = String(localized: "对方未接听或服务器未响应。")
-            default: message = String(localized: "通话未接通，请检查网络和分机状态。")
+            case .Busy: message = AppLanguage.text("对方正在通话。")
+            case .Declined: message = AppLanguage.text("对方拒接了来电。")
+            case .NotFound: message = AppLanguage.text("服务器找不到这个分机。")
+            case .Forbidden, .Unauthorized: message = AppLanguage.text("SIP 服务器拒绝了通话请求。")
+            case .NotAnswered, .NoResponse: message = AppLanguage.text("对方未接听或服务器未响应。")
+            default: message = AppLanguage.text("通话未接通，请检查网络和分机状态。")
             }
             finish(.failed, error: message)
         case .End, .Released:

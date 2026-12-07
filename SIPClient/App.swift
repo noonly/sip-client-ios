@@ -4,16 +4,76 @@ import Security
 import SwiftUI
 import UniformTypeIdentifiers
 
+enum AppLanguage: String, CaseIterable, Identifiable {
+    case system
+    case english = "en"
+    case japanese = "ja"
+    case simplifiedChinese = "zh-Hans"
+    case traditionalChinese = "zh-Hant"
+    case vietnamese = "vi"
+    case burmese = "my"
+    case nepali = "ne"
+
+    static let storageKey = "appLanguage"
+
+    var id: Self { self }
+
+    var title: String {
+        switch self {
+        case .system: Self.text("跟随系统")
+        case .english: "English"
+        case .japanese: "日本語"
+        case .simplifiedChinese: "简体中文"
+        case .traditionalChinese: "繁體中文"
+        case .vietnamese: "Tiếng Việt"
+        case .burmese: "မြန်မာ"
+        case .nepali: "नेपाली"
+        }
+    }
+
+    private static var current: Self {
+        UserDefaults.standard.string(forKey: storageKey).flatMap(Self.init(rawValue:)) ?? .system
+    }
+
+    var locale: Locale {
+        self == .system ? .autoupdatingCurrent : Locale(identifier: rawValue)
+    }
+
+    static var formattingLocale: Locale { current.locale }
+
+    static func text(_ key: String.LocalizationValue, table: String? = nil) -> String {
+        let language = current
+        let bundle: Bundle
+        if language != .system,
+           let url = Bundle.main.url(forResource: language.rawValue, withExtension: "lproj"),
+           let localized = Bundle(url: url) {
+            bundle = localized
+        } else {
+            bundle = .main
+        }
+        return String(localized: key, table: table, bundle: bundle, locale: language.locale)
+    }
+}
+
 @main
 struct ExtensionApp: App {
     @StateObject private var model = PhoneModel()
+    @AppStorage(AppLanguage.storageKey) private var language = AppLanguage.system
+    @State private var tab = Page.messages
 
     var body: some Scene {
         WindowGroup {
-            if model.account != nil {
-                Dashboard(model: model)
-            } else {
-                Login(model: model)
+            Group {
+                if model.account != nil {
+                    Dashboard(model: model, tab: $tab, language: $language)
+                        .id(language)
+                } else {
+                    Login(model: model, language: $language)
+                }
+            }
+            .environment(\.locale, language.locale)
+            .onChange(of: model.account != nil) { _, signedIn in
+                if !signedIn { tab = .messages }
             }
         }
     }
@@ -34,9 +94,9 @@ enum DeliveryState: Int, Codable, Comparable {
 
     var label: String {
         switch self {
-        case .submitted: String(localized: "已投送")
-        case .received: String(localized: "已接收")
-        case .read: String(localized: "已读")
+        case .submitted: AppLanguage.text("已投送")
+        case .received: AppLanguage.text("已接收")
+        case .read: AppLanguage.text("已读")
         }
     }
 }
@@ -406,8 +466,22 @@ private enum SavedSIPPassword {
     }
 }
 
+private struct LanguagePicker: View {
+    @Binding var language: AppLanguage
+
+    var body: some View {
+        Picker(AppLanguage.text("应用语言"), selection: $language) {
+            ForEach(AppLanguage.allCases) { option in
+                Text(option.title).tag(option)
+            }
+        }
+        .pickerStyle(.menu)
+    }
+}
+
 struct Login: View {
     @ObservedObject var model: PhoneModel
+    @Binding var language: AppLanguage
     @State private var host = "tt.amazonberry.win"
     @State private var port = "5060"
     @State private var user = "1006"
@@ -424,35 +498,74 @@ struct Login: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section(String(localized: "SIP 账号")) {
-                    TextField(String(localized: "分机号"), text: $user).textInputAutocapitalization(.never).autocorrectionDisabled()
-                    SecureField(String(localized: "密码"), text: $password).textContentType(.password)
+                Section {
+                    VStack(spacing: 14) {
+                        Image("LoginIcon")
+                            .resizable()
+                            .scaledToFit()
+                            .frame(width: 76, height: 76)
+                            .clipShape(.rect(cornerRadius: 18))
+                            .accessibilityHidden(true)
+                        Text(AppLanguage.text("CFBundleDisplayName", table: "InfoPlist"))
+                            .font(.largeTitle.bold())
+                            .multilineTextAlignment(.center)
+                            .accessibilityAddTraits(.isHeader)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 12)
+                    .listRowBackground(Color.clear)
                 }
-                Section(String(localized: "服务器")) {
-                    TextField(String(localized: "域名"), text: $host).textInputAutocapitalization(.never).autocorrectionDisabled()
-                    TextField(String(localized: "UDP 端口"), text: $port).keyboardType(.numberPad)
+                Section(AppLanguage.text("SIP 账号")) {
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text(AppLanguage.text("分机号")).font(.subheadline).foregroundStyle(.secondary)
+                        TextField(AppLanguage.text("分机号"), text: $user)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                    }
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text(AppLanguage.text("密码")).font(.subheadline).foregroundStyle(.secondary)
+                        SecureField(AppLanguage.text("密码"), text: $password)
+                            .textContentType(.password)
+                    }
+                }
+                Section(AppLanguage.text("服务器")) {
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text(AppLanguage.text("域名")).font(.subheadline).foregroundStyle(.secondary)
+                        TextField(AppLanguage.text("域名"), text: $host)
+                            .keyboardType(.URL)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                    }
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text(AppLanguage.text("UDP 端口")).font(.subheadline).foregroundStyle(.secondary)
+                        TextField(AppLanguage.text("UDP 端口"), text: $port)
+                            .keyboardType(.numberPad)
+                    }
                 }
                 Section {
-                    Button {
-                        guard let serverPort = UInt16(port), valid else { return }
-                        let credentials = SIPAccount(host: host, port: serverPort, user: user, password: password)
-                        let key = credentialKey
-                        Task {
-                            if await model.login(host: credentials.host, port: credentials.port,
-                                                 user: credentials.user, password: credentials.password) {
-                                if !SavedSIPPassword.save(credentials.password, for: key) {
-                                    model.error = String(localized: "已登录，但无法将密码保存到钥匙串。")
-                                }
-                                password = ""
-                            }
+                    Button(action: signIn) {
+                        HStack(spacing: 10) {
+                            if model.connecting { ProgressView().tint(.white) }
+                            Text(AppLanguage.text(model.connecting ? "正在登录…" : "登录"))
+                                .fontWeight(.semibold)
                         }
-                    } label: {
-                        if model.connecting { ProgressView() }
-                        else { Text(String(localized: "登录")).frame(maxWidth: .infinity) }
-                    }.disabled(!valid || model.connecting)
+                        .frame(maxWidth: .infinity, minHeight: 30)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.large)
+                    .disabled(!valid || model.connecting)
+                    .listRowInsets(EdgeInsets())
+                    .listRowBackground(Color.clear)
+                }
+                Section {
+                    LanguagePicker(language: $language)
+                        .disabled(model.connecting)
                 }
             }
-            .navigationTitle(String(localized: "分机登录"))
+            .frame(maxWidth: 540)
+            .frame(maxWidth: .infinity)
+            .background(Color(uiColor: .systemGroupedBackground))
+            .toolbar(.hidden, for: .navigationBar)
             .task(id: credentialKey) {
                 #if DEBUG
                 if credentialKey == "1006@tt.amazonberry.win:5060",
@@ -470,6 +583,21 @@ struct Login: View {
             .sipError(model)
         }
     }
+
+    private func signIn() {
+        guard let serverPort = UInt16(port), valid else { return }
+        let credentials = SIPAccount(host: host, port: serverPort, user: user, password: password)
+        let key = credentialKey
+        Task {
+            if await model.login(host: credentials.host, port: credentials.port,
+                                 user: credentials.user, password: credentials.password) {
+                if !SavedSIPPassword.save(credentials.password, for: key) {
+                    model.error = AppLanguage.text("已登录，但无法将密码保存到钥匙串。")
+                }
+                password = ""
+            }
+        }
+    }
 }
 
 private enum Page: Hashable { case contacts, phone, messages, settings }
@@ -478,13 +606,14 @@ private enum HistoryDeletion: String, Identifiable {
     case chats, calls
 
     var id: Self { self }
-    var title: String { self == .chats ? String(localized: "清空聊天记录") : String(localized: "清空通话记录") }
+    var title: String { self == .chats ? AppLanguage.text("清空聊天记录") : AppLanguage.text("清空通话记录") }
 }
 
-struct Dashboard: View {
+private struct Dashboard: View {
     @ObservedObject var model: PhoneModel
+    @Binding var tab: Page
+    @Binding var language: AppLanguage
     @AppStorage(SIPContact.storageKey) private var savedContacts = Data()
-    @State private var tab = Page.messages
     @State private var conversations: [String] = []
     @State private var composing = false
     @State private var recipient = ""
@@ -498,11 +627,11 @@ struct Dashboard: View {
         return TabView(selection: $tab) {
             NavigationStack {
                 ContactsPage(account: model.account, dial: dialContact, openMessages: openConversation)
-            }.tabItem { Label(String(localized: "通讯录"), systemImage: "person.crop.rectangle") }.tag(Page.contacts)
+            }.tabItem { Label(AppLanguage.text("通讯录"), systemImage: "person.crop.rectangle") }.tag(Page.contacts)
 
             NavigationStack {
                 PhonePage(voiceCall: model.voice, isSelected: tab == .phone, contacts: contacts, openMessages: openConversation)
-            }.tabItem { Label(String(localized: "电话"), systemImage: "phone") }.tag(Page.phone)
+            }.tabItem { Label(AppLanguage.text("电话"), systemImage: "phone") }.tag(Page.phone)
 
             NavigationStack(path: $conversations) {
                 List(recentConversations) { message in
@@ -519,7 +648,7 @@ struct Dashboard: View {
                                         .font(.headline.weight(unreadCount > 0 ? .bold : .semibold))
                                         .lineLimit(1)
                                     Spacer()
-                                    Text(message.sentAt.formatted(.relative(presentation: .named)))
+                                    Text(message.sentAt.formatted(.relative(presentation: .named).locale(AppLanguage.formattingLocale)))
                                         .font(.caption).foregroundStyle(.secondary)
                                 }
                                 HStack(spacing: 8) {
@@ -535,7 +664,7 @@ struct Dashboard: View {
                                             .padding(.horizontal, 7)
                                             .frame(minWidth: 20, minHeight: 20)
                                             .background(Color.red, in: Capsule())
-                                            .accessibilityLabel(String(localized: "\(unreadCount) 条未读消息"))
+                                            .accessibilityLabel(AppLanguage.text("\(unreadCount) 条未读消息"))
                                     }
                                     if message.incoming != true {
                                         DeliveryStatusIcon(state: message.delivery ?? .submitted)
@@ -552,16 +681,16 @@ struct Dashboard: View {
                 .overlay {
                     if recentConversations.isEmpty {
                         ContentUnavailableView {
-                            Label(String(localized: "暂无聊天记录"), systemImage: "bubble.left.and.bubble.right")
+                            Label(AppLanguage.text("暂无聊天记录"), systemImage: "bubble.left.and.bubble.right")
                         } actions: {
-                            Button(String(localized: "新建聊天")) { startConversation() }
+                            Button(AppLanguage.text("新建聊天")) { startConversation() }
                         }
                     }
                 }
-                .navigationTitle(String(localized: "信息"))
+                .navigationTitle(AppLanguage.text("信息"))
                 .toolbar {
                     ToolbarItem(placement: .topBarTrailing) {
-                        Button(String(localized: "新建聊天"), systemImage: "square.and.pencil") { startConversation() }
+                        Button(AppLanguage.text("新建聊天"), systemImage: "square.and.pencil") { startConversation() }
                     }
                 }
                 .navigationDestination(for: String.self) { destination in
@@ -570,72 +699,75 @@ struct Dashboard: View {
                 .sheet(isPresented: $composing) {
                     NavigationStack {
                         Form {
-                            TextField(String(localized: "好友分机号"), text: $recipient)
+                            TextField(AppLanguage.text("好友分机号"), text: $recipient)
                                 .textInputAutocapitalization(.never)
                                 .autocorrectionDisabled()
                                 .onSubmit { createConversation() }
                         }
-                        .navigationTitle(String(localized: "新建聊天"))
+                        .navigationTitle(AppLanguage.text("新建聊天"))
                         .navigationBarTitleDisplayMode(.inline)
                         .toolbar {
                             ToolbarItem(placement: .cancellationAction) {
-                                Button(String(localized: "取消")) { composing = false }
+                                Button(AppLanguage.text("取消")) { composing = false }
                             }
                             ToolbarItem(placement: .confirmationAction) {
-                                Button(String(localized: "打开")) { createConversation() }.disabled(!SIPAccount.validUser(recipient))
+                                Button(AppLanguage.text("打开")) { createConversation() }.disabled(!SIPAccount.validUser(recipient))
                             }
                         }
                     }
                     .presentationDetents([.medium])
                 }
             }
-            .tabItem { Label(String(localized: "信息"), systemImage: "message") }
+            .tabItem { Label(AppLanguage.text("信息"), systemImage: "message") }
             .badge(totalUnread)
             .tag(Page.messages)
 
             NavigationStack {
                 Form {
                     if let account = model.account {
-                        LabeledContent(String(localized: "分机"), value: account.user)
-                        LabeledContent(String(localized: "服务器"), value: account.host)
-                        LabeledContent(String(localized: "传输"), value: "UDP \(account.port)")
+                        LabeledContent(AppLanguage.text("分机"), value: account.user)
+                        LabeledContent(AppLanguage.text("服务器"), value: account.host)
+                        LabeledContent(AppLanguage.text("传输"), value: "UDP \(account.port)")
                     }
-                    Section(String(localized: "附件服务")) {
-                        TextField(String(localized: "HTTPS 服务地址"), text: $model.attachmentServer)
+                    Section {
+                        LanguagePicker(language: $language)
+                    }
+                    Section(AppLanguage.text("附件服务")) {
+                        TextField(AppLanguage.text("HTTPS 服务地址"), text: $model.attachmentServer)
                             .keyboardType(.URL)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
-                        SecureField(String(localized: "上传令牌"), text: $model.uploadToken)
+                        SecureField(AppLanguage.text("上传令牌"), text: $model.uploadToken)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
                     }
-                    Section(String(localized: "本机记录")) {
-                        Button(String(localized: "清空聊天记录"), role: .destructive) { historyToDelete = .chats }
+                    Section(AppLanguage.text("本机记录")) {
+                        Button(AppLanguage.text("清空聊天记录"), role: .destructive) { historyToDelete = .chats }
                             .disabled(model.sending)
-                        Button(String(localized: "清空通话记录"), role: .destructive) { historyToDelete = .calls }
+                        Button(AppLanguage.text("清空通话记录"), role: .destructive) { historyToDelete = .calls }
                             .disabled(model.voice.phase.active)
                     }
 
-                    Button(String(localized: "退出登录"), role: .destructive) {
+                    Button(AppLanguage.text("退出登录"), role: .destructive) {
                         Task { await model.logout() }
                     }.disabled(model.sending)
                 }
-                .navigationTitle(String(localized: "设置"))
+                .navigationTitle(AppLanguage.text("设置"))
                 .alert(item: $historyToDelete) { deletion in
                     Alert(
                         title: Text(deletion.title),
-                        message: Text(String(localized: "将删除当前 SIP 账号在这台设备上的对应记录，删除后无法恢复。")),
-                        primaryButton: .destructive(Text(String(localized: "清空"))) {
+                        message: Text(AppLanguage.text("将删除当前 SIP 账号在这台设备上的对应记录，删除后无法恢复。")),
+                        primaryButton: .destructive(Text(AppLanguage.text("清空"))) {
                             switch deletion {
                             case .chats: model.clearChatHistory()
                             case .calls:
                                 if !model.voice.phase.active { model.voice.clearRecentCalls() }
                             }
                         },
-                        secondaryButton: .cancel(Text(String(localized: "取消")))
+                        secondaryButton: .cancel(Text(AppLanguage.text("取消")))
                     )
                 }
-            }.tabItem { Label(String(localized: "设置"), systemImage: "gearshape") }.tag(Page.settings)
+            }.tabItem { Label(AppLanguage.text("设置"), systemImage: "gearshape") }.tag(Page.settings)
         }
         .onReceive(model.voice.$phase) { phase in
             if phase == .incoming {
@@ -649,7 +781,7 @@ struct Dashboard: View {
                     model.voice.reset()
                     showCall = false
                 }
-                .navigationTitle(String(localized: "语音通话"))
+                .navigationTitle(AppLanguage.text("语音通话"))
                 .navigationBarTitleDisplayMode(.inline)
             }
             .interactiveDismissDisabled()
@@ -720,7 +852,7 @@ private struct PhonePage: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityHint(String(localized: "打开通话详情"))
+                .accessibilityHint(AppLanguage.text("打开通话详情"))
 
                 Button {
                     dial(call.number)
@@ -731,14 +863,14 @@ private struct PhonePage: View {
                         .background(.tint.opacity(0.12), in: Circle())
                 }
                 .buttonStyle(.borderless)
-                .accessibilityLabel(String(localized: "回拨 \(call.number)"))
+                .accessibilityLabel(AppLanguage.text("回拨 \(call.number)"))
                 .disabled(voiceCall.phase != .idle || !VoiceCall.canDial(call.number))
             }
             .padding(.vertical, 4)
         }
         .overlay {
             if voiceCall.recentCalls.isEmpty {
-                ContentUnavailableView(String(localized: "暂无通话记录"), systemImage: "phone")
+                ContentUnavailableView(AppLanguage.text("暂无通话记录"), systemImage: "phone")
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
@@ -753,12 +885,12 @@ private struct PhonePage: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .buttonBorderShape(.circle)
-                .accessibilityLabel(String(localized: "打开拨号键盘"))
+                .accessibilityLabel(AppLanguage.text("打开拨号键盘"))
             }
             .padding(.horizontal, 20)
             .padding(.bottom, 8)
         }
-        .navigationTitle(String(localized: "电话"))
+        .navigationTitle(AppLanguage.text("电话"))
         .navigationDestination(item: $selectedNumber) { number in
             CallDetails(
                 voiceCall: voiceCall,
@@ -791,7 +923,7 @@ private struct CallTimeLabel: View {
             Image(systemName: call.icon)
                 .fontWeight(.semibold)
                 .foregroundStyle(call.connected ? .green : .red)
-                .accessibilityLabel(call.direction + (call.connected ? String(localized: "，已接通") : String(localized: "，未接通")))
+                .accessibilityLabel(call.direction + (call.connected ? AppLanguage.text("，已接通") : AppLanguage.text("，未接通")))
             Text(call.startedAt.shortCommunicationTime)
                 .foregroundStyle(.secondary)
         }
@@ -830,13 +962,13 @@ private struct CallDetails: View {
 
                 HStack(spacing: 12) {
                     Button(action: dial) {
-                        Label(String(localized: "通话"), systemImage: "phone")
+                        Label(AppLanguage.text("通话"), systemImage: "phone")
                             .frame(maxWidth: .infinity, minHeight: 32)
                     }
                     .disabled(voiceCall.phase != .idle || !VoiceCall.canDial(number))
 
                     Button(action: openMessages) {
-                        Label(String(localized: "信息"), systemImage: "message")
+                        Label(AppLanguage.text("信息"), systemImage: "message")
                             .frame(maxWidth: .infinity, minHeight: 32)
                     }
                     .disabled(!SIPAccount.validUser(number))
@@ -845,14 +977,14 @@ private struct CallDetails: View {
             }
 
             if let contact, !contact.company.isEmpty || !contact.title.isEmpty || !contact.notes.isEmpty {
-                Section(String(localized: "好友资料")) {
-                    if !contact.company.isEmpty { LabeledContent(String(localized: "公司"), value: contact.company) }
-                    if !contact.title.isEmpty { LabeledContent(String(localized: "职位"), value: contact.title) }
-                    if !contact.notes.isEmpty { LabeledContent(String(localized: "备注"), value: contact.notes) }
+                Section(AppLanguage.text("好友资料")) {
+                    if !contact.company.isEmpty { LabeledContent(AppLanguage.text("公司"), value: contact.company) }
+                    if !contact.title.isEmpty { LabeledContent(AppLanguage.text("职位"), value: contact.title) }
+                    if !contact.notes.isEmpty { LabeledContent(AppLanguage.text("备注"), value: contact.notes) }
                 }
             }
 
-            Section(String(localized: "通话记录")) {
+            Section(AppLanguage.text("通话记录")) {
                 ForEach(calls) { call in
                     HStack {
                         VStack(alignment: .leading, spacing: 4) {
@@ -868,12 +1000,12 @@ private struct CallDetails: View {
                 }
             }
         }
-        .navigationTitle(String(localized: "号码详情"))
+        .navigationTitle(AppLanguage.text("号码详情"))
         .navigationBarTitleDisplayMode(.inline)
     }
 
     private func durationLabel(for call: RecentCall) -> String {
-        guard call.connected else { return String(localized: "未接通") }
+        guard call.connected else { return AppLanguage.text("未接通") }
         return Duration.seconds(call.duration)
             .formatted(.time(pattern: call.duration >= 3600 ? .hourMinuteSecond : .minuteSecond))
     }
@@ -904,20 +1036,20 @@ private struct DialPad: View {
             .padding(24)
             .frame(maxWidth: .infinity)
         }
-        .navigationTitle(voiceCall.phase == .idle ? String(localized: "拨号键盘") : String(localized: "语音通话"))
+        .navigationTitle(voiceCall.phase == .idle ? AppLanguage.text("拨号键盘") : AppLanguage.text("语音通话"))
         .navigationBarTitleDisplayMode(.inline)
         .interactiveDismissDisabled(voiceCall.phase.active)
         .onDisappear { voiceCall.reset() }
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {
-                Button(String(localized: "关闭")) {
+                Button(AppLanguage.text("关闭")) {
                     voiceCall.reset()
                     dismiss()
                 }.disabled(voiceCall.phase.active)
             }
         }
-        .alert(String(localized: "语音通话"), isPresented: Binding(get: { voiceCall.error != nil }, set: { if !$0 { voiceCall.error = nil } })) {
-            Button(String(localized: "好"), role: .cancel) { voiceCall.error = nil }
+        .alert(AppLanguage.text("语音通话"), isPresented: Binding(get: { voiceCall.error != nil }, set: { if !$0 { voiceCall.error = nil } })) {
+            Button(AppLanguage.text("好"), role: .cancel) { voiceCall.error = nil }
         } message: {
             Text(voiceCall.error ?? "")
         }
@@ -925,14 +1057,14 @@ private struct DialPad: View {
 
     private var keypad: some View {
         VStack(spacing: 20) {
-            Text(number.isEmpty ? String(localized: "输入分机号") : number)
+            Text(number.isEmpty ? AppLanguage.text("输入分机号") : number)
                 .font(number.isEmpty ? .title2 : .system(size: 40, weight: .medium, design: .monospaced))
                 .foregroundStyle(number.isEmpty ? .secondary : .primary)
                 .lineLimit(1)
                 .minimumScaleFactor(0.5)
                 .frame(maxWidth: .infinity, minHeight: 52)
-                .accessibilityLabel(String(localized: "分机号"))
-                .accessibilityValue(number.isEmpty ? String(localized: "未输入") : number)
+                .accessibilityLabel(AppLanguage.text("分机号"))
+                .accessibilityValue(number.isEmpty ? AppLanguage.text("未输入") : number)
 
             LazyVGrid(columns: columns, spacing: 12) {
                 ForEach(keys, id: \.self) { key in
@@ -951,7 +1083,7 @@ private struct DialPad: View {
 
             HStack(spacing: 12) {
                 Button(action: call) {
-                    Label(String(localized: "拨号"), systemImage: "phone.fill")
+                    Label(AppLanguage.text("拨号"), systemImage: "phone.fill")
                         .frame(maxWidth: .infinity, minHeight: 44)
                 }
                 .buttonStyle(.borderedProminent)
@@ -964,7 +1096,7 @@ private struct DialPad: View {
                     Image(systemName: "delete.left")
                         .frame(minWidth: 44, minHeight: 44)
                 }
-                .accessibilityLabel(String(localized: "删除末位"))
+                .accessibilityLabel(AppLanguage.text("删除末位"))
                 .disabled(number.isEmpty)
             }
 
@@ -992,30 +1124,30 @@ private struct CallControls: View {
             Text(voiceCall.phase.label).foregroundStyle(.secondary)
             if voiceCall.phase == .incoming {
                 HStack(spacing: 20) {
-                    Button(String(localized: "拒接"), systemImage: "phone.down.fill") { voiceCall.hangUp() }
+                    Button(AppLanguage.text("拒接"), systemImage: "phone.down.fill") { voiceCall.hangUp() }
                         .buttonStyle(.borderedProminent).tint(.red)
-                    Button(String(localized: "接听"), systemImage: "phone.fill") { Task { await voiceCall.answer() } }
+                    Button(AppLanguage.text("接听"), systemImage: "phone.fill") { Task { await voiceCall.answer() } }
                         .buttonStyle(.borderedProminent).tint(.green)
                 }
             } else if voiceCall.phase.active {
                 HStack(spacing: 24) {
-                    Button(voiceCall.muted ? String(localized: "取消静音") : String(localized: "静音"),
+                    Button(voiceCall.muted ? AppLanguage.text("取消静音") : AppLanguage.text("静音"),
                            systemImage: voiceCall.muted ? "mic.slash.fill" : "mic") {
                         voiceCall.toggleMute()
                     }
-                    Button(voiceCall.speaker ? String(localized: "关闭扬声器") : String(localized: "扬声器"),
+                    Button(voiceCall.speaker ? AppLanguage.text("关闭扬声器") : AppLanguage.text("扬声器"),
                            systemImage: voiceCall.speaker ? "speaker.wave.3.fill" : "speaker.wave.2") {
                         voiceCall.toggleSpeaker()
                     }
                 }
                 .buttonStyle(.bordered)
                 .disabled(voiceCall.phase != .connected)
-                Button(String(localized: "挂断"), systemImage: "phone.down.fill") { voiceCall.hangUp() }
+                Button(AppLanguage.text("挂断"), systemImage: "phone.down.fill") { voiceCall.hangUp() }
                     .buttonStyle(.borderedProminent)
                     .tint(.red)
                     .disabled(voiceCall.phase == .ending)
             } else {
-                Button(String(localized: "关闭"), action: close).buttonStyle(.borderedProminent)
+                Button(AppLanguage.text("关闭"), action: close).buttonStyle(.borderedProminent)
             }
             if let error = voiceCall.error { Text(error).font(.footnote).foregroundStyle(.secondary) }
         }
@@ -1074,7 +1206,7 @@ struct Conversation: View {
         ScrollViewReader { proxy in
             ScrollView {
                 if messages.isEmpty {
-                    ContentUnavailableView(String(localized: "暂无聊天记录"), systemImage: "message")
+                    ContentUnavailableView(AppLanguage.text("暂无聊天记录"), systemImage: "message")
                 }
                 LazyVStack(alignment: .trailing, spacing: 10) {
                     ForEach(messages) { message in
@@ -1092,7 +1224,7 @@ struct Conversation: View {
         .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(spacing: 0) {
                 if model.typingPeers.contains(recipient) {
-                    Text(String(localized: "对方正在输入…"))
+                    Text(AppLanguage.text("对方正在输入…"))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -1122,7 +1254,7 @@ struct Conversation: View {
                         Label(media.name, systemImage: media.kind.icon)
                             .lineLimit(1)
                         Spacer()
-                        Button(String(localized: "移除附件"), systemImage: "xmark.circle.fill") {
+                        Button(AppLanguage.text("移除附件"), systemImage: "xmark.circle.fill") {
                             pendingMedia = nil
                         }
                         .labelStyle(.iconOnly)
@@ -1133,20 +1265,20 @@ struct Conversation: View {
                 }
                 HStack(alignment: .bottom, spacing: 4) {
                     if recorder.recording {
-                        Button(String(localized: "完成录音"), systemImage: "stop.circle.fill") { finishRecording() }
+                        Button(AppLanguage.text("完成录音"), systemImage: "stop.circle.fill") { finishRecording() }
                             .tint(.red)
                             .padding(.horizontal, 8)
                             .frame(height: 44)
                         Spacer()
                     } else {
                         Menu {
-                            Button(String(localized: "图片"), systemImage: "photo") { choosingPhoto = true }
-                            Button(String(localized: "文件"), systemImage: "doc") { importingFile = true }
-                            Button(String(localized: "录制语音"), systemImage: "mic") { beginRecording() }
+                            Button(AppLanguage.text("图片"), systemImage: "photo") { choosingPhoto = true }
+                            Button(AppLanguage.text("文件"), systemImage: "doc") { importingFile = true }
+                            Button(AppLanguage.text("录制语音"), systemImage: "mic") { beginRecording() }
                         } label: {
                             Image(systemName: "plus.circle").font(.title2).frame(width: 44, height: 44)
                         }
-                        .accessibilityLabel(String(localized: "添加附件"))
+                        .accessibilityLabel(AppLanguage.text("添加附件"))
                         .disabled(model.sending || loadingPhoto || startingRecorder)
 
                         Button {
@@ -1156,9 +1288,9 @@ struct Conversation: View {
                                 .font(.title2)
                                 .frame(width: 44, height: 44)
                         }
-                        .accessibilityLabel(showingEmoji ? String(localized: "收起表情") : String(localized: "选择表情"))
+                        .accessibilityLabel(showingEmoji ? AppLanguage.text("收起表情") : AppLanguage.text("选择表情"))
 
-                        TextField(String(localized: "输入消息"), text: $draft, axis: .vertical)
+                        TextField(AppLanguage.text("输入消息"), text: $draft, axis: .vertical)
                             .lineLimit(1...5)
                             .textFieldStyle(.roundedBorder)
                             .padding(.vertical, 6)
@@ -1168,7 +1300,7 @@ struct Conversation: View {
                                 .font(.system(size: 30))
                                 .frame(width: 44, height: 44)
                         }
-                        .accessibilityLabel(String(localized: "发送"))
+                        .accessibilityLabel(AppLanguage.text("发送"))
                         .disabled(model.sending || loadingPhoto || startingRecorder ||
                                   (pendingMedia == nil && draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
                     }
@@ -1191,20 +1323,20 @@ struct Conversation: View {
                 }
             }
             ToolbarItem(placement: .topBarTrailing) {
-                Menu(String(localized: "消息选项"), systemImage: "ellipsis.circle") {
+                Menu(AppLanguage.text("消息选项"), systemImage: "ellipsis.circle") {
                     if useCPIM {
-                        Button(String(localized: "关闭标准回执"), systemImage: "text.bubble") { setCPIM(false) }
+                        Button(AppLanguage.text("关闭标准回执"), systemImage: "text.bubble") { setCPIM(false) }
                     } else {
-                        Button(String(localized: "启用标准回执"), systemImage: "checkmark.bubble") { confirmCPIM = true }
+                        Button(AppLanguage.text("启用标准回执"), systemImage: "checkmark.bubble") { confirmCPIM = true }
                     }
                 }
             }
         }
-        .confirmationDialog(String(localized: "启用标准回执？"), isPresented: $confirmCPIM, titleVisibility: .visible) {
-            Button(String(localized: "启用")) { setCPIM(true) }
-            Button(String(localized: "取消"), role: .cancel) {}
+        .confirmationDialog(AppLanguage.text("启用标准回执？"), isPresented: $confirmCPIM, titleVisibility: .visible) {
+            Button(AppLanguage.text("启用")) { setCPIM(true) }
+            Button(AppLanguage.text("取消"), role: .cancel) {}
         } message: {
-            Text(String(localized: "只有确认对方客户端支持 CPIM 时才启用。否则对方可能看到消息封装内容。"))
+            Text(AppLanguage.text("只有确认对方客户端支持 CPIM 时才启用。否则对方可能看到消息封装内容。"))
         }
         .photosPicker(isPresented: $choosingPhoto, selection: $selectedPhoto, matching: .images)
         .onChange(of: selectedPhoto) { _, photo in
@@ -1252,7 +1384,7 @@ struct Conversation: View {
             do {
                 guard let data = try await photo.loadTransferable(type: Data.self) else { throw AttachmentError.size }
                 let suffix = photo.supportedContentTypes.first?.preferredFilenameExtension ?? "jpg"
-                try stage(data, name: String(localized: "图片.\(suffix)"), kind: .image)
+                try stage(data, name: AppLanguage.text("图片.\(suffix)"), kind: .image)
             } catch { model.error = error.localizedDescription }
         }
     }
@@ -1270,7 +1402,7 @@ struct Conversation: View {
     private func finishRecording() {
         guard let url = recorder.stop() else { return }
         defer { try? FileManager.default.removeItem(at: url) }
-        do { try stageFile(url, kind: .voice, name: String(localized: "语音消息.m4a")) }
+        do { try stageFile(url, kind: .voice, name: AppLanguage.text("语音消息.m4a")) }
         catch { model.error = error.localizedDescription }
     }
 
@@ -1372,7 +1504,7 @@ private struct MessageBubble: View {
 private extension View {
     func sipError(_ model: PhoneModel) -> some View {
         alert("SIP", isPresented: Binding(get: { model.error != nil }, set: { if !$0 { model.error = nil } })) {
-            Button(String(localized: "好"), role: .cancel) { model.error = nil }
+            Button(AppLanguage.text("好"), role: .cancel) { model.error = nil }
         } message: {
             Text(model.error ?? "")
         }
@@ -1384,9 +1516,9 @@ private extension Date {
         let calendar = Calendar.current
         let now = Date.now
         if calendar.isDate(self, inSameDayAs: now) {
-            return formatted(.dateTime.hour().minute())
+            return formatted(.dateTime.hour().minute().locale(AppLanguage.formattingLocale))
         }
-        let monthDayAndTime = Date.FormatStyle.dateTime.month(.defaultDigits).day().hour().minute()
+        let monthDayAndTime = Date.FormatStyle.dateTime.month(.defaultDigits).day().hour().minute().locale(AppLanguage.formattingLocale)
         if calendar.isDate(self, equalTo: now, toGranularity: .year) {
             return formatted(monthDayAndTime)
         }
