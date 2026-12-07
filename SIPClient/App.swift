@@ -923,7 +923,7 @@ private struct CallTimeLabel: View {
             Image(systemName: call.icon)
                 .fontWeight(.semibold)
                 .foregroundStyle(call.connected ? .green : .red)
-                .accessibilityLabel(call.direction + (call.connected ? AppLanguage.text("，已接通") : AppLanguage.text("，未接通")))
+                .accessibilityLabel(call.accessibilityLabel)
             Text(call.startedAt.shortCommunicationTime)
                 .foregroundStyle(.secondary)
         }

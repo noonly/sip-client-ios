@@ -1,6 +1,47 @@
 {
   "sourceLanguage" : "zh-Hans",
   "strings" : {
+    "，对方在接通前挂断" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : ", ended by the other party before connection"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "、接続前に相手が切断"
+          }
+        },
+        "my" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "၊ မချိတ်ဆက်မီ တစ်ဖက်လူ ဖုန်းချခဲ့သည်"
+          }
+        },
+        "ne" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : ", जडान हुनुअघि अर्को पक्षले कल काट्यो"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : ", bên kia đã ngắt trước khi kết nối"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "，對方在接通前掛斷"
+          }
+        }
+      }
+    },
     "应用语言" : {
       "extractionState" : "manual",
       "localizations" : {

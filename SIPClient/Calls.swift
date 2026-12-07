@@ -10,9 +10,25 @@ struct RecentCall: Identifiable {
     let duration: Int
     let incoming: Bool
     let connected: Bool
+    let endedByPeerBeforeAnswer: Bool
 
     var direction: String { incoming ? AppLanguage.text("来电") : AppLanguage.text("去电") }
-    var icon: String { incoming ? "arrow.down.left" : "arrow.up.right" }
+    var icon: String {
+        if endedByPeerBeforeAnswer { return incoming ? "arrow.turn.down.left" : "arrow.turn.up.right" }
+        return incoming ? "arrow.down.left" : "arrow.up.right"
+    }
+
+    var accessibilityLabel: String {
+        let outcome: String
+        if connected {
+            outcome = AppLanguage.text("，已接通")
+        } else if endedByPeerBeforeAnswer {
+            outcome = AppLanguage.text("，对方在接通前挂断")
+        } else {
+            outcome = AppLanguage.text("，未接通")
+        }
+        return direction + outcome
+    }
 }
 
 @MainActor
@@ -166,11 +182,18 @@ final class VoiceCall: ObservableObject {
             let address = log.remoteAddress
             let number = address?.username ?? address?.asStringUriOnly() ?? AppLanguage.text("未知分机")
             let timestamp = log.startDate
+            let incoming = log.dir == .Incoming
+            let connected = log.status == .Success || log.status == .AcceptedElsewhere
+            let code = log.errorInfo?.protocolCode
+            // Linphone can record a canceled incoming call as missed.
+            let endedByPeer = incoming
+                ? log.status == .Aborted || (log.status == .Missed && code == 487)
+                : log.status == .Declined || code == 603
             return RecentCall(id: log.callId ?? "\(timestamp)/\(index)",
                               number: number, address: address?.asStringUriOnly(),
                               startedAt: Date(timeIntervalSince1970: TimeInterval(timestamp)),
-                              duration: max(0, log.duration), incoming: log.dir == .Incoming,
-                              connected: log.status == .Success || log.status == .AcceptedElsewhere)
+                              duration: max(0, log.duration), incoming: incoming,
+                              connected: connected, endedByPeerBeforeAnswer: !connected && endedByPeer)
         }.sorted { $0.startedAt > $1.startedAt }
     }
 
