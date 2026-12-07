@@ -847,6 +847,12 @@ private struct PhonePage: View {
                             CallTimeLabel(call: call)
                         }
                         Spacer(minLength: 4)
+                        if !call.connected {
+                            Text(AppLanguage.text("未接通"))
+                                .font(.caption)
+                                .foregroundStyle(.red)
+                                .multilineTextAlignment(.trailing)
+                        }
                     }
                     .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                     .contentShape(Rectangle())
@@ -924,19 +930,12 @@ private struct CallTimeLabel: View {
                 .fontWeight(.semibold)
                 .foregroundStyle(call.connected ? .green : .red)
                 .accessibilityLabel(call.direction)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(call.startedAt.shortCommunicationTime)
-                    .foregroundStyle(.secondary)
-                if !call.connected {
-                    Text(call.status)
-                        .foregroundStyle(.red)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
+            Text(call.startedAt.shortCommunicationTime)
+                .foregroundStyle(.secondary)
         }
         .font(.caption)
         .accessibilityElement(children: .combine)
-        .accessibilityValue(call.connected ? call.status : "")
+        .accessibilityValue(call.connected ? AppLanguage.text("已接通") : "")
     }
 }
 
@@ -1005,6 +1004,11 @@ private struct CallDetails: View {
                             Text(durationLabel(for: call))
                                 .font(.subheadline)
                                 .foregroundStyle(.secondary)
+                        } else {
+                            Text(AppLanguage.text("未接通"))
+                                .font(.caption)
+                                .foregroundStyle(.red)
+                                .multilineTextAlignment(.trailing)
                         }
                     }
                     .accessibilityElement(children: .combine)

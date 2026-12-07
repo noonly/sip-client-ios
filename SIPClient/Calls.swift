@@ -3,10 +3,6 @@ import SwiftUI
 import linphonesw
 
 struct RecentCall: Identifiable {
-    enum EndedBeforeAnswer {
-        case local, peer
-    }
-
     let id: String
     let number: String
     let address: String?
@@ -14,19 +10,9 @@ struct RecentCall: Identifiable {
     let duration: Int
     let incoming: Bool
     let connected: Bool
-    let endedBeforeAnswer: EndedBeforeAnswer?
 
     var direction: String { incoming ? AppLanguage.text("来电") : AppLanguage.text("去电") }
     var icon: String { incoming ? "phone.arrow.down.left" : "phone.arrow.up.right" }
-
-    var status: String {
-        if connected { return AppLanguage.text("已接通") }
-        switch endedBeforeAnswer {
-        case .local: return AppLanguage.text("我在接通前挂断")
-        case .peer: return AppLanguage.text("对方在接通前挂断")
-        case nil: return AppLanguage.text("未接通")
-        }
-    }
 }
 
 @MainActor
@@ -182,34 +168,12 @@ final class VoiceCall: ObservableObject {
             let timestamp = log.startDate
             let incoming = log.dir == .Incoming
             let connected = log.status == .Success || log.status == .AcceptedElsewhere
-            let error = log.errorInfo
-            let endedBeforeAnswer = connected ? nil : Self.endedBeforeAnswer(
-                incoming: incoming, status: log.status, code: error?.protocolCode, reason: error?.reason
-            )
             return RecentCall(id: log.callId ?? "\(timestamp)/\(index)",
                               number: number, address: address?.asStringUriOnly(),
                               startedAt: Date(timeIntervalSince1970: TimeInterval(timestamp)),
                               duration: max(0, log.duration), incoming: incoming,
-                              connected: connected, endedBeforeAnswer: endedBeforeAnswer)
+                              connected: connected)
         }.sorted { $0.startedAt > $1.startedAt }
-    }
-
-    private static func endedBeforeAnswer(
-        incoming: Bool, status: Call.Status, code: Int?, reason: Reason?
-    ) -> RecentCall.EndedBeforeAnswer? {
-        if incoming {
-            if status == .Declined && reason != .DoNotDisturb { return .local }
-            // Linphone can record a canceled incoming call as missed.
-            if status == .Aborted || (status == .Missed && code == 487) { return .peer }
-        } else {
-            if status == .Declined || code == 603 { return .peer }
-            // The caller is this device. Keep signaling failures separate from cancellation.
-            if status == .Aborted &&
-                (code == 487 || ((code == nil || code == 0) && (reason == nil || reason == Reason.None))) {
-                return .local
-            }
-        }
-        return nil
     }
 
     private func finishRegistration(_ result: Result<Void, Error>) {
