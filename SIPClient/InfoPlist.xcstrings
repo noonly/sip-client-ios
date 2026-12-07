@@ -1,144 +1,159 @@
 {
-  "sourceLanguage": "zh-Hans",
-  "strings": {
-    "CFBundleDisplayName": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Crocodile Call"
+  "sourceLanguage" : "zh-Hans",
+  "strings" : {
+    "CFBundleDisplayName" : {
+      "comment" : "Bundle display name",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Crocodile Call"
           }
         },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "クロコダイル通話"
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "クロコダイル通話"
           }
         },
-        "my": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "မိကျောင်း ဖုန်းခေါ်ဆိုမှု"
+        "my" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "မိကျောင်း ဖုန်းခေါ်ဆိုမှု"
           }
         },
-        "ne": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "गोही कल"
+        "ne" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "गोही कल"
           }
         },
-        "vi": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Cuộc gọi Cá Sấu"
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cuộc gọi Cá Sấu"
           }
         },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "鳄鱼通话"
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "鳄鱼通话"
           }
         },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "鱷魚通話"
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "鱷魚通話"
           }
         }
       }
     },
-    "NSLocalNetworkUsageDescription": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Connect to SIP servers and voice calling devices on your local network."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "ローカルネットワーク上の SIP サーバーや音声通話機器に接続するために使用します。"
-          }
-        },
-        "my": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "စက်တွင်းကွန်ရက်ရှိ SIP ဆာဗာများနှင့် အသံခေါ်ဆိုမှု စက်များကို ချိတ်ဆက်ရန် အသုံးပြုသည်။"
-          }
-        },
-        "ne": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "स्थानीय नेटवर्कमा रहेका SIP सर्भर र भ्वाइस कल उपकरणमा जडान गर्न प्रयोग हुन्छ।"
-          }
-        },
-        "vi": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Kết nối với máy chủ SIP và thiết bị gọi thoại trên mạng nội bộ của bạn."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "连接局域网内的 SIP 服务器和语音通话设备。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "用於連線至區域網路內的 SIP 伺服器與語音通話裝置。"
+    "CFBundleName" : {
+      "comment" : "Bundle name",
+      "extractionState" : "extracted_with_value",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "SIPClient"
           }
         }
       }
     },
-    "NSMicrophoneUsageDescription": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Use the microphone for voice calls and to record voice messages."
+    "NSLocalNetworkUsageDescription" : {
+      "comment" : "Privacy - Local Network Usage Description",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Connect to SIP servers and voice calling devices on your local network."
           }
         },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "音声通話と音声メッセージの録音にマイクを使用します。"
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ローカルネットワーク上の SIP サーバーや音声通話機器に接続するために使用します。"
           }
         },
-        "my": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "အသံခေါ်ဆိုရန်နှင့် အသံစာများ သွင်းယူရန် မိုက်ကို အသုံးပြုသည်။"
+        "my" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "စက်တွင်းကွန်ရက်ရှိ SIP ဆာဗာများနှင့် အသံခေါ်ဆိုမှု စက်များကို ချိတ်ဆက်ရန် အသုံးပြုသည်။"
           }
         },
-        "ne": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "भ्वाइस कल गर्न र भ्वाइस सन्देश रेकर्ड गर्न माइक्रोफोन प्रयोग हुन्छ।"
+        "ne" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "स्थानीय नेटवर्कमा रहेका SIP सर्भर र भ्वाइस कल उपकरणमा जडान गर्न प्रयोग हुन्छ।"
           }
         },
-        "vi": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Sử dụng micrô để gọi thoại và ghi âm tin nhắn thoại."
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kết nối với máy chủ SIP và thiết bị gọi thoại trên mạng nội bộ của bạn."
           }
         },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "用于语音通话和录制语音消息。"
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "连接局域网内的 SIP 服务器和语音通话设备。"
           }
         },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "用於語音通話及錄製語音訊息。"
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "用於連線至區域網路內的 SIP 伺服器與語音通話裝置。"
+          }
+        }
+      }
+    },
+    "NSMicrophoneUsageDescription" : {
+      "comment" : "Privacy - Microphone Usage Description",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Use the microphone for voice calls and to record voice messages."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "音声通話と音声メッセージの録音にマイクを使用します。"
+          }
+        },
+        "my" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "အသံခေါ်ဆိုရန်နှင့် အသံစာများ သွင်းယူရန် မိုက်ကို အသုံးပြုသည်။"
+          }
+        },
+        "ne" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "भ्वाइस कल गर्न र भ्वाइस सन्देश रेकर्ड गर्न माइक्रोफोन प्रयोग हुन्छ।"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sử dụng micrô để gọi thoại và ghi âm tin nhắn thoại."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "用于语音通话和录制语音消息。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "用於語音通話及錄製語音訊息。"
           }
         }
       }
     }
   },
-  "version": "1.0"
+  "version" : "1.0"
 }
