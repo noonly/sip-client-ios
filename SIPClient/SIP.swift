@@ -21,13 +21,13 @@ enum SIPError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .connection: "无法连接 SIP 服务器。"
-        case .timeout: "SIP 服务器未及时响应。"
-        case .authentication: "无法完成 SIP Digest 认证。"
+        case .connection: String(localized: "无法连接 SIP 服务器。")
+        case .timeout: String(localized: "SIP 服务器未及时响应。")
+        case .authentication: String(localized: "无法完成 SIP Digest 认证。")
         case .response(let status) where [401, 403, 407].contains(status):
-            "SIP 服务器拒绝授权（\(status)）。请确认分机号和 SIP 密码。"
-        case .response(let status): "服务器返回 SIP \(status)。"
-        case .tooLong: "消息过长。请缩短后重试。"
+            String(localized: "SIP 服务器拒绝授权（\(status)）。请确认分机号和 SIP 密码。")
+        case .response(let status): String(localized: "服务器返回 SIP \(status)。")
+        case .tooLong: String(localized: "消息过长。请缩短后重试。")
         }
     }
 }

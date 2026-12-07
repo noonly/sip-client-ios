@@ -8,9 +8,9 @@ enum MediaKind: String, Codable {
 
     var label: String {
         switch self {
-        case .voice: "语音"
-        case .image: "图片"
-        case .file: "文件"
+        case .voice: String(localized: "语音")
+        case .image: String(localized: "图片")
+        case .file: String(localized: "文件")
         }
     }
 
@@ -114,12 +114,12 @@ enum AttachmentError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .configuration: "请在设置里配置可信的 HTTPS 附件服务；上传还需要上传令牌。"
-        case .size: "附件不能为空，且大小不能超过 10 MB。"
-        case .upload: "附件上传失败，请检查服务地址和上传令牌。"
-        case .download: "无法下载附件，链接可能已失效。"
-        case .permission: "请允许麦克风权限后再录音。"
-        case .recording: "无法录制语音。"
+        case .configuration: String(localized: "请在设置里配置可信的 HTTPS 附件服务；上传还需要上传令牌。")
+        case .size: String(localized: "附件不能为空，且大小不能超过 10 MB。")
+        case .upload: String(localized: "附件上传失败，请检查服务地址和上传令牌。")
+        case .download: String(localized: "无法下载附件，链接可能已失效。")
+        case .permission: String(localized: "请允许麦克风权限后再录音。")
+        case .recording: String(localized: "无法录制语音。")
         }
     }
 }

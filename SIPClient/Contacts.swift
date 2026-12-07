@@ -113,11 +113,11 @@ struct ContactsPage: View {
             }
             .buttonStyle(.plain)
             .swipeActions(allowsFullSwipe: false) {
-                Button("编辑", systemImage: "pencil") { editing = contact }.tint(.blue)
+                Button(String(localized: "编辑"), systemImage: "pencil") { editing = contact }.tint(.blue)
             }
         }
         .overlay {
-            if contacts.isEmpty { ContentUnavailableView("暂无好友", systemImage: "person.crop.rectangle") }
+            if contacts.isEmpty { ContentUnavailableView(String(localized: "暂无好友"), systemImage: "person.crop.rectangle") }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             HStack {
@@ -131,12 +131,12 @@ struct ContactsPage: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .buttonBorderShape(.circle)
-                .accessibilityLabel("添加好友")
+                .accessibilityLabel(String(localized: "添加好友"))
             }
             .padding(.horizontal, 20)
             .padding(.bottom, 8)
         }
-        .navigationTitle("通讯录")
+        .navigationTitle(String(localized: "通讯录"))
         .navigationDestination(item: $selectedContact) { id in
             ContactDetails(id: id, account: account, dial: dial, openMessages: openMessages, save: save)
         }
@@ -228,41 +228,41 @@ private struct ContactDetails: View {
                             Button {
                                 if let recipient { dial(recipient) }
                             } label: {
-                                Label("通话", systemImage: "phone")
+                                Label(String(localized: "通话"), systemImage: "phone")
                                     .frame(maxWidth: .infinity, minHeight: 32)
                             }
                             Button {
                                 if let recipient { openMessages(recipient) }
                             } label: {
-                                Label("信息", systemImage: "message")
+                                Label(String(localized: "信息"), systemImage: "message")
                                     .frame(maxWidth: .infinity, minHeight: 32)
                             }
                         }
                         .buttonStyle(.bordered)
                         .disabled(recipient == nil)
                     } footer: {
-                        if recipient == nil { Text("当前 SIP 账号无法呼叫或发送消息到这个地址。") }
+                        if recipient == nil { Text(String(localized: "当前 SIP 账号无法呼叫或发送消息到这个地址。")) }
                     }
 
-                    Section("详细信息") {
-                        detail("SIP 地址", contact.address)
-                        detail("公司", contact.company)
-                        detail("职位", contact.title)
-                        detail("邮件", contact.email)
-                        detail("电话", contact.telephone)
-                        detail("住宅地址", contact.homeAddress)
-                        if !contact.notes.isEmpty { detail("备注", contact.notes) }
+                    Section(String(localized: "详细信息")) {
+                        detail(String(localized: "SIP 地址"), contact.address)
+                        detail(String(localized: "公司"), contact.company)
+                        detail(String(localized: "职位"), contact.title)
+                        detail(String(localized: "邮件"), contact.email)
+                        detail(String(localized: "电话"), contact.telephone)
+                        detail(String(localized: "住宅地址"), contact.homeAddress)
+                        if !contact.notes.isEmpty { detail(String(localized: "备注"), contact.notes) }
                     }
                 }
             } else {
-                ContentUnavailableView("找不到好友", systemImage: "person.crop.circle.badge.questionmark")
+                ContentUnavailableView(String(localized: "找不到好友"), systemImage: "person.crop.circle.badge.questionmark")
             }
         }
-        .navigationTitle("好友详情")
+        .navigationTitle(String(localized: "好友详情"))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
-                Button("编辑") { editing = true }.disabled(contact == nil)
+                Button(String(localized: "编辑")) { editing = true }.disabled(contact == nil)
             }
         }
         .navigationDestination(isPresented: $editing) {
@@ -273,7 +273,7 @@ private struct ContactDetails: View {
     private func detail(_ title: String, _ value: String?) -> some View {
         let isEmpty = value?.isEmpty ?? true
         return LabeledContent(title) {
-            Text(isEmpty ? "未填写" : (value ?? ""))
+            Text(isEmpty ? String(localized: "未填写") : (value ?? ""))
                 .foregroundStyle(isEmpty ? .tertiary : .secondary)
                 .multilineTextAlignment(.trailing)
                 .textSelection(.enabled)
@@ -297,11 +297,11 @@ private struct ContactEditor: View {
                     ContactAvatar(data: draft.avatar, size: 76)
                     PhotosPicker(selection: $selectedPhoto, matching: .images) {
                         if loadingPhoto { ProgressView() }
-                        else { Text(draft.avatar == nil ? "设置头像" : "更换头像") }
+                        else { Text(draft.avatar == nil ? String(localized: "设置头像") : String(localized: "更换头像")) }
                     }
                     .disabled(loadingPhoto)
                     if draft.avatar != nil {
-                        Button("移除头像", role: .destructive) { draft.avatar = nil }
+                        Button(String(localized: "移除头像"), role: .destructive) { draft.avatar = nil }
                             .font(.footnote)
                             .disabled(loadingPhoto)
                     }
@@ -310,47 +310,47 @@ private struct ContactEditor: View {
                 .padding(.vertical, 8)
             }
             Section {
-                TextField("姓名", text: $draft.name).textContentType(.name)
-                TextField("SIP 地址", text: $draft.address)
+                TextField(String(localized: "姓名"), text: $draft.name).textContentType(.name)
+                TextField(String(localized: "SIP 地址"), text: $draft.address)
                     .keyboardType(.URL)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
-                TextField("公司名称", text: $draft.company).textContentType(.organizationName)
-                TextField("职位", text: $draft.title).textContentType(.jobTitle)
-                TextField("邮件", text: optionalField(\.email))
+                TextField(String(localized: "公司名称"), text: $draft.company).textContentType(.organizationName)
+                TextField(String(localized: "职位"), text: $draft.title).textContentType(.jobTitle)
+                TextField(String(localized: "邮件"), text: optionalField(\.email))
                     .textContentType(.emailAddress)
                     .keyboardType(.emailAddress)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
-                TextField("电话", text: optionalField(\.telephone))
+                TextField(String(localized: "电话"), text: optionalField(\.telephone))
                     .textContentType(.telephoneNumber)
                     .keyboardType(.phonePad)
-                TextField("住宅地址", text: optionalField(\.homeAddress), axis: .vertical)
+                TextField(String(localized: "住宅地址"), text: optionalField(\.homeAddress), axis: .vertical)
                     .textContentType(.fullStreetAddress)
                     .lineLimit(1...4)
             } header: {
-                Text("好友资料")
+                Text(String(localized: "好友资料"))
             } footer: {
                 if !draft.address.isEmpty, ContactAddress(draft.address) == nil {
-                    Text("请输入分机号或 SIP 地址，例如 1001 或 sip:1001@example.com。")
+                    Text(String(localized: "请输入分机号或 SIP 地址，例如 1001 或 sip:1001@example.com。"))
                 }
             }
-            Section("备注") {
-                TextField("添加备注", text: $draft.notes, axis: .vertical)
+            Section(String(localized: "备注")) {
+                TextField(String(localized: "添加备注"), text: $draft.notes, axis: .vertical)
                     .lineLimit(2...5)
             }
         }
-        .navigationTitle(existing ? "编辑好友" : "添加好友")
+        .navigationTitle(existing ? String(localized: "编辑好友") : String(localized: "添加好友"))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .confirmationAction) {
-                Button("保存") { saveDraft() }
+                Button(String(localized: "保存")) { saveDraft() }
                     .disabled(ContactAddress(draft.address) == nil || loadingPhoto)
             }
         }
         .task(id: selectedPhoto) { if let selectedPhoto { await loadAvatar(selectedPhoto) } }
-        .alert("通讯录", isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })) {
-            Button("好", role: .cancel) { failure = nil }
+        .alert(String(localized: "通讯录"), isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })) {
+            Button(String(localized: "好"), role: .cancel) { failure = nil }
         } message: {
             Text(failure ?? "")
         }
@@ -372,7 +372,7 @@ private struct ContactEditor: View {
             draft[keyPath: field] = value?.isEmpty == false ? value : nil
         }
         if save(draft) { dismiss() }
-        else { failure = "无法保存好友资料，请重试。" }
+        else { failure = String(localized: "无法保存好友资料，请重试。") }
     }
 
     private func loadAvatar(_ photo: PhotosPickerItem) async {
@@ -391,12 +391,12 @@ private struct ContactEditor: View {
             guard let source = CGImageSourceCreateWithData(data as CFData, nil),
                   let thumbnail = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary),
                   let avatar = UIImage(cgImage: thumbnail).jpegData(compressionQuality: 0.82) else {
-                failure = "无法读取这张图片。"
+                failure = String(localized: "无法读取这张图片。")
                 return
             }
             draft.avatar = avatar
         } catch {
-            if !Task.isCancelled { failure = "无法读取这张图片。" }
+            if !Task.isCancelled { failure = String(localized: "无法读取这张图片。") }
         }
     }
 }
