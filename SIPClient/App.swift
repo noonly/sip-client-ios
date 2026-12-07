@@ -770,7 +770,7 @@ private struct Dashboard: View {
             }.tabItem { Label(AppLanguage.text("设置"), systemImage: "gearshape") }.tag(Page.settings)
         }
         .onReceive(model.voice.$phase) { phase in
-            if phase == .incoming {
+            if model.voice.shouldPresentIncomingCall(for: phase) {
                 if tab == .phone { return }
                 showCall = true
             }
@@ -901,7 +901,7 @@ private struct PhonePage: View {
             )
         }
         .onChange(of: voiceCall.phase) { _, phase in
-            if phase == .incoming && isSelected { showingDialPad = true }
+            if isSelected && voiceCall.shouldPresentIncomingCall(for: phase) { showingDialPad = true }
         }
         .sheet(isPresented: $showingDialPad) {
             NavigationStack { DialPad(voiceCall: voiceCall, contacts: contacts) }

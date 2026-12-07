@@ -1,4 +1,5 @@
 import AVFoundation
+import CallKit
 import SwiftUI
 import linphonesw
 
@@ -26,7 +27,7 @@ struct RecentCall: Identifiable {
 }
 
 @MainActor
-final class VoiceCall: ObservableObject {
+final class VoiceCall: NSObject, ObservableObject {
     enum Phase: Equatable {
         case idle, incoming, connecting, ringing, connected, ending, ended, failed
 
@@ -62,6 +63,27 @@ final class VoiceCall: ObservableObject {
     var onReceipt: ((String, UUID, DeliveryState) -> Void)?
     var onTyping: ((String, Bool) -> Void)?
 
+    private static let usesCallKit: Bool = {
+        #if targetEnvironment(simulator)
+        false
+        #else
+        true
+        #endif
+    }()
+    private lazy var callController = CXCallController()
+    private lazy var callProvider: CXProvider = {
+        let config = CXProviderConfiguration()
+        config.includesCallsInRecents = true
+        config.supportedHandleTypes = [.generic]
+        config.maximumCallGroups = 1
+        config.maximumCallsPerCallGroup = 1
+        let provider = CXProvider(configuration: config)
+        provider.setDelegate(self, queue: .main)
+        return provider
+    }()
+    private var systemCallID: UUID?
+    private var systemStartPending = false
+
     private var core: Core?
     private var delegate: CoreDelegateStub?
     private var sdkAccount: Account?
@@ -82,7 +104,7 @@ final class VoiceCall: ObservableObject {
         self.core = core
         configuration = account
         core.ipv6Enabled = true
-        core.callkitEnabled = false
+        core.callkitEnabled = Self.usesCallKit
         core.pushNotificationEnabled = false
         core.chatMessagesAggregationEnabled = false
         core.autoSendRingingEnabled = true
@@ -94,8 +116,11 @@ final class VoiceCall: ObservableObject {
         core.imNotifPolicy?.enableAll()
 
         let delegate = CoreDelegateStub(
-            onCallStateChanged: { [weak self] _, call, state, _ in
-                Task { @MainActor in self?.update(call, state: state) }
+            onCallStateChanged: { [weak self] callbackCore, call, state, _ in
+                Task { @MainActor in
+                    guard let self, self.core === callbackCore else { return }
+                    self.update(call, state: state)
+                }
             },
             onCallLogUpdated: { [weak self] callbackCore, _ in
                 Task { @MainActor in
@@ -203,6 +228,7 @@ final class VoiceCall: ObservableObject {
         if let delegate { core?.removeDelegate(delegate: delegate) }
         delegate = nil
         if let call { try? call.terminate() }
+        endSystemCall(reason: .failed)
         phase = .idle
         reset()
         core?.stop()
@@ -324,7 +350,33 @@ final class VoiceCall: ObservableObject {
          number.utf8.allSatisfy { (48...57).contains($0) || $0 == 42 || $0 == 35 })
     }
 
+    func shouldPresentIncomingCall(for phase: Phase) -> Bool {
+        incoming && phase == (Self.usesCallKit ? .connecting : .incoming)
+    }
+
     func dial(_ number: String) async {
+        guard configuration != nil, phase == .idle, systemCallID == nil, Self.canDial(number) else { return }
+        guard Self.usesCallKit else {
+            await dialSIP(number)
+            return
+        }
+        _ = callProvider
+        let id = UUID()
+        systemCallID = id
+        systemStartPending = true
+        do {
+            let action = CXStartCallAction(call: id, handle: CXHandle(type: .generic, value: number))
+            try await callController.request(CXTransaction(action: action))
+        } catch {
+            guard systemCallID == id else { return }
+            systemCallID = nil
+            systemStartPending = false
+            self.number = number
+            finish(.failed, error: AppLanguage.text("无法启动语音通话，请检查网络和麦克风权限。"))
+        }
+    }
+
+    private func dialSIP(_ number: String) async {
         guard let core, let account = configuration, phase == .idle, Self.canDial(number) else { return }
         let attempt = UUID()
         self.attempt = attempt
@@ -353,6 +405,15 @@ final class VoiceCall: ObservableObject {
     }
 
     func answer() async {
+        guard phase == .incoming else { return }
+        if let id = systemCallID {
+            await requestSystemAction(CXAnswerCallAction(call: id))
+        } else {
+            await answerSIP()
+        }
+    }
+
+    private func answerSIP() async {
         guard phase == .incoming, let core, let call else { return }
         phase = .connecting
         let allowed = await microphoneAllowed()
@@ -391,12 +452,22 @@ final class VoiceCall: ObservableObject {
         guard !audioActive else { return }
         let session = AVAudioSession.sharedInstance()
         try session.setCategory(.playAndRecord, mode: .voiceChat, options: .allowBluetoothHFP)
-        try session.setActive(true)
+        if !Self.usesCallKit {
+            try session.setActive(true)
+            audioActive = true
+        }
         core.micEnabled = true
-        audioActive = true
     }
 
     func hangUp() {
+        if let id = systemCallID {
+            Task { await requestSystemAction(CXEndCallAction(call: id)) }
+        } else {
+            hangUpSIP()
+        }
+    }
+
+    private func hangUpSIP() {
         guard phase.active, phase != .ending else { return }
         guard let call else { finish(.ended); return }
         let ringing = phase == .incoming
@@ -413,9 +484,18 @@ final class VoiceCall: ObservableObject {
     }
 
     func toggleMute() {
-        guard phase == .connected, let core else { return }
-        muted.toggle()
-        core.micEnabled = !muted
+        guard phase == .connected else { return }
+        if let id = systemCallID {
+            let action = CXSetMutedCallAction(call: id, muted: !muted)
+            Task { await requestSystemAction(action) }
+        } else {
+            setMuted(!muted)
+        }
+    }
+
+    private func setMuted(_ value: Bool) {
+        muted = value
+        core?.micEnabled = !value
     }
 
     func toggleSpeaker() {
@@ -437,7 +517,7 @@ final class VoiceCall: ObservableObject {
 
     private func update(_ eventCall: Call, state: Call.State) {
         if state == .IncomingReceived {
-            if phase.active {
+            if phase.active || systemCallID != nil {
                 try? eventCall.decline(reason: .Busy)
             } else {
                 call = eventCall
@@ -445,6 +525,7 @@ final class VoiceCall: ObservableObject {
                 number = eventCall.remoteAddress?.username ?? AppLanguage.text("未知分机")
                 error = nil
                 phase = .incoming
+                if Self.usesCallKit { reportIncomingCall(eventCall) }
             }
             return
         }
@@ -454,7 +535,12 @@ final class VoiceCall: ObservableObject {
             if phase == .connecting { phase = .ringing }
         case .Connected, .StreamsRunning:
             guard phase != .ending else { return }
-            if connectedAt == nil { connectedAt = .now }
+            if connectedAt == nil {
+                connectedAt = .now
+                if !incoming, !systemStartPending, let id = systemCallID {
+                    callProvider.reportOutgoingCall(with: id, connectedAt: Date())
+                }
+            }
             phase = .connected
         case .Error:
             let message: String
@@ -474,6 +560,8 @@ final class VoiceCall: ObservableObject {
     }
 
     private func finish(_ phase: Phase, error: String? = nil) {
+        let unanswered = incoming && connectedAt == nil
+        endSystemCall(reason: phase == .failed ? .failed : unanswered ? .unanswered : .remoteEnded)
         resetCall()
         self.phase = phase
         self.error = error
@@ -489,5 +577,124 @@ final class VoiceCall: ObservableObject {
         }
         muted = false
         speaker = false
+    }
+}
+
+
+@MainActor
+extension VoiceCall: @preconcurrency CXProviderDelegate {
+    private func requestSystemAction(_ action: CXCallAction) async {
+        do {
+            try await callController.request(CXTransaction(action: action))
+        } catch {
+            guard systemCallID == action.callUUID else { return }
+            if action is CXEndCallAction {
+                endSystemCall(reason: .failed)
+                hangUpSIP()
+            } else {
+                self.error = AppLanguage.text("通话未接通，请检查网络和分机状态。")
+            }
+        }
+    }
+
+    private func reportIncomingCall(_ sipCall: Call) {
+        let id = UUID()
+        systemCallID = id
+        let update = CXCallUpdate()
+        update.remoteHandle = CXHandle(type: .generic, value: number)
+        update.localizedCallerName = sipCall.remoteAddress?.displayName
+        update.supportsHolding = false
+        update.supportsGrouping = false
+        update.supportsUngrouping = false
+        update.supportsDTMF = false
+        callProvider.reportNewIncomingCall(with: id, update: update) { [weak self] error in
+            guard error != nil else { return }
+            Task { @MainActor in
+                guard let self, self.systemCallID == id else { return }
+                self.systemCallID = nil
+                self.hangUpSIP()
+            }
+        }
+    }
+
+    private func endSystemCall(reason: CXCallEndedReason) {
+        guard let id = systemCallID else { return }
+        systemCallID = nil
+        if !systemStartPending {
+            callProvider.reportCall(with: id, endedAt: Date(), reason: reason)
+        }
+        systemStartPending = false
+    }
+
+    func providerDidReset(_ provider: CXProvider) {
+        systemCallID = nil
+        systemStartPending = false
+        core?.activateAudioSession(activated: false)
+        hangUpSIP()
+    }
+
+    func provider(_ provider: CXProvider, perform action: CXStartCallAction) {
+        guard systemCallID == action.callUUID, systemStartPending, phase == .idle else {
+            action.fail()
+            return
+        }
+        Task {
+            guard systemCallID == action.callUUID else { action.fail(); return }
+            await dialSIP(action.handle.value)
+            guard systemCallID == action.callUUID, call != nil else {
+                action.fail()
+                return
+            }
+            systemStartPending = false
+            provider.reportOutgoingCall(with: action.callUUID, startedConnectingAt: Date())
+            if connectedAt != nil {
+                provider.reportOutgoingCall(with: action.callUUID, connectedAt: Date())
+            }
+            action.fulfill()
+        }
+    }
+
+    func provider(_ provider: CXProvider, perform action: CXAnswerCallAction) {
+        guard systemCallID == action.callUUID, phase == .incoming else {
+            action.fail()
+            return
+        }
+        Task {
+            guard systemCallID == action.callUUID, phase == .incoming else { action.fail(); return }
+            await answerSIP()
+            guard systemCallID == action.callUUID, call != nil else {
+                action.fail()
+                return
+            }
+            action.fulfill()
+        }
+    }
+
+    func provider(_ provider: CXProvider, perform action: CXEndCallAction) {
+        guard systemCallID == action.callUUID else {
+            action.fail()
+            return
+        }
+        systemCallID = nil
+        systemStartPending = false
+        hangUpSIP()
+        action.fulfill()
+    }
+
+    func provider(_ provider: CXProvider, perform action: CXSetMutedCallAction) {
+        guard systemCallID == action.callUUID, phase.active else {
+            action.fail()
+            return
+        }
+        setMuted(action.isMuted)
+        action.fulfill()
+    }
+
+    func provider(_ provider: CXProvider, didActivate audioSession: AVAudioSession) {
+        core?.activateAudioSession(activated: true)
+    }
+
+    func provider(_ provider: CXProvider, didDeactivate audioSession: AVAudioSession) {
+        core?.activateAudioSession(activated: false)
     }
 }
