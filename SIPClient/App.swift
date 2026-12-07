@@ -919,15 +919,24 @@ private struct CallTimeLabel: View {
     let call: RecentCall
 
     var body: some View {
-        HStack(spacing: 6) {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
             Image(systemName: call.icon)
                 .fontWeight(.semibold)
                 .foregroundStyle(call.connected ? .green : .red)
-                .accessibilityLabel(call.accessibilityLabel)
-            Text(call.startedAt.shortCommunicationTime)
-                .foregroundStyle(.secondary)
+                .accessibilityLabel(call.direction)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(call.startedAt.shortCommunicationTime)
+                    .foregroundStyle(.secondary)
+                if !call.connected {
+                    Text(call.status)
+                        .foregroundStyle(.red)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
         }
         .font(.caption)
+        .accessibilityElement(children: .combine)
+        .accessibilityValue(call.connected ? call.status : "")
     }
 }
 
@@ -992,9 +1001,11 @@ private struct CallDetails: View {
                             CallTimeLabel(call: call)
                         }
                         Spacer()
-                        Text(durationLabel(for: call))
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
+                        if call.connected {
+                            Text(durationLabel(for: call))
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                        }
                     }
                     .accessibilityElement(children: .combine)
                 }
@@ -1005,8 +1016,7 @@ private struct CallDetails: View {
     }
 
     private func durationLabel(for call: RecentCall) -> String {
-        guard call.connected else { return AppLanguage.text("未接通") }
-        return Duration.seconds(call.duration)
+        Duration.seconds(call.duration)
             .formatted(.time(pattern: call.duration >= 3600 ? .hourMinuteSecond : .minuteSecond))
     }
 }

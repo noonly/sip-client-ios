@@ -17,26 +17,15 @@ struct RecentCall: Identifiable {
     let endedBeforeAnswer: EndedBeforeAnswer?
 
     var direction: String { incoming ? AppLanguage.text("来电") : AppLanguage.text("去电") }
-    var icon: String {
-        switch endedBeforeAnswer {
-        case .local: incoming ? "arrow.turn.down.right" : "arrow.turn.up.left"
-        case .peer: incoming ? "arrow.turn.down.left" : "arrow.turn.up.right"
-        case nil: incoming ? "arrow.down.left" : "arrow.up.right"
-        }
-    }
+    var icon: String { incoming ? "phone.arrow.down.left" : "phone.arrow.up.right" }
 
-    var accessibilityLabel: String {
-        let outcome: String
-        if connected {
-            outcome = AppLanguage.text("，已接通")
-        } else if endedBeforeAnswer == .local {
-            outcome = AppLanguage.text("，我在接通前挂断")
-        } else if endedBeforeAnswer == .peer {
-            outcome = AppLanguage.text("，对方在接通前挂断")
-        } else {
-            outcome = AppLanguage.text("，未接通")
+    var status: String {
+        if connected { return AppLanguage.text("已接通") }
+        switch endedBeforeAnswer {
+        case .local: return AppLanguage.text("我在接通前挂断")
+        case .peer: return AppLanguage.text("对方在接通前挂断")
+        case nil: return AppLanguage.text("未接通")
         }
-        return direction + outcome
     }
 }
 

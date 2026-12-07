@@ -1,84 +1,84 @@
 {
   "sourceLanguage" : "zh-Hans",
   "strings" : {
-    "，我在接通前挂断" : {
+    "我在接通前挂断" : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : ", you hung up before connection"
+            "value" : "You hung up before connection"
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "、接続前に自分が切断"
+            "value" : "接続前に自分が切断"
           }
         },
         "my" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "၊ မချိတ်ဆက်မီ သင် ဖုန်းချခဲ့သည်"
+            "value" : "မချိတ်ဆက်မီ သင် ဖုန်းချခဲ့သည်"
           }
         },
         "ne" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : ", जडान हुनुअघि तपाईंले कल काट्नुभयो"
+            "value" : "जडान हुनुअघि तपाईंले कल काट्नुभयो"
           }
         },
         "vi" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : ", bạn đã ngắt trước khi kết nối"
+            "value" : "Bạn đã ngắt trước khi kết nối"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "，我在接通前掛斷"
+            "value" : "我在接通前掛斷"
           }
         }
       }
     },
-    "，对方在接通前挂断" : {
+    "对方在接通前挂断" : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : ", ended by the other party before connection"
+            "value" : "Ended by the other party before connection"
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "、接続前に相手が切断"
+            "value" : "接続前に相手が切断"
           }
         },
         "my" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "၊ မချိတ်ဆက်မီ တစ်ဖက်လူ ဖုန်းချခဲ့သည်"
+            "value" : "မချိတ်ဆက်မီ တစ်ဖက်လူ ဖုန်းချခဲ့သည်"
           }
         },
         "ne" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : ", जडान हुनुअघि अर्को पक्षले कल काट्यो"
+            "value" : "जडान हुनुअघि अर्को पक्षले कल काट्यो"
           }
         },
         "vi" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : ", bên kia đã ngắt trước khi kết nối"
+            "value" : "Bên kia đã ngắt trước khi kết nối"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "，對方在接通前掛斷"
+            "value" : "對方在接通前掛斷"
           }
         }
       }
@@ -206,84 +206,43 @@
         }
       }
     },
-    "，已接通" : {
-      "extractionState" : "stale",
+    "已接通" : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : ", connected"
+            "value" : "Connected"
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "、接続済み"
+            "value" : "接続済み"
           }
         },
         "my" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "၊ ချိတ်ဆက်ခဲ့သည်"
+            "value" : "ချိတ်ဆက်ခဲ့သည်"
           }
         },
         "ne" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : ", जडान भयो"
+            "value" : "जडान भयो"
           }
         },
         "vi" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : ", đã kết nối"
+            "value" : "đã kết nối"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "，已接通"
-          }
-        }
-      }
-    },
-    "，未接通" : {
-      "extractionState" : "stale",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : ", not connected"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "、未接続"
-          }
-        },
-        "my" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "၊ မချိတ်ဆက်ခဲ့ပါ"
-          }
-        },
-        "ne" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : ", जडान भएन"
-          }
-        },
-        "vi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : ", chưa kết nối"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "，未接通"
+            "value" : "已接通"
           }
         }
       }
