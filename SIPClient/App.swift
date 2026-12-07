@@ -847,12 +847,6 @@ private struct PhonePage: View {
                             CallTimeLabel(call: call)
                         }
                         Spacer(minLength: 4)
-                        if !call.connected {
-                            Text(AppLanguage.text("未接通"))
-                                .font(.caption)
-                                .foregroundStyle(.red)
-                                .multilineTextAlignment(.trailing)
-                        }
                     }
                     .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                     .contentShape(Rectangle())
