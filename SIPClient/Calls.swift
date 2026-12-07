@@ -1,5 +1,6 @@
 import AVFoundation
 import CallKit
+import OSLog
 import SwiftUI
 import linphonesw
 
@@ -70,6 +71,7 @@ final class VoiceCall: NSObject, ObservableObject {
         true
         #endif
     }()
+    private static let callKitLog = Logger(subsystem: "win.amazonberry.sipclient", category: "CallKit")
     private lazy var callController = CXCallController()
     private lazy var callProvider: CXProvider = {
         let config = CXProviderConfiguration()
@@ -351,7 +353,7 @@ final class VoiceCall: NSObject, ObservableObject {
     }
 
     func shouldPresentIncomingCall(for phase: Phase) -> Bool {
-        incoming && phase == (Self.usesCallKit ? .connecting : .incoming)
+        incoming && phase == (systemCallID == nil ? .incoming : .connecting)
     }
 
     func dial(_ number: String) async {
@@ -361,6 +363,7 @@ final class VoiceCall: NSObject, ObservableObject {
             return
         }
         _ = callProvider
+        core?.callkitEnabled = true
         let id = UUID()
         systemCallID = id
         systemStartPending = true
@@ -368,11 +371,11 @@ final class VoiceCall: NSObject, ObservableObject {
             let action = CXStartCallAction(call: id, handle: CXHandle(type: .generic, value: number))
             try await callController.request(CXTransaction(action: action))
         } catch {
-            guard systemCallID == id else { return }
+            guard systemCallID == id, systemStartPending, phase == .idle else { return }
+            logCallKitError(error, operation: "start")
             systemCallID = nil
             systemStartPending = false
-            self.number = number
-            finish(.failed, error: AppLanguage.text("无法启动语音通话，请检查网络和麦克风权限。"))
+            await dialSIP(number)
         }
     }
 
@@ -452,7 +455,8 @@ final class VoiceCall: NSObject, ObservableObject {
         guard !audioActive else { return }
         let session = AVAudioSession.sharedInstance()
         try session.setCategory(.playAndRecord, mode: .voiceChat, options: .allowBluetoothHFP)
-        if !Self.usesCallKit {
+        core.callkitEnabled = systemCallID != nil
+        if !core.callkitEnabled {
             try session.setActive(true)
             audioActive = true
         }
@@ -524,8 +528,8 @@ final class VoiceCall: NSObject, ObservableObject {
                 incoming = true
                 number = eventCall.remoteAddress?.username ?? AppLanguage.text("未知分机")
                 error = nil
-                phase = .incoming
                 if Self.usesCallKit { reportIncomingCall(eventCall) }
+                phase = .incoming
             }
             return
         }
@@ -588,16 +592,24 @@ extension VoiceCall: @preconcurrency CXProviderDelegate {
             try await callController.request(CXTransaction(action: action))
         } catch {
             guard systemCallID == action.callUUID else { return }
-            if action is CXEndCallAction {
+            logCallKitError(error, operation: "action")
+            switch action {
+            case is CXEndCallAction:
                 endSystemCall(reason: .failed)
                 hangUpSIP()
-            } else {
-                self.error = AppLanguage.text("通话未接通，请检查网络和分机状态。")
+            case is CXAnswerCallAction where phase == .incoming:
+                endSystemCall(reason: .failed)
+                await answerSIP()
+            case let mute as CXSetMutedCallAction:
+                setMuted(mute.isMuted)
+            default:
+                break
             }
         }
     }
 
     private func reportIncomingCall(_ sipCall: Call) {
+        core?.callkitEnabled = true
         let id = UUID()
         systemCallID = id
         let update = CXCallUpdate()
@@ -608,13 +620,26 @@ extension VoiceCall: @preconcurrency CXProviderDelegate {
         update.supportsUngrouping = false
         update.supportsDTMF = false
         callProvider.reportNewIncomingCall(with: id, update: update) { [weak self] error in
-            guard error != nil else { return }
+            guard let error else { return }
             Task { @MainActor in
                 guard let self, self.systemCallID == id else { return }
+                self.logCallKitError(error, operation: "incoming")
                 self.systemCallID = nil
-                self.hangUpSIP()
+                let failure = error as NSError
+                let code = CXErrorCodeIncomingCallError.Code(rawValue: failure.code)
+                if failure.domain != CXErrorDomainIncomingCall || code == .unknown || code == .unentitled {
+                    // Keep ringing in the app when the system presentation is unavailable.
+                    if self.phase == .incoming { self.phase = .incoming }
+                } else {
+                    self.hangUpSIP()
+                }
             }
         }
+    }
+
+    private func logCallKitError(_ error: Error, operation: String) {
+        let failure = error as NSError
+        Self.callKitLog.error("\(operation, privacy: .public): \(failure.domain, privacy: .public) \(failure.code)")
     }
 
     private func endSystemCall(reason: CXCallEndedReason) {
@@ -691,10 +716,12 @@ extension VoiceCall: @preconcurrency CXProviderDelegate {
     }
 
     func provider(_ provider: CXProvider, didActivate audioSession: AVAudioSession) {
-        core?.activateAudioSession(activated: true)
+        guard systemCallID != nil, let core, core.callkitEnabled else { return }
+        core.activateAudioSession(activated: true)
     }
 
     func provider(_ provider: CXProvider, didDeactivate audioSession: AVAudioSession) {
-        core?.activateAudioSession(activated: false)
+        guard let core, core.callkitEnabled else { return }
+        core.activateAudioSession(activated: false)
     }
 }

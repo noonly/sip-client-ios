@@ -900,7 +900,7 @@ private struct PhonePage: View {
                 openMessages: { openMessages(number) }
             )
         }
-        .onChange(of: voiceCall.phase) { _, phase in
+        .onReceive(voiceCall.$phase) { phase in
             if isSelected && voiceCall.shouldPresentIncomingCall(for: phase) { showingDialPad = true }
         }
         .sheet(isPresented: $showingDialPad) {
