@@ -3,6 +3,10 @@ import SwiftUI
 import linphonesw
 
 struct RecentCall: Identifiable {
+    enum EndedBeforeAnswer {
+        case local, peer
+    }
+
     let id: String
     let number: String
     let address: String?
@@ -10,19 +14,24 @@ struct RecentCall: Identifiable {
     let duration: Int
     let incoming: Bool
     let connected: Bool
-    let endedByPeerBeforeAnswer: Bool
+    let endedBeforeAnswer: EndedBeforeAnswer?
 
     var direction: String { incoming ? AppLanguage.text("来电") : AppLanguage.text("去电") }
     var icon: String {
-        if endedByPeerBeforeAnswer { return incoming ? "arrow.turn.down.left" : "arrow.turn.up.right" }
-        return incoming ? "arrow.down.left" : "arrow.up.right"
+        switch endedBeforeAnswer {
+        case .local: incoming ? "arrow.turn.up.right" : "arrow.turn.down.left"
+        case .peer: incoming ? "arrow.turn.down.left" : "arrow.turn.up.right"
+        case nil: incoming ? "arrow.down.left" : "arrow.up.right"
+        }
     }
 
     var accessibilityLabel: String {
         let outcome: String
         if connected {
             outcome = AppLanguage.text("，已接通")
-        } else if endedByPeerBeforeAnswer {
+        } else if endedBeforeAnswer == .local {
+            outcome = AppLanguage.text("，我在接通前挂断")
+        } else if endedBeforeAnswer == .peer {
             outcome = AppLanguage.text("，对方在接通前挂断")
         } else {
             outcome = AppLanguage.text("，未接通")
@@ -184,17 +193,34 @@ final class VoiceCall: ObservableObject {
             let timestamp = log.startDate
             let incoming = log.dir == .Incoming
             let connected = log.status == .Success || log.status == .AcceptedElsewhere
-            let code = log.errorInfo?.protocolCode
-            // Linphone can record a canceled incoming call as missed.
-            let endedByPeer = incoming
-                ? log.status == .Aborted || (log.status == .Missed && code == 487)
-                : log.status == .Declined || code == 603
+            let error = log.errorInfo
+            let endedBeforeAnswer = connected ? nil : Self.endedBeforeAnswer(
+                incoming: incoming, status: log.status, code: error?.protocolCode, reason: error?.reason
+            )
             return RecentCall(id: log.callId ?? "\(timestamp)/\(index)",
                               number: number, address: address?.asStringUriOnly(),
                               startedAt: Date(timeIntervalSince1970: TimeInterval(timestamp)),
                               duration: max(0, log.duration), incoming: incoming,
-                              connected: connected, endedByPeerBeforeAnswer: !connected && endedByPeer)
+                              connected: connected, endedBeforeAnswer: endedBeforeAnswer)
         }.sorted { $0.startedAt > $1.startedAt }
+    }
+
+    private static func endedBeforeAnswer(
+        incoming: Bool, status: Call.Status, code: Int?, reason: Reason?
+    ) -> RecentCall.EndedBeforeAnswer? {
+        if incoming {
+            if status == .Declined && reason != .DoNotDisturb { return .local }
+            // Linphone can record a canceled incoming call as missed.
+            if status == .Aborted || (status == .Missed && code == 487) { return .peer }
+        } else {
+            if status == .Declined || code == 603 { return .peer }
+            // The caller is this device. Keep signaling failures separate from cancellation.
+            if status == .Aborted &&
+                (code == 487 || ((code == nil || code == 0) && (reason == nil || reason == Reason.None))) {
+                return .local
+            }
+        }
+        return nil
     }
 
     private func finishRegistration(_ result: Result<Void, Error>) {
