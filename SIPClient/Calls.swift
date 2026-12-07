@@ -19,7 +19,7 @@ struct RecentCall: Identifiable {
     var direction: String { incoming ? AppLanguage.text("来电") : AppLanguage.text("去电") }
     var icon: String {
         switch endedBeforeAnswer {
-        case .local: incoming ? "arrow.turn.up.right" : "arrow.turn.down.left"
+        case .local: incoming ? "arrow.turn.down.right" : "arrow.turn.up.left"
         case .peer: incoming ? "arrow.turn.down.left" : "arrow.turn.up.right"
         case nil: incoming ? "arrow.down.left" : "arrow.up.right"
         }
