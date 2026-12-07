@@ -915,21 +915,62 @@ private struct PhonePage: View {
     }
 }
 
+private struct CallHistoryArrow: View {
+    let arrow: RecentCall.HistoryArrow
+    @ScaledMetric(relativeTo: .caption) private var size = 14.0
+
+    var body: some View {
+        Group {
+            switch arrow {
+            case .incoming:
+                Image(systemName: "arrow.down.left").foregroundStyle(.green)
+            case .outgoing:
+                Image(systemName: "arrow.up.right").foregroundStyle(.blue)
+            case .missed:
+                Image(systemName: "arrow.down.left").foregroundStyle(.red)
+            case .incomingFailed, .outgoingFailed:
+                FoldedCallArrow()
+                    .stroke(.red, style: StrokeStyle(lineWidth: size * 0.13, lineCap: .round, lineJoin: .round))
+                    .rotationEffect(.degrees(arrow == .incomingFailed ? 180 : 0))
+            }
+        }
+        .fontWeight(.semibold)
+        .frame(width: size, height: size)
+    }
+}
+
+private struct FoldedCallArrow: Shape {
+    func path(in rect: CGRect) -> Path {
+        let left = rect.width * 0.12
+        let right = rect.width * 0.88
+        let top = rect.height * 0.30
+        let bottom = rect.height * 0.70
+        let arrowhead = rect.width * 0.28
+        return Path { path in
+            path.move(to: CGPoint(x: left, y: bottom))
+            path.addLine(to: CGPoint(x: rect.midX, y: top))
+            path.addLine(to: CGPoint(x: right, y: bottom))
+            path.move(to: CGPoint(x: right - arrowhead, y: bottom))
+            path.addLine(to: CGPoint(x: right, y: bottom))
+            path.addLine(to: CGPoint(x: right, y: bottom - arrowhead))
+        }
+    }
+}
+
 private struct CallTimeLabel: View {
     let call: RecentCall
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 6) {
-            Image(systemName: call.icon)
-                .fontWeight(.semibold)
-                .foregroundStyle(call.connected ? .green : .red)
+            CallHistoryArrow(arrow: call.historyArrow)
+                .accessibilityElement(children: .ignore)
                 .accessibilityLabel(call.direction)
             Text(call.startedAt.shortCommunicationTime)
                 .foregroundStyle(.secondary)
         }
         .font(.caption)
         .accessibilityElement(children: .combine)
-        .accessibilityValue(call.connected ? AppLanguage.text("已接通") : "")
+        .accessibilityValue(call.connected ? AppLanguage.text("已接通") : AppLanguage.text("未接通"))
     }
 }
 

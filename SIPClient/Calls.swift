@@ -9,10 +9,20 @@ struct RecentCall: Identifiable {
     let startedAt: Date
     let duration: Int
     let incoming: Bool
-    let connected: Bool
+    let status: Call.Status
 
+    enum HistoryArrow {
+        case incoming, outgoing, missed, incomingFailed, outgoingFailed
+    }
+
+    var connected: Bool { status == .Success || status == .AcceptedElsewhere }
     var direction: String { incoming ? AppLanguage.text("来电") : AppLanguage.text("去电") }
-    var icon: String { incoming ? "phone.arrow.down.left" : "phone.arrow.up.right" }
+
+    var historyArrow: HistoryArrow {
+        if connected { return incoming ? .incoming : .outgoing }
+        if incoming && status == .Missed { return .missed }
+        return incoming ? .incomingFailed : .outgoingFailed
+    }
 }
 
 @MainActor
@@ -167,12 +177,11 @@ final class VoiceCall: ObservableObject {
             let number = address?.username ?? address?.asStringUriOnly() ?? AppLanguage.text("未知分机")
             let timestamp = log.startDate
             let incoming = log.dir == .Incoming
-            let connected = log.status == .Success || log.status == .AcceptedElsewhere
             return RecentCall(id: log.callId ?? "\(timestamp)/\(index)",
                               number: number, address: address?.asStringUriOnly(),
                               startedAt: Date(timeIntervalSince1970: TimeInterval(timestamp)),
                               duration: max(0, log.duration), incoming: incoming,
-                              connected: connected)
+                              status: log.status)
         }.sorted { $0.startedAt > $1.startedAt }
     }
 
