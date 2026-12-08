@@ -269,13 +269,14 @@ final class ChatVoicePlayback: ObservableObject {
         }
         player = audio
         activeID = id
-        remaining = audio.duration
+        remaining = audio.duration.rounded(.up)
         timer = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(100))
                 guard !Task.isCancelled, let self, let player = self.player else { return }
                 guard player.isPlaying else { self.stop(); return }
-                self.remaining = max(0, player.duration - player.currentTime)
+                let remaining = max(0, player.duration - player.currentTime).rounded(.up)
+                if self.remaining != remaining { self.remaining = remaining }
             }
         }
     }

@@ -1507,7 +1507,7 @@ struct Conversation: View {
     @State private var pendingMedia: DraftMedia?
     @State private var attachmentPreview: URL?
     @State private var gallery: ChatImageGallery.Selection?
-    @StateObject private var voicePlayback = ChatVoicePlayback()
+    @State private var voicePlayback = ChatVoicePlayback()
     @State private var loadingPhoto = false
     @State private var recordingTask: Task<Void, Never>?
     @State private var startingRecorder = false
@@ -1539,7 +1539,8 @@ struct Conversation: View {
     }
 
     var body: some View {
-        ScrollViewReader { proxy in
+        let messages = self.messages
+        return ScrollViewReader { proxy in
             ScrollView {
                 if messages.isEmpty {
                     ContentUnavailableView(AppLanguage.text("暂无聊天记录"), systemImage: "message")
@@ -2562,15 +2563,25 @@ private struct ChatPhotoForwardSheet: View {
 }
 
 private struct MessageBubble: View {
-    @ObservedObject var model: PhoneModel
+    let model: PhoneModel
     let message: OutgoingMessage
-    @ObservedObject var playback: ChatVoicePlayback
+    let playback: ChatVoicePlayback
     @Binding var preview: URL?
     let openGallery: () -> Void
     @State private var downloading = false
     @State private var thumbnail: UIImage?
     @State private var measuredDuration: Double?
     @State private var imageUnavailable = false
+
+    private static let thumbnailCache: NSCache<NSString, UIImage> = {
+        let cache = NSCache<NSString, UIImage>()
+        cache.totalCostLimit = 32 * 1024 * 1024
+        return cache
+    }()
+
+    private var thumbnailKey: NSString {
+        ((model.account?.identity ?? "") + "/" + message.id.uuidString) as NSString
+    }
 
     private var incoming: Bool { message.incoming == true }
 
@@ -2617,7 +2628,7 @@ private struct MessageBubble: View {
 
     private func imageAttachment(_ attachment: ChatAttachment) -> some View {
         Group {
-            if let thumbnail {
+            if let thumbnail = thumbnail ?? Self.thumbnailCache.object(forKey: thumbnailKey) {
                 Button(action: openGallery) {
                     Image(uiImage: thumbnail)
                         .resizable().scaledToFit()
@@ -2637,14 +2648,12 @@ private struct MessageBubble: View {
                 ProgressView().frame(width: 150, height: 100)
             }
         }
-        .task(id: attachment.url) { await loadImage(attachment) }
+        .task(id: thumbnailKey) { await loadImage(attachment) }
     }
 
     private func voiceAttachment(_ attachment: ChatAttachment) -> some View {
-        let playing = playback.activeID == message.id
-        let duration = playing ? playback.remaining : (measuredDuration ?? attachment.duration)
-        return Button {
-            if playing {
+        Button {
+            if playback.activeID == message.id {
                 playback.stop()
             } else {
                 Task {
@@ -2658,20 +2667,12 @@ private struct MessageBubble: View {
                 }
             }
         } label: {
-            HStack(spacing: 10) {
-                if downloading { ProgressView().controlSize(.small) }
-                else { Image(systemName: playing ? "stop.fill" : "play.fill").frame(width: 18) }
-                Image(systemName: "waveform")
-                    .font(.title3)
-                    .symbolEffect(.variableColor.iterative.reversing, options: .repeating, isActive: playing)
-                Text(duration.map(Self.durationText) ?? "–:––")
-                    .monospacedDigit()
-            }
+            VoiceMessageLabel(playback: playback, messageID: message.id,
+                              duration: measuredDuration ?? attachment.duration,
+                              downloading: downloading)
         }
         .buttonStyle(.plain)
         .disabled(downloading || model.voice.phase.active)
-        .accessibilityLabel(attachment.kind.label)
-        .accessibilityValue(duration.map(Self.durationText) ?? "")
         .task(id: attachment.url) {
             guard attachment.duration == nil, measuredDuration == nil, !downloading else { return }
             downloading = true
@@ -2683,20 +2684,33 @@ private struct MessageBubble: View {
         }
     }
 
-    private static func durationText(_ duration: Double) -> String {
-        guard duration.isFinite, duration >= 0, duration < Double(Int.max) else { return "–:––" }
-        let seconds = Int(duration.rounded(.up))
-        return String(format: "%d:%02d", seconds / 60, seconds % 60)
-    }
-
     private func loadImage(_ attachment: ChatAttachment) async {
-        guard thumbnail == nil, !downloading else { return }
+        guard thumbnail == nil, !downloading, model.account != nil else { return }
+        let key = thumbnailKey
+        if let cached = Self.thumbnailCache.object(forKey: key) {
+            thumbnail = cached
+            return
+        }
         downloading = true
         imageUnavailable = false
         defer { downloading = false }
         do {
             let file = try await attachmentFile(attachment)
-            guard let image = chatPhotoImage(file, maxPixels: 840) else { throw AttachmentError.download }
+            try Task.checkCancellation()
+            let decode = Task.detached(priority: .userInitiated) {
+                guard !Task.isCancelled else { return nil as UIImage? }
+                return chatPhotoImage(file, maxPixels: 720)
+            }
+            let image = await withTaskCancellationHandler {
+                await decode.value
+            } onCancel: {
+                decode.cancel()
+            }
+            try Task.checkCancellation()
+            guard let image else { throw AttachmentError.download }
+            if let pixels = image.cgImage {
+                Self.thumbnailCache.setObject(image, forKey: key, cost: pixels.bytesPerRow * pixels.height)
+            }
             thumbnail = image
         } catch is CancellationError {
         } catch {
@@ -2742,6 +2756,35 @@ private struct MessageBubble: View {
             throw error
         }
     }
+}
+
+private struct VoiceMessageLabel: View {
+    @ObservedObject var playback: ChatVoicePlayback
+    let messageID: UUID
+    let duration: Double?
+    let downloading: Bool
+
+    var body: some View {
+        let playing = playback.activeID == messageID
+        let displayTime = (playing ? playback.remaining : duration).map(Self.durationText) ?? "–:––"
+        HStack(spacing: 10) {
+            if downloading { ProgressView().controlSize(.small) }
+            else { Image(systemName: playing ? "stop.fill" : "play.fill").frame(width: 18) }
+            Image(systemName: "waveform")
+                .font(.title3)
+                .symbolEffect(.variableColor.iterative.reversing, options: .repeating, isActive: playing)
+            Text(displayTime).monospacedDigit()
+        }
+        .accessibilityLabel(MediaKind.voice.label)
+        .accessibilityValue(displayTime)
+    }
+
+    private static func durationText(_ duration: Double) -> String {
+        guard duration.isFinite, duration >= 0, duration < Double(Int.max) else { return "–:––" }
+        let seconds = Int(duration.rounded(.up))
+        return String(format: "%d:%02d", seconds / 60, seconds % 60)
+    }
+
 }
 
 private extension View {
