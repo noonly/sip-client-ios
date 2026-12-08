@@ -40,15 +40,16 @@ npx wrangler secret put SIP_ATTACHMENT_TOKEN
 
 诊断服务使用独立 Worker 和私有 R2 桶。App 只提交预览中的诊断字段，包括消息编号、SIP 状态、回执与通话事件。最近日志超过 128 KiB 时，预览和上传使用能放进限制的最新记录。
 
-在 `cloudflare/diagnostics/` 配置 Worker。请给诊断服务单独生成两个 48 位小写十六进制令牌，用 `openssl rand -hex 24` 分别生成。上传令牌给 App，读取令牌留在管理端。
+在 `cloudflare/diagnostics/` 配置 Worker。上传端点 `POST /diagnostics` 使用账号服务签发的 RS256 JWT，验证签发方、密钥 ID、用途、有效期和 `diagnostics:submit` 权限。报告提交者使用 JWT 的 `sub`，存入 R2 对象元数据。
+
+设置 `wrangler.toml` 中的签发方和密钥 ID，再部署 Worker。已有桶和管理令牌可以继续使用。首次部署时创建私有桶及三天的过期规则，并为管理端生成独立读取令牌（`openssl rand -hex 24`）。
 
 ```sh
-npx wrangler login
 npx wrangler r2 bucket create sip-client-diagnostics
 npx wrangler r2 bucket lifecycle add sip-client-diagnostics expire-reports reports/ --expire-days 3
 npx wrangler deploy
-npx wrangler secret put DIAGNOSTICS_UPLOAD_TOKEN
+npx wrangler secret put JWT_PUBLIC_KEY < public.pem
 npx wrangler secret put DIAGNOSTICS_READ_TOKEN
 ```
 
-在「设置 → 本机记录 → 消息日志」点分享图标，输入 Worker 的 HTTPS 根地址及上传令牌，确认预览后提交。首次成功后，App 会把该服务器的上传令牌保存到钥匙串。打开同一 Worker 的根地址，在管理页输入诊断编号和读取令牌，即可查看或下载 `.txt`。报告超过 72 小时就无法通过 Worker 读取，R2 生命周期规则负责删除对象。
+管理页使用诊断编号和读取令牌查看提交者 ID 与报告，也可下载 `.txt`。报告超过 72 小时就无法通过 Worker 读取，R2 生命周期规则负责删除对象。iOS 的共享上传令牌界面需要接入账号服务签发的访问令牌后，才可向该版本 Worker 提交。

@@ -42,6 +42,61 @@ async function authorize(request, token) {
   return difference === 0 ? 200 : 401;
 }
 
+function decodeBase64url(value) {
+  if (!/^[A-Za-z0-9_-]+$/.test(value)) throw new Error("Invalid base64url");
+  return Uint8Array.from(atob(value.replaceAll("-", "+").replaceAll("_", "/")), (char) => char.charCodeAt(0));
+}
+
+let cachedKey;
+function verificationKey(pem) {
+  if (cachedKey?.pem !== pem) {
+    const match = /^-----BEGIN PUBLIC KEY-----\s+([A-Za-z0-9+/=\s]+)-----END PUBLIC KEY-----\s*$/.exec(pem);
+    if (!match) throw new Error("Expected an SPKI public key");
+    const der = Uint8Array.from(atob(match[1].replace(/\s/g, "")), (char) => char.charCodeAt(0));
+    const promise = crypto.subtle.importKey("spki", der,
+      { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" }, false, ["verify"]);
+    cachedKey = { pem, promise };
+  }
+  return cachedKey.promise;
+}
+
+async function authorizeUpload(request, env) {
+  if (!env.JWT_PUBLIC_KEY || !env.JWT_ISSUER || !env.JWT_KEY_ID) return { status: 503 };
+  const header = request.headers.get("Authorization");
+  if (!header?.startsWith("Bearer ") || header.length > 4096) return { status: 401 };
+  const parts = header.slice(7).split(".");
+  if (parts.length !== 3) return { status: 401 };
+
+  let key;
+  try { key = await verificationKey(env.JWT_PUBLIC_KEY); }
+  catch { return { status: 503 }; }
+
+  try {
+    const [protectedHeader, payload, signature] = parts;
+    const decoder = new TextDecoder("utf-8", { fatal: true });
+    const jwtHeader = JSON.parse(decoder.decode(decodeBase64url(protectedHeader)));
+    if (jwtHeader?.alg !== "RS256" || jwtHeader.typ !== "at+jwt" ||
+        jwtHeader.kid !== env.JWT_KEY_ID || jwtHeader.crit !== undefined) return { status: 401 };
+    if (!await crypto.subtle.verify("RSASSA-PKCS1-v1_5", key,
+        decodeBase64url(signature), encoder.encode(protectedHeader + "." + payload))) return { status: 401 };
+
+    const claims = JSON.parse(decoder.decode(decodeBase64url(payload)));
+    const now = Math.floor(Date.now() / 1000);
+    if (claims?.iss !== env.JWT_ISSUER || claims.aud !== "sipclient-api" ||
+        !Number.isSafeInteger(claims.iat) || !Number.isSafeInteger(claims.exp) ||
+        claims.iat > now + 30 || claims.exp <= now || claims.exp <= claims.iat ||
+        claims.exp - claims.iat > 900 ||
+        (claims.nbf !== undefined && (!Number.isSafeInteger(claims.nbf) || claims.nbf > now)) ||
+        typeof claims.sub !== "string" || !/^[1-9][0-9]{0,18}$/.test(claims.sub)) return { status: 401 };
+    if (typeof claims.scope !== "string" || !claims.scope.split(" ").includes("diagnostics:submit")) {
+      return { status: 403 };
+    }
+    return { status: 200, userId: claims.sub };
+  } catch {
+    return { status: 401 };
+  }
+}
+
 async function readReport(request) {
   if (Number(request.headers.get("Content-Length")) > MAX_BYTES || !request.body) return null;
   const reader = request.body.getReader();
@@ -75,8 +130,8 @@ export default {
     }
 
     if (request.method === "POST" && path === "/diagnostics") {
-      const permission = await authorize(request, env.DIAGNOSTICS_UPLOAD_TOKEN);
-      if (permission !== 200) return response(permission);
+      const { status, userId } = await authorizeUpload(request, env);
+      if (status !== 200) return response(status);
       if (request.headers.get("Content-Type")?.split(";")[0] !== "text/plain") return response(415);
       let report;
       try { report = await readReport(request); }
@@ -89,6 +144,7 @@ export default {
       const id = crypto.randomUUID().replaceAll("-", "");
       await env.DIAGNOSTICS.put(PREFIX + id, report, {
         httpMetadata: { contentType: "text/plain; charset=utf-8" },
+        customMetadata: { userId },
       });
       return response(201, id, { "Content-Type": "text/plain; charset=utf-8" });
     }
@@ -103,7 +159,10 @@ export default {
       await object.body.cancel();
       return response(404);
     }
-    return response(200, object.body, { "Content-Type": "text/plain; charset=utf-8" });
+    return response(200, object.body, {
+      "Content-Type": "text/plain; charset=utf-8",
+      ...(object.customMetadata?.userId ? { "X-Diagnostics-User-ID": object.customMetadata.userId } : {}),
+    });
   },
 };
 
@@ -151,7 +210,8 @@ const adminPage = `<!doctype html>
       }
       const text = await result.text();
       output.textContent = text;
-      status.textContent = "Report " + id;
+      const userId = result.headers.get("X-Diagnostics-User-ID");
+      status.textContent = "Report " + id + (userId ? " · User ID " + userId : "");
       download.hidden = false;
       download.onclick = () => {
         const url = URL.createObjectURL(new Blob([text], { type: "text/plain" }));
