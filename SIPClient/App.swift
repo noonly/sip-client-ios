@@ -1698,10 +1698,10 @@ struct Conversation: View {
                 LazyVStack(alignment: .trailing, spacing: 10) {
                     ForEach(messages) { message in
                         let bubble = MessageBubble(model: model, message: message, playback: voicePlayback,
-                                                   preview: $attachmentPreview) {
+                                                   preview: $attachmentPreview) { thumbnail in
                             gallery = ChatImageGallery.Selection(id: message.id, photos: messages.filter {
                                 $0.attachment?.kind == .image
-                            })
+                            }, thumbnail: thumbnail)
                         }
                         if message.id == messages.last?.id, message.attachment?.kind == .image {
                             bubble.onGeometryChange(for: CGFloat.self) { geometry in
@@ -2409,6 +2409,7 @@ private struct ChatImageGallery: View {
     struct Selection: Identifiable {
         let id: UUID
         let photos: [OutgoingMessage]
+        let thumbnail: UIImage
     }
 
     let model: PhoneModel
@@ -2420,7 +2421,6 @@ private struct ChatImageGallery: View {
     @State private var forwarding: ChatPhotoPreviewItem?
     @State private var forwardCompleted = false
     @State private var didForward = false
-    @State private var failed = false
 
     private var current: ChatPhotoPreviewItem? {
         items.first { $0.id == (currentID ?? selection.id) }
@@ -2445,31 +2445,35 @@ private struct ChatImageGallery: View {
             .frame(height: 52)
 
             if !items.isEmpty {
-                PhotoPager(items: items.map { PhotoPage(id: $0.id.uuidString, source: .file($0.file)) },
+                PhotoPager(items: items.map {
+                    PhotoPage(id: $0.id.uuidString, source: .file($0.file),
+                              placeholder: $0.id == selection.id ? selection.thumbnail : nil)
+                },
                            selection: (currentID ?? selection.id).uuidString, close: close) {
                     currentID = UUID(uuidString: $0)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                Group {
-                    if failed { ContentUnavailableView(AppLanguage.text("图片"), systemImage: "photo") }
-                    else { ProgressView().tint(.white) }
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                Image(uiImage: selection.thumbnail)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .contentShape(Rectangle())
+                    .onTapGesture(perform: close)
             }
 
-            if let current {
-                HStack(spacing: 34) {
+            HStack(spacing: 34) {
+                if let current {
                     ShareLink(item: current.file) { Image(systemName: "square.and.arrow.up") }
                         .accessibilityLabel(Text("Share"))
                     Button { forwarding = current } label: { Image(systemName: "arrowshape.turn.up.right") }
                         .accessibilityLabel(AppLanguage.text("转发"))
                         .disabled(model.sending)
                 }
-                .font(.title2)
-                .frame(maxWidth: .infinity)
-                .frame(height: 48)
             }
+            .font(.title2)
+            .frame(maxWidth: .infinity)
+            .frame(height: 48)
         }
         .foregroundStyle(.white)
         .background(Color.black.ignoresSafeArea())
@@ -2493,7 +2497,7 @@ private struct ChatImageGallery: View {
     }
 
     private func preparePhotos() async {
-        guard let attachmentService = model.attachmentService else { failed = true; return }
+        guard let attachmentService = model.attachmentService else { return }
         var files = [UUID: URL]()
         for photo in selection.photos {
             guard let attachment = photo.attachment,
@@ -2508,7 +2512,7 @@ private struct ChatImageGallery: View {
             files[selection.id] = try? await attachmentService.file(attachment, outgoing: selected.incoming != true)
         }
         guard !Task.isCancelled else { return }
-        guard files[selection.id] != nil else { failed = true; return }
+        guard files[selection.id] != nil else { return }
         items = previewItems(files)
         if let selected = selection.photos.first(where: { $0.id == selection.id }),
            selected.incoming == true, let attachment = selected.attachment {
@@ -2582,6 +2586,7 @@ private struct PhotoPage {
 
     let id: String
     let source: Source
+    var placeholder: UIImage? = nil
 }
 
 private struct PhotoPager: UIViewControllerRepresentable {
@@ -2621,13 +2626,11 @@ private struct PhotoPager: UIViewControllerRepresentable {
                 pending = newPager
                 return
             }
-            let oldSources = pager.items.map(\.source)
             pager = newPager
             let item = pager.items.first { $0.id == pager.selection } ?? pager.items.first
             guard let item else { return }
             let visible = controller.viewControllers?.first as? PhotoPageController
-            guard visible?.item.id != item.id || visible?.item.source != item.source ||
-                  oldSources != pager.items.map(\.source) else { return }
+            guard visible?.item.id != item.id || visible?.item.source != item.source else { return }
             controller.setViewControllers([page(item)], direction: .forward, animated: false)
         }
 
@@ -2714,12 +2717,13 @@ private final class PhotoPageController: UIViewController, UIScrollViewDelegate 
         if let image = cache.object(forKey: key) {
             photo.image = image
         } else {
+            photo.image = item.placeholder
             let source = item.source
             loading = Task { [weak self] in
                 let image = await source.image()
-                guard !Task.isCancelled, let self else { return }
-                self.photo.image = image
-                if let image, let cg = image.cgImage {
+                guard !Task.isCancelled, let self, let image else { return }
+                UIView.performWithoutAnimation { self.photo.image = image }
+                if let cg = image.cgImage {
                     self.cache.setObject(image, forKey: key, cost: cg.bytesPerRow * cg.height)
                 }
             }
@@ -2835,7 +2839,7 @@ private struct MessageBubble: View {
     let message: OutgoingMessage
     let playback: ChatVoicePlayback
     @Binding var preview: URL?
-    let openGallery: () -> Void
+    let openGallery: (UIImage) -> Void
     @State private var downloading = false
     @State private var thumbnail: UIImage?
     @State private var measuredDuration: Double?
@@ -2907,7 +2911,7 @@ private struct MessageBubble: View {
     private func imageAttachment(_ attachment: ChatAttachment) -> some View {
         ZStack(alignment: incoming ? .leading : .trailing) {
             if let thumbnail = thumbnail ?? Self.thumbnailCache.object(forKey: thumbnailKey) {
-                Button(action: openGallery) {
+                Button { openGallery(thumbnail) } label: {
                     Image(uiImage: thumbnail)
                         .resizable()
                         .scaledToFit()
