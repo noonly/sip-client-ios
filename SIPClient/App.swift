@@ -1477,6 +1477,8 @@ struct Conversation: View {
     @State private var showingContactDetails = false
     @Environment(\.scenePhase) private var scenePhase
     @State private var draft = ""
+    @FocusState private var composerFocused: Bool
+    private enum ScrollTarget: Hashable { case latest }
     @State private var showingEmoji = false
     @State private var importingFile = false
     @State private var choosingPhoto = false
@@ -1521,14 +1523,24 @@ struct Conversation: View {
                 LazyVStack(alignment: .trailing, spacing: 10) {
                     ForEach(messages) { message in
                         MessageBubble(model: model, message: message)
-                        .id(message.id)
                     }
                 }.padding()
+                Color.clear.frame(height: 1).id(ScrollTarget.latest)
             }
             .defaultScrollAnchor(.bottom)
             .scrollDismissesKeyboard(.interactively)
             .onChange(of: messages.last?.id) { _, id in
-                if let id { withAnimation { proxy.scrollTo(id, anchor: .bottom) } }
+                if id != nil { withAnimation { proxy.scrollTo(ScrollTarget.latest, anchor: .bottom) } }
+            }
+            .onChange(of: composerFocused) { _, focused in
+                if focused, !messages.isEmpty {
+                    withAnimation { proxy.scrollTo(ScrollTarget.latest, anchor: .bottom) }
+                }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidShowNotification)) { _ in
+                if composerFocused, !messages.isEmpty {
+                    proxy.scrollTo(ScrollTarget.latest, anchor: .bottom)
+                }
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
@@ -1601,6 +1613,7 @@ struct Conversation: View {
                         .accessibilityLabel(showingEmoji ? AppLanguage.text("收起表情") : AppLanguage.text("选择表情"))
 
                         TextField(AppLanguage.text("输入消息"), text: $draft, axis: .vertical)
+                            .focused($composerFocused)
                             .lineLimit(1...5)
                             .textFieldStyle(.roundedBorder)
                             .padding(.vertical, 6)
