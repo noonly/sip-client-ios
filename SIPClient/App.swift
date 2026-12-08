@@ -2423,6 +2423,9 @@ private struct ChatImageGallery: View {
     let selection: Selection
     let peerName: String
     let close: () -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var visible = false
+    @State private var closing = false
     @State private var items: [ChatPhotoPreviewItem] = []
     @State private var currentID: UUID?
     @State private var forwarding: ChatPhotoPreviewItem?
@@ -2445,7 +2448,7 @@ private struct ChatImageGallery: View {
                     .padding(.horizontal, 56)
                     .frame(maxWidth: .infinity)
                 }
-                Button(AppLanguage.text("关闭"), systemImage: "xmark", action: close)
+                Button(AppLanguage.text("关闭"), systemImage: "xmark", action: dismissPreview)
                     .labelStyle(.iconOnly)
                     .frame(width: 48, height: 44)
             }
@@ -2456,7 +2459,7 @@ private struct ChatImageGallery: View {
                     PhotoPage(id: $0.id.uuidString, source: .file($0.file),
                               placeholder: $0.id == selection.id ? selection.thumbnail : nil)
                 },
-                           selection: (currentID ?? selection.id).uuidString, close: close) {
+                           selection: (currentID ?? selection.id).uuidString, close: dismissPreview) {
                     currentID = UUID(uuidString: $0)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -2466,7 +2469,7 @@ private struct ChatImageGallery: View {
                     .scaledToFit()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .contentShape(Rectangle())
-                    .onTapGesture(perform: close)
+                    .onTapGesture(perform: dismissPreview)
             }
 
             HStack(spacing: 34) {
@@ -2483,9 +2486,16 @@ private struct ChatImageGallery: View {
             .frame(height: 48)
         }
         .foregroundStyle(.white)
-        .background(Color.black.ignoresSafeArea())
+        .scaleEffect(visible || reduceMotion ? 1 : 0.98)
+        .opacity(visible ? 1 : 0)
+        .background(Color.black.opacity(visible ? 1 : 0).ignoresSafeArea())
+        .presentationBackground(.clear)
         .environment(\.colorScheme, .dark)
-        .accessibilityAction(.escape, close)
+        .accessibilityAction(.escape, dismissPreview)
+        .onAppear {
+            guard !closing else { return }
+            withAnimation(.easeOut(duration: 0.23)) { visible = true }
+        }
         .task { await preparePhotos() }
         .sheet(item: $forwarding, onDismiss: {
             if forwardCompleted {
@@ -2500,6 +2510,16 @@ private struct ChatImageGallery: View {
         }
         .alert(AppLanguage.text("已发送"), isPresented: $didForward) {
             Button(AppLanguage.text("好"), role: .cancel) {}
+        }
+    }
+
+    private func dismissPreview() {
+        guard !closing else { return }
+        closing = true
+        withAnimation(.easeInOut(duration: 0.20)) {
+            visible = false
+        } completion: {
+            close()
         }
     }
 
