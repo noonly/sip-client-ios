@@ -1504,7 +1504,7 @@ struct Conversation: View {
     @State private var choosingPhoto = false
     @State private var pendingMedia: DraftMedia?
     @State private var attachmentPreview: URL?
-    @State private var chatPhotoPreview: UIImage?
+    @State private var chatPhotoPreview: URL?
     @StateObject private var voicePlayback = ChatVoicePlayback()
     @State private var loadingPhoto = false
     @State private var recordingTask: Task<Void, Never>?
@@ -1586,11 +1586,10 @@ struct Conversation: View {
             get: { chatPhotoPreview != nil }, set: { if !$0 { chatPhotoPreview = nil } }
         )) {
             if let chatPhotoPreview {
-                ZoomableChatPhoto(image: chatPhotoPreview, swipeToClose: true) {
+                ChatImageQuickLook(file: chatPhotoPreview) {
                     self.chatPhotoPreview = nil
                 }
                 .ignoresSafeArea()
-                .background(.black)
             }
         }
         .onReceive(model.voice.$phase) { phase in
@@ -2089,7 +2088,6 @@ private struct PhotoAssetImage: View {
 
 private struct ZoomableChatPhoto: UIViewRepresentable {
     let image: UIImage
-    var swipeToClose = false
     let close: () -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(close: close) }
@@ -2116,12 +2114,6 @@ private struct ZoomableChatPhoto: UIViewRepresentable {
             photo.heightAnchor.constraint(equalTo: scroll.frameLayoutGuide.heightAnchor)
         ])
         scroll.addGestureRecognizer(UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.tapped)))
-        if swipeToClose {
-            let swipe = UISwipeGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.tapped))
-            swipe.direction = .down
-            swipe.delegate = context.coordinator
-            scroll.addGestureRecognizer(swipe)
-        }
         return scroll
     }
 
@@ -2130,7 +2122,7 @@ private struct ZoomableChatPhoto: UIViewRepresentable {
         context.coordinator.close = close
     }
 
-    final class Coordinator: NSObject, UIScrollViewDelegate, UIGestureRecognizerDelegate {
+    final class Coordinator: NSObject, UIScrollViewDelegate {
         let photo = UIImageView()
         var close: () -> Void
 
@@ -2139,11 +2131,98 @@ private struct ZoomableChatPhoto: UIViewRepresentable {
         func scrollViewDidZoom(_ scrollView: UIScrollView) {
             scrollView.panGestureRecognizer.isEnabled = scrollView.zoomScale > scrollView.minimumZoomScale + 0.01
         }
-        func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-            guard let scroll = gestureRecognizer.view as? UIScrollView else { return false }
-            return scroll.zoomScale <= scroll.minimumZoomScale + 0.01
-        }
         @objc func tapped() { close() }
+    }
+}
+
+private struct ChatImageQuickLook: UIViewControllerRepresentable {
+    let file: URL
+    let close: () -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(file: file, close: close) }
+
+    func makeUIViewController(context: Context) -> UINavigationController {
+        let preview = QLPreviewController()
+        let coordinator = context.coordinator
+        preview.dataSource = coordinator
+        preview.delegate = coordinator
+        coordinator.preview = preview
+        preview.navigationItem.leftBarButtonItem = UIBarButtonItem(
+            systemItem: .done, primaryAction: UIAction { [weak coordinator] _ in coordinator?.close() }
+        )
+        let tap = UITapGestureRecognizer(target: coordinator, action: #selector(Coordinator.closeFromTap))
+        tap.cancelsTouchesInView = false
+        tap.delegate = coordinator
+        let doubleTap = UITapGestureRecognizer(target: coordinator, action: #selector(Coordinator.keepOpen))
+        doubleTap.numberOfTapsRequired = 2
+        doubleTap.cancelsTouchesInView = false
+        doubleTap.delegate = coordinator
+        tap.require(toFail: doubleTap)
+        preview.view.addGestureRecognizer(tap)
+        preview.view.addGestureRecognizer(doubleTap)
+        return UINavigationController(rootViewController: preview)
+    }
+
+    func updateUIViewController(_ controller: UINavigationController, context: Context) {
+        context.coordinator.close = close
+    }
+
+    final class Coordinator: NSObject, QLPreviewControllerDataSource, QLPreviewControllerDelegate, UIGestureRecognizerDelegate {
+        private var file: URL
+        var close: () -> Void
+        weak var preview: QLPreviewController?
+
+        init(file: URL, close: @escaping () -> Void) {
+            self.file = file
+            self.close = close
+        }
+
+        func numberOfPreviewItems(in controller: QLPreviewController) -> Int { 1 }
+
+        func previewController(_ controller: QLPreviewController, previewItemAt index: Int) -> any QLPreviewItem {
+            file as NSURL
+        }
+
+        func previewController(_ controller: QLPreviewController,
+                               editingModeFor previewItem: any QLPreviewItem) -> QLPreviewItemEditingMode {
+            .createCopy
+        }
+
+        func previewController(_ controller: QLPreviewController, didSaveEditedCopyOf previewItem: any QLPreviewItem,
+                               at modifiedContentsURL: URL) {
+            let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            do {
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                let copy = directory.appendingPathComponent(modifiedContentsURL.lastPathComponent)
+                try FileManager.default.copyItem(at: modifiedContentsURL, to: copy)
+                file = copy
+                controller.reloadData()
+            } catch {
+                try? FileManager.default.removeItem(at: directory)
+                let alert = UIAlertController(title: nil, message: error.localizedDescription, preferredStyle: .alert)
+                alert.addAction(UIAlertAction(title: AppLanguage.text("好"), style: .default))
+                controller.present(alert, animated: true)
+            }
+        }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+            guard let preview, preview.presentedViewController == nil,
+                  preview.navigationController?.presentedViewController == nil,
+                  preview.navigationController?.topViewController === preview else { return false }
+            var view = touch.view
+            while let node = view, node !== preview.view {
+                if node is UIControl || node is UIToolbar || node is UINavigationBar { return false }
+                view = node.superview
+            }
+            let content = preview.view.safeAreaLayoutGuide.layoutFrame.insetBy(dx: 0, dy: 42)
+            return content.contains(touch.location(in: preview.view))
+        }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                               shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool { true }
+
+        @objc func closeFromTap() { close() }
+        @objc func keepOpen() {}
     }
 }
 
@@ -2162,7 +2241,7 @@ private struct MessageBubble: View {
     let message: OutgoingMessage
     @ObservedObject var playback: ChatVoicePlayback
     @Binding var preview: URL?
-    @Binding var photoPreview: UIImage?
+    @Binding var photoPreview: URL?
     @State private var downloading = false
     @State private var thumbnail: UIImage?
     @State private var measuredDuration: Double?
@@ -2214,16 +2293,7 @@ private struct MessageBubble: View {
     private func imageAttachment(_ attachment: ChatAttachment) -> some View {
         Group {
             if let thumbnail {
-                Button {
-                    Task {
-                        if let file = try? await attachmentFile(attachment),
-                           let fullSize = Self.photoImage(file, maxPixels: 2400) {
-                            photoPreview = fullSize
-                        } else {
-                            photoPreview = thumbnail
-                        }
-                    }
-                } label: {
+                Button { openFile(attachment, asPhoto: true) } label: {
                     Image(uiImage: thumbnail)
                         .resizable().scaledToFit()
                         .frame(maxWidth: 230, maxHeight: 290)
@@ -2320,12 +2390,15 @@ private struct MessageBubble: View {
         return UIImage(cgImage: image)
     }
 
-    private func openFile(_ attachment: ChatAttachment) {
+    private func openFile(_ attachment: ChatAttachment, asPhoto: Bool = false) {
         downloading = true
         Task {
             defer { downloading = false }
-            do { preview = try await attachmentFile(attachment) }
-            catch { model.error = error.localizedDescription }
+            do {
+                let file = try await attachmentFile(attachment)
+                if asPhoto { photoPreview = file }
+                else { preview = file }
+            } catch { model.error = error.localizedDescription }
         }
     }
 
