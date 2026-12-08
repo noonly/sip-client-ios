@@ -1504,7 +1504,6 @@ struct Conversation: View {
     @State private var choosingPhoto = false
     @State private var pendingMedia: DraftMedia?
     @State private var attachmentPreview: URL?
-    @State private var chatPhotoPreview: URL?
     @StateObject private var voicePlayback = ChatVoicePlayback()
     @State private var loadingPhoto = false
     @State private var recordingTask: Task<Void, Never>?
@@ -1544,8 +1543,7 @@ struct Conversation: View {
                 }
                 LazyVStack(alignment: .trailing, spacing: 10) {
                     ForEach(messages) { message in
-                        MessageBubble(model: model, message: message, playback: voicePlayback,
-                                      preview: $attachmentPreview, photoPreview: $chatPhotoPreview)
+                        MessageBubble(model: model, message: message, playback: voicePlayback, preview: $attachmentPreview)
                     }
                     Color.clear.frame(height: 1).id(ScrollTarget.latest)
                 }
@@ -1582,16 +1580,6 @@ struct Conversation: View {
             }
         }
         .quickLookPreview($attachmentPreview)
-        .fullScreenCover(isPresented: Binding(
-            get: { chatPhotoPreview != nil }, set: { if !$0 { chatPhotoPreview = nil } }
-        )) {
-            if let chatPhotoPreview {
-                ChatImageQuickLook(file: chatPhotoPreview) {
-                    self.chatPhotoPreview = nil
-                }
-                .ignoresSafeArea()
-            }
-        }
         .onReceive(model.voice.$phase) { phase in
             if phase.active {
                 voicePlayback.stop(deactivate: false)
@@ -2135,97 +2123,6 @@ private struct ZoomableChatPhoto: UIViewRepresentable {
     }
 }
 
-private struct ChatImageQuickLook: UIViewControllerRepresentable {
-    let file: URL
-    let close: () -> Void
-
-    func makeCoordinator() -> Coordinator { Coordinator(file: file, close: close) }
-
-    func makeUIViewController(context: Context) -> UINavigationController {
-        let preview = QLPreviewController()
-        let coordinator = context.coordinator
-        preview.dataSource = coordinator
-        preview.delegate = coordinator
-        coordinator.preview = preview
-        preview.navigationItem.leftBarButtonItem = UIBarButtonItem(
-            systemItem: .done, primaryAction: UIAction { [weak coordinator] _ in coordinator?.close() }
-        )
-        let tap = UITapGestureRecognizer(target: coordinator, action: #selector(Coordinator.closeFromTap))
-        tap.cancelsTouchesInView = false
-        tap.delegate = coordinator
-        let doubleTap = UITapGestureRecognizer(target: coordinator, action: #selector(Coordinator.keepOpen))
-        doubleTap.numberOfTapsRequired = 2
-        doubleTap.cancelsTouchesInView = false
-        doubleTap.delegate = coordinator
-        tap.require(toFail: doubleTap)
-        preview.view.addGestureRecognizer(tap)
-        preview.view.addGestureRecognizer(doubleTap)
-        return UINavigationController(rootViewController: preview)
-    }
-
-    func updateUIViewController(_ controller: UINavigationController, context: Context) {
-        context.coordinator.close = close
-    }
-
-    final class Coordinator: NSObject, QLPreviewControllerDataSource, QLPreviewControllerDelegate, UIGestureRecognizerDelegate {
-        private var file: URL
-        var close: () -> Void
-        weak var preview: QLPreviewController?
-
-        init(file: URL, close: @escaping () -> Void) {
-            self.file = file
-            self.close = close
-        }
-
-        func numberOfPreviewItems(in controller: QLPreviewController) -> Int { 1 }
-
-        func previewController(_ controller: QLPreviewController, previewItemAt index: Int) -> any QLPreviewItem {
-            file as NSURL
-        }
-
-        func previewController(_ controller: QLPreviewController,
-                               editingModeFor previewItem: any QLPreviewItem) -> QLPreviewItemEditingMode {
-            .createCopy
-        }
-
-        func previewController(_ controller: QLPreviewController, didSaveEditedCopyOf previewItem: any QLPreviewItem,
-                               at modifiedContentsURL: URL) {
-            let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-            do {
-                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-                let copy = directory.appendingPathComponent(modifiedContentsURL.lastPathComponent)
-                try FileManager.default.copyItem(at: modifiedContentsURL, to: copy)
-                file = copy
-                controller.reloadData()
-            } catch {
-                try? FileManager.default.removeItem(at: directory)
-                let alert = UIAlertController(title: nil, message: error.localizedDescription, preferredStyle: .alert)
-                alert.addAction(UIAlertAction(title: AppLanguage.text("好"), style: .default))
-                controller.present(alert, animated: true)
-            }
-        }
-
-        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-            guard let preview, preview.presentedViewController == nil,
-                  preview.navigationController?.presentedViewController == nil,
-                  preview.navigationController?.topViewController === preview else { return false }
-            var view = touch.view
-            while let node = view, node !== preview.view {
-                if node is UIControl || node is UIToolbar || node is UINavigationBar { return false }
-                view = node.superview
-            }
-            let content = preview.view.safeAreaLayoutGuide.layoutFrame.insetBy(dx: 0, dy: 42)
-            return content.contains(touch.location(in: preview.view))
-        }
-
-        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
-                               shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool { true }
-
-        @objc func closeFromTap() { close() }
-        @objc func keepOpen() {}
-    }
-}
-
 private struct DeliveryStatusIcon: View {
     let state: DeliveryState
 
@@ -2241,7 +2138,6 @@ private struct MessageBubble: View {
     let message: OutgoingMessage
     @ObservedObject var playback: ChatVoicePlayback
     @Binding var preview: URL?
-    @Binding var photoPreview: URL?
     @State private var downloading = false
     @State private var thumbnail: UIImage?
     @State private var measuredDuration: Double?
@@ -2293,7 +2189,7 @@ private struct MessageBubble: View {
     private func imageAttachment(_ attachment: ChatAttachment) -> some View {
         Group {
             if let thumbnail {
-                Button { openFile(attachment, asPhoto: true) } label: {
+                Button { openFile(attachment) } label: {
                     Image(uiImage: thumbnail)
                         .resizable().scaledToFit()
                         .frame(maxWidth: 230, maxHeight: 290)
@@ -2371,34 +2267,28 @@ private struct MessageBubble: View {
         defer { downloading = false }
         do {
             let file = try await attachmentFile(attachment)
-            guard let image = Self.photoImage(file, maxPixels: 840) else { throw AttachmentError.download }
-            thumbnail = image
+            let source = CGImageSourceCreateWithURL(file as CFURL, nil)
+            let options = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: 840
+            ] as CFDictionary
+            guard let source, let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options) else {
+                throw AttachmentError.download
+            }
+            thumbnail = UIImage(cgImage: image)
         } catch is CancellationError {
         } catch {
             if !Task.isCancelled { imageUnavailable = true }
         }
     }
 
-    private static func photoImage(_ file: URL, maxPixels: Int) -> UIImage? {
-        let options = [
-            kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceThumbnailMaxPixelSize: maxPixels
-        ] as CFDictionary
-        guard let source = CGImageSourceCreateWithURL(file as CFURL, nil),
-              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options) else { return nil }
-        return UIImage(cgImage: image)
-    }
-
-    private func openFile(_ attachment: ChatAttachment, asPhoto: Bool = false) {
+    private func openFile(_ attachment: ChatAttachment) {
         downloading = true
         Task {
             defer { downloading = false }
-            do {
-                let file = try await attachmentFile(attachment)
-                if asPhoto { photoPreview = file }
-                else { preview = file }
-            } catch { model.error = error.localizedDescription }
+            do { preview = try await attachmentFile(attachment) }
+            catch { model.error = error.localizedDescription }
         }
     }
 
