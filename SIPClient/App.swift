@@ -208,7 +208,7 @@ struct OutgoingMessage: Codable, Identifiable {
     var summary: String {
         guard let attachment else { return text }
         let label = "[\(attachment.kind.label)]"
-        return attachment.kind == .voice ? label : label + " " + attachment.name
+        return attachment.kind == .file ? label + " " + attachment.name : label
     }
 }
 
@@ -1919,20 +1919,31 @@ private struct ChatPhotoPicker: View {
         .fullScreenCover(isPresented: Binding(get: { preview != nil }, set: { if !$0 { preview = nil } })) {
             if let preview {
                 ZStack(alignment: .topTrailing) {
-                    PhotoAssetImage(asset: preview, fullScreen: true) { self.preview = nil }
-                        .ignoresSafeArea()
-                    HStack(spacing: 22) {
-                        selectionButton(preview, prominent: false)
-                        sendButton
+                    TabView(selection: Binding(get: { previewSelection }, set: { previewSelection = $0 })) {
+                        ForEach(assets, id: \.localIdentifier) { asset in
+                            PhotoAssetImage(asset: asset, fullScreen: true) { self.preview = nil }
+                                .tag(asset.localIdentifier)
+                        }
                     }
-                    .padding(14)
-                    .foregroundStyle(.white)
-                    .background(.black.opacity(0.65), in: Capsule())
-                    .padding(14)
+                    .tabViewStyle(.page(indexDisplayMode: .never))
+                    .ignoresSafeArea()
+
+                    selectionButton(preview, prominent: false)
+                        .background(.black.opacity(0.65), in: Circle())
+                        .padding(14)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(.black)
                 .preferredColorScheme(.dark)
+            }
+        }
+    }
+
+    private var previewSelection: String {
+        get { preview?.localIdentifier ?? "" }
+        nonmutating set {
+            if let asset = assets.first(where: { $0.localIdentifier == newValue }) {
+                preview = asset
             }
         }
     }
@@ -2074,6 +2085,7 @@ private struct ZoomableChatPhoto: UIViewRepresentable {
         scroll.delegate = context.coordinator
         scroll.minimumZoomScale = 1
         scroll.maximumZoomScale = 5
+        scroll.panGestureRecognizer.isEnabled = false
         scroll.showsHorizontalScrollIndicator = false
         scroll.showsVerticalScrollIndicator = false
         scroll.contentInsetAdjustmentBehavior = .never
@@ -2104,6 +2116,9 @@ private struct ZoomableChatPhoto: UIViewRepresentable {
 
         init(close: @escaping () -> Void) { self.close = close }
         func viewForZooming(in scrollView: UIScrollView) -> UIView? { photo }
+        func scrollViewDidZoom(_ scrollView: UIScrollView) {
+            scrollView.panGestureRecognizer.isEnabled = scrollView.zoomScale > scrollView.minimumZoomScale + 0.01
+        }
         @objc func tapped() { close() }
     }
 }
