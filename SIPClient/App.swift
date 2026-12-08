@@ -60,6 +60,7 @@ struct ExtensionApp: App {
     @StateObject private var model = PhoneModel()
     @AppStorage(AppLanguage.storageKey) private var language = AppLanguage.system
     @State private var tab = Page.messages
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some Scene {
         WindowGroup {
@@ -72,6 +73,9 @@ struct ExtensionApp: App {
                 }
             }
             .environment(\.locale, language.locale)
+            .task(id: scenePhase) {
+                if scenePhase == .active { await model.restoreLogin() }
+            }
             .onChange(of: model.account != nil) { _, signedIn in
                 if !signedIn { tab = .messages }
             }
@@ -208,14 +212,33 @@ final class PhoneModel: ObservableObject {
         "messages.\(account.user)@\(account.host):\(account.port)"
     }
 
-    func login(host: String, port: UInt16, user: String, password: String) async -> Bool {
-        guard !connecting else { return false }
+    func restoreLogin() async {
+        guard account == nil, !connecting,
+              let saved = RememberedSIPLogin.load(),
+              let password = SavedSIPPassword.load(for: saved.credentialKey) else { return }
+        _ = await login(host: saved.host, port: saved.port, user: saved.user,
+                        password: password, remember: false)
+    }
+
+    func login(host: String, port: UInt16, user: String, password: String,
+               remember: Bool = true) async -> Bool {
+        guard account == nil, !connecting else { return false }
         connecting = true
+        error = nil
         defer { connecting = false }
         let candidate = SIPAccount(host: host, port: port, user: user, password: password)
         let transport = voice
         do {
             try await transport.start(account: candidate)
+            if remember {
+                let saved = RememberedSIPLogin(host: host, port: port, user: user)
+                if SavedSIPPassword.save(password, for: saved.credentialKey) {
+                    saved.store()
+                } else {
+                    RememberedSIPLogin.clear()
+                    error = AppLanguage.text("已登录，但无法将密码保存到钥匙串。")
+                }
+            }
             client = transport
             account = candidate
             history = UserDefaults.standard.data(forKey: historyKey(candidate))
@@ -414,6 +437,7 @@ final class PhoneModel: ObservableObject {
 
     func logout() async {
         guard let client, !sending else { return }
+        RememberedSIPLogin.clear()
         receiptTask?.cancel()
         receiptTask = nil
         visibleConversation = nil
@@ -428,6 +452,30 @@ final class PhoneModel: ObservableObject {
         uploadToken = ""
         history = []
         sending = false
+    }
+}
+
+private struct RememberedSIPLogin: Codable {
+    private static let storageKey = "rememberedSIPLogin"
+
+    let host: String
+    let port: UInt16
+    let user: String
+
+    var credentialKey: String { "\(user)@\(host.lowercased()):\(port)" }
+
+    static func load() -> Self? {
+        guard let data = UserDefaults.standard.data(forKey: storageKey) else { return nil }
+        return try? JSONDecoder().decode(Self.self, from: data)
+    }
+
+    func store() {
+        guard let data = try? JSONEncoder().encode(self) else { return }
+        UserDefaults.standard.set(data, forKey: Self.storageKey)
+    }
+
+    static func clear() {
+        UserDefaults.standard.removeObject(forKey: storageKey)
     }
 }
 
@@ -482,12 +530,24 @@ private struct LanguagePicker: View {
 struct Login: View {
     @ObservedObject var model: PhoneModel
     @Binding var language: AppLanguage
-    @State private var host = "tt.amazonberry.win"
-    @State private var port = "5060"
-    @State private var user = "1006"
+    @State private var host: String
+    @State private var port: String
+    @State private var user: String
     @State private var password = ""
 
-    private var credentialKey: String { "\(user)@\(host.lowercased()):\(port)" }
+    init(model: PhoneModel, language: Binding<AppLanguage>) {
+        self.model = model
+        _language = language
+        let saved = RememberedSIPLogin.load()
+        _host = State(initialValue: saved?.host ?? "tt.amazonberry.win")
+        _port = State(initialValue: saved.map { String($0.port) } ?? "5060")
+        _user = State(initialValue: saved?.user ?? "1006")
+    }
+
+    private var credentialKey: String {
+        guard let port = UInt16(port) else { return "" }
+        return RememberedSIPLogin(host: host, port: port, user: user).credentialKey
+    }
 
     private var valid: Bool {
         SIPAccount.validUser(user) && !password.isEmpty &&
@@ -587,13 +647,9 @@ struct Login: View {
     private func signIn() {
         guard let serverPort = UInt16(port), valid else { return }
         let credentials = SIPAccount(host: host, port: serverPort, user: user, password: password)
-        let key = credentialKey
         Task {
             if await model.login(host: credentials.host, port: credentials.port,
                                  user: credentials.user, password: credentials.password) {
-                if !SavedSIPPassword.save(credentials.password, for: key) {
-                    model.error = AppLanguage.text("已登录，但无法将密码保存到钥匙串。")
-                }
                 password = ""
             }
         }
