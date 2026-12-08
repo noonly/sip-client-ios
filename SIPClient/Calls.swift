@@ -349,6 +349,10 @@ final class VoiceCall: NSObject, ObservableObject {
         let parameters = try core.createAccountParams()
         try parameters.setIdentityaddress(newValue: factory.createAddress(addr: account.identity))
         try parameters.setServeraddress(newValue: factory.createAddress(addr: "\(account.registrar);transport=udp"))
+        if account.host.caseInsensitiveCompare("tt.amazonberry.win") == .orderedSame && account.port == 5060 {
+            // Reuse the registrar's Digest authentication context for subsequent SIP requests.
+            parameters.realm = "voip-server"
+        }
         parameters.outboundProxyEnabled = true
         parameters.cpimInBasicChatRoomEnabled = false
         parameters.registerEnabled = true
