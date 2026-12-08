@@ -2173,7 +2173,7 @@ private struct ChatImageGallery: View {
             guard let file = files[photo.id] else { return nil }
             let sender = photo.incoming == true ? peerName : (model.account?.user ?? AppLanguage.text("我"))
             let time = photo.sentAt.formatted(date: .abbreviated, time: .shortened)
-            return ChatPhotoPreviewItem(id: photo.id, file: file, title: "\(sender) · \(time)")
+            return ChatPhotoPreviewItem(id: photo.id, file: file, sender: sender, date: time)
         }
     }
 }
@@ -2181,16 +2181,18 @@ private struct ChatImageGallery: View {
 private final class ChatPhotoPreviewItem: NSObject, QLPreviewItem {
     let id: UUID
     let file: URL
-    let title: String
+    let sender: String
+    let date: String
 
-    init(id: UUID, file: URL, title: String) {
+    init(id: UUID, file: URL, sender: String, date: String) {
         self.id = id
         self.file = file
-        self.title = title
+        self.sender = sender
+        self.date = date
     }
 
     var previewItemURL: URL? { file }
-    var previewItemTitle: String? { title }
+    var previewItemTitle: String? { sender }
 }
 
 private struct NativeChatPhotoGallery: UIViewControllerRepresentable {
@@ -2209,7 +2211,20 @@ private struct NativeChatPhotoGallery: UIViewControllerRepresentable {
         preview.navigationItem.leftBarButtonItem = UIBarButtonItem(
             systemItem: .close, primaryAction: UIAction { [weak coordinator] _ in coordinator?.close() }
         )
-        return UINavigationController(rootViewController: preview)
+        let navigation = GalleryNavigationController(rootViewController: preview)
+        let swipe = UISwipeGestureRecognizer(target: coordinator, action: #selector(Coordinator.swipedDown))
+        swipe.direction = .down
+        swipe.cancelsTouchesInView = false
+        swipe.delegate = coordinator
+        preview.view.addGestureRecognizer(swipe)
+        coordinator.monitor(preview)
+        navigation.setNavigationBarHidden(false, animated: false)
+        navigation.setToolbarHidden(false, animated: false)
+        return navigation
+    }
+
+    static func dismantleUIViewController(_ controller: UINavigationController, coordinator: Coordinator) {
+        coordinator.stopMonitoring()
     }
 
     func updateUIViewController(_ controller: UINavigationController, context: Context) {
@@ -2222,16 +2237,111 @@ private struct NativeChatPhotoGallery: UIViewControllerRepresentable {
         coordinator.items = items.map { coordinator.edited[$0.id] ?? $0 }
         preview.reloadData()
         preview.currentPreviewItemIndex = coordinator.items.firstIndex { $0.id == current } ?? 0
+        coordinator.updateHeader(preview)
     }
 
-    final class Coordinator: NSObject, QLPreviewControllerDataSource, QLPreviewControllerDelegate {
+    private final class GalleryNavigationController: UINavigationController {
+        override func setNavigationBarHidden(_ hidden: Bool, animated: Bool) {
+            super.setNavigationBarHidden(topViewController is QLPreviewController ? false : hidden, animated: animated)
+        }
+
+        override func setToolbarHidden(_ hidden: Bool, animated: Bool) {
+            super.setToolbarHidden(topViewController is QLPreviewController ? false : hidden, animated: animated)
+        }
+    }
+
+    final class Coordinator: NSObject, QLPreviewControllerDataSource, QLPreviewControllerDelegate, UIGestureRecognizerDelegate {
         var items: [ChatPhotoPreviewItem]
         var edited: [UUID: ChatPhotoPreviewItem] = [:]
         var close: () -> Void
 
+        private weak var displayedPreview: QLPreviewController?
+        private var timer: Timer?
+        private let senderLabel = UILabel()
+        private let dateLabel = UILabel()
+        private lazy var header: UIStackView = {
+            senderLabel.font = .preferredFont(forTextStyle: .headline)
+            dateLabel.font = .preferredFont(forTextStyle: .caption2)
+            dateLabel.textColor = .secondaryLabel
+            [senderLabel, dateLabel].forEach {
+                $0.adjustsFontForContentSizeCategory = true
+                $0.textAlignment = .center
+                $0.lineBreakMode = .byTruncatingTail
+            }
+            let stack = UIStackView(arrangedSubviews: [senderLabel, dateLabel])
+            stack.axis = .vertical
+            stack.alignment = .fill
+            stack.spacing = 1
+            return stack
+        }()
+
         init(items: [ChatPhotoPreviewItem], close: @escaping () -> Void) {
             self.items = items
             self.close = close
+        }
+
+        func monitor(_ preview: QLPreviewController) {
+            displayedPreview = preview
+            updateHeader(preview)
+            let timer = Timer(timeInterval: 0.15, repeats: true) { [weak self, weak preview] _ in
+                MainActor.assumeIsolated {
+                    if let preview { self?.updateHeader(preview) }
+                }
+            }
+            RunLoop.main.add(timer, forMode: .common)
+            self.timer = timer
+        }
+
+        func stopMonitoring() {
+            timer?.invalidate()
+            timer = nil
+        }
+
+        func updateHeader(_ preview: QLPreviewController) {
+            guard items.indices.contains(preview.currentPreviewItemIndex) else { return }
+            let item = items[preview.currentPreviewItemIndex]
+            if senderLabel.text != item.sender { senderLabel.text = item.sender }
+            if dateLabel.text != item.date { dateLabel.text = item.date }
+            if preview.navigationItem.titleView !== header { preview.navigationItem.titleView = header }
+            if preview.toolbarItems?.isEmpty != false {
+                preview.toolbarItems = [
+                    UIBarButtonItem(systemItem: .action, primaryAction: UIAction { [weak self, weak preview] _ in
+                        guard let self, let preview else { return }
+                        self.shareCurrentPhoto(preview)
+                    }),
+                    UIBarButtonItem(systemItem: .flexibleSpace)
+                ]
+            }
+        }
+
+        private func shareCurrentPhoto(_ preview: QLPreviewController) {
+            guard items.indices.contains(preview.currentPreviewItemIndex) else { return }
+            let sheet = UIActivityViewController(activityItems: [items[preview.currentPreviewItemIndex].file],
+                                                 applicationActivities: nil)
+            sheet.popoverPresentationController?.barButtonItem = preview.toolbarItems?.first
+            preview.present(sheet, animated: true)
+        }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                               shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+            otherGestureRecognizer is UIPanGestureRecognizer
+        }
+
+        @objc func swipedDown() {
+            guard displayedPreview?.presentedViewController == nil else { return }
+            close()
+        }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+            var view = touch.view
+            while let current = view {
+                if current is UIControl || current is UIToolbar || current is UINavigationBar { return false }
+                if let scroll = current as? UIScrollView, scroll.zoomScale > scroll.minimumZoomScale + 0.01 {
+                    return false
+                }
+                view = current.superview
+            }
+            return true
         }
 
         func numberOfPreviewItems(in controller: QLPreviewController) -> Int { items.count }
@@ -2254,7 +2364,7 @@ private struct NativeChatPhotoGallery: UIViewControllerRepresentable {
                 try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
                 let file = directory.appendingPathComponent(modifiedContentsURL.lastPathComponent)
                 try FileManager.default.copyItem(at: modifiedContentsURL, to: file)
-                let copy = ChatPhotoPreviewItem(id: item.id, file: file, title: item.title)
+                let copy = ChatPhotoPreviewItem(id: item.id, file: file, sender: item.sender, date: item.date)
                 edited[item.id] = copy
                 items[index] = copy
                 controller.refreshCurrentPreviewItem()
