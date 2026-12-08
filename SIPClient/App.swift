@@ -1504,6 +1504,7 @@ struct Conversation: View {
     @State private var choosingPhoto = false
     @State private var pendingMedia: DraftMedia?
     @State private var attachmentPreview: URL?
+    @State private var gallery: ChatImageGallery.Selection?
     @StateObject private var voicePlayback = ChatVoicePlayback()
     @State private var loadingPhoto = false
     @State private var recordingTask: Task<Void, Never>?
@@ -1543,7 +1544,11 @@ struct Conversation: View {
                 }
                 LazyVStack(alignment: .trailing, spacing: 10) {
                     ForEach(messages) { message in
-                        MessageBubble(model: model, message: message, playback: voicePlayback, preview: $attachmentPreview)
+                        MessageBubble(model: model, message: message, playback: voicePlayback, preview: $attachmentPreview) {
+                            gallery = ChatImageGallery.Selection(id: message.id, photos: messages.filter {
+                                $0.attachment?.kind == .image
+                            })
+                        }
                     }
                     Color.clear.frame(height: 1).id(ScrollTarget.latest)
                 }
@@ -1580,6 +1585,9 @@ struct Conversation: View {
             }
         }
         .quickLookPreview($attachmentPreview)
+        .fullScreenCover(item: $gallery) { selection in
+            ChatImageGallery(model: model, selection: selection) { gallery = nil }
+        }
         .onReceive(model.voice.$phase) { phase in
             if phase.active {
                 voicePlayback.stop(deactivate: false)
@@ -2080,11 +2088,157 @@ private struct DeliveryStatusIcon: View {
     }
 }
 
+private func chatPhotoImage(_ file: URL, maxPixels: Int) -> UIImage? {
+    let options = [
+        kCGImageSourceCreateThumbnailFromImageAlways: true,
+        kCGImageSourceCreateThumbnailWithTransform: true,
+        kCGImageSourceThumbnailMaxPixelSize: maxPixels
+    ] as CFDictionary
+    guard let source = CGImageSourceCreateWithURL(file as CFURL, nil),
+          let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options) else { return nil }
+    return UIImage(cgImage: image)
+}
+
+private struct ChatImageGallery: View {
+    struct Selection: Identifiable {
+        let id: UUID
+        let photos: [OutgoingMessage]
+    }
+
+    @ObservedObject var model: PhoneModel
+    let selection: Selection
+    let close: () -> Void
+    @State private var current: UUID
+
+    init(model: PhoneModel, selection: Selection, close: @escaping () -> Void) {
+        self.model = model
+        self.selection = selection
+        self.close = close
+        _current = State(initialValue: selection.id)
+    }
+
+    var body: some View {
+        TabView(selection: $current) {
+            ForEach(selection.photos) { photo in
+                ChatGalleryPage(model: model, message: photo, close: close)
+                    .tag(photo.id)
+            }
+        }
+        .tabViewStyle(.page(indexDisplayMode: .never))
+        .background(.black)
+        .ignoresSafeArea()
+        .accessibilityAction(.escape, close)
+    }
+}
+
+private struct ChatGalleryPage: View {
+    let model: PhoneModel
+    let message: OutgoingMessage
+    let close: () -> Void
+    @State private var image: UIImage?
+    @State private var failed = false
+
+    var body: some View {
+        Group {
+            if let image {
+                ChatGalleryPhoto(image: image, close: close)
+            } else {
+                ZStack {
+                    Color.black
+                    if failed { Image(systemName: "photo").foregroundStyle(.white) }
+                    else { ProgressView().tint(.white) }
+                }
+                .gesture(DragGesture(minimumDistance: 24).onEnded { drag in
+                    let distance = drag.translation
+                    if distance.height > 50, distance.height > abs(distance.width) { close() }
+                })
+            }
+        }
+        .task(id: message.id) {
+            guard image == nil, let attachment = message.attachment,
+                  let service = model.attachmentService else { return }
+            do {
+                let file = try await service.file(attachment, outgoing: message.incoming != true)
+                guard !Task.isCancelled else { return }
+                image = chatPhotoImage(file, maxPixels: 2400)
+                failed = image == nil
+            } catch {
+                if !Task.isCancelled { failed = true }
+            }
+        }
+    }
+}
+
+private struct ChatGalleryPhoto: UIViewRepresentable {
+    let image: UIImage
+    let close: () -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(close: close) }
+
+    func makeUIView(context: Context) -> UIScrollView {
+        let scroll = UIScrollView()
+        let coordinator = context.coordinator
+        scroll.delegate = coordinator
+        scroll.minimumZoomScale = 1
+        scroll.maximumZoomScale = 5
+        scroll.panGestureRecognizer.isEnabled = false
+        scroll.showsHorizontalScrollIndicator = false
+        scroll.showsVerticalScrollIndicator = false
+        scroll.contentInsetAdjustmentBehavior = .never
+        scroll.backgroundColor = .black
+
+        let photo = coordinator.photo
+        photo.contentMode = .scaleAspectFit
+        photo.translatesAutoresizingMaskIntoConstraints = false
+        scroll.addSubview(photo)
+        NSLayoutConstraint.activate([
+            photo.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor),
+            photo.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor),
+            photo.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor),
+            photo.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor),
+            photo.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor),
+            photo.heightAnchor.constraint(equalTo: scroll.frameLayoutGuide.heightAnchor)
+        ])
+
+        let swipe = UISwipeGestureRecognizer(target: coordinator, action: #selector(Coordinator.dismissPhoto))
+        swipe.direction = .down
+        swipe.delegate = coordinator
+        scroll.addGestureRecognizer(swipe)
+        return scroll
+    }
+
+    func updateUIView(_ scroll: UIScrollView, context: Context) {
+        context.coordinator.photo.image = image
+        context.coordinator.close = close
+    }
+
+    final class Coordinator: NSObject, UIScrollViewDelegate, UIGestureRecognizerDelegate {
+        let photo = UIImageView()
+        var close: () -> Void
+
+        init(close: @escaping () -> Void) { self.close = close }
+
+        func viewForZooming(in scrollView: UIScrollView) -> UIView? { photo }
+
+        func scrollViewDidZoom(_ scrollView: UIScrollView) {
+            scrollView.panGestureRecognizer.isEnabled = scrollView.zoomScale > scrollView.minimumZoomScale + 0.01
+        }
+
+        func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            guard let scroll = gestureRecognizer.view as? UIScrollView else { return false }
+            return scroll.zoomScale <= scroll.minimumZoomScale + 0.01
+        }
+
+        @objc func dismissPhoto() { close() }
+    }
+}
+
 private struct MessageBubble: View {
     @ObservedObject var model: PhoneModel
     let message: OutgoingMessage
     @ObservedObject var playback: ChatVoicePlayback
     @Binding var preview: URL?
+    let openGallery: () -> Void
     @State private var downloading = false
     @State private var thumbnail: UIImage?
     @State private var measuredDuration: Double?
@@ -2136,7 +2290,7 @@ private struct MessageBubble: View {
     private func imageAttachment(_ attachment: ChatAttachment) -> some View {
         Group {
             if let thumbnail {
-                Button { openFile(attachment) } label: {
+                Button(action: openGallery) {
                     Image(uiImage: thumbnail)
                         .resizable().scaledToFit()
                         .frame(maxWidth: 230, maxHeight: 290)
@@ -2214,16 +2368,8 @@ private struct MessageBubble: View {
         defer { downloading = false }
         do {
             let file = try await attachmentFile(attachment)
-            let source = CGImageSourceCreateWithURL(file as CFURL, nil)
-            let options = [
-                kCGImageSourceCreateThumbnailFromImageAlways: true,
-                kCGImageSourceCreateThumbnailWithTransform: true,
-                kCGImageSourceThumbnailMaxPixelSize: 840
-            ] as CFDictionary
-            guard let source, let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options) else {
-                throw AttachmentError.download
-            }
-            thumbnail = UIImage(cgImage: image)
+            guard let image = chatPhotoImage(file, maxPixels: 840) else { throw AttachmentError.download }
+            thumbnail = image
         } catch is CancellationError {
         } catch {
             if !Task.isCancelled { imageUnavailable = true }
