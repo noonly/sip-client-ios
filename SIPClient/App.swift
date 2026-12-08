@@ -2212,11 +2212,16 @@ private struct NativeChatPhotoGallery: UIViewControllerRepresentable {
             systemItem: .close, primaryAction: UIAction { [weak coordinator] _ in coordinator?.close() }
         )
         let navigation = GalleryNavigationController(rootViewController: preview)
-        let swipe = UISwipeGestureRecognizer(target: coordinator, action: #selector(Coordinator.swipedDown))
-        swipe.direction = .down
-        swipe.cancelsTouchesInView = false
-        swipe.delegate = coordinator
-        preview.view.addGestureRecognizer(swipe)
+        let tap = UITapGestureRecognizer(target: coordinator, action: #selector(Coordinator.tappedPhoto))
+        tap.cancelsTouchesInView = false
+        tap.delegate = coordinator
+        let doubleTap = UITapGestureRecognizer(target: coordinator, action: #selector(Coordinator.keepOpen))
+        doubleTap.numberOfTapsRequired = 2
+        doubleTap.cancelsTouchesInView = false
+        doubleTap.delegate = coordinator
+        tap.require(toFail: doubleTap)
+        preview.view.addGestureRecognizer(tap)
+        preview.view.addGestureRecognizer(doubleTap)
         coordinator.monitor(preview)
         navigation.setNavigationBarHidden(false, animated: false)
         navigation.setToolbarHidden(false, animated: false)
@@ -2324,10 +2329,12 @@ private struct NativeChatPhotoGallery: UIViewControllerRepresentable {
 
         func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
                                shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
-            otherGestureRecognizer is UIPanGestureRecognizer
+            otherGestureRecognizer is UITapGestureRecognizer
         }
 
-        @objc func swipedDown() {
+        @objc func keepOpen() {}
+
+        @objc func tappedPhoto() {
             guard displayedPreview?.presentedViewController == nil else { return }
             close()
         }
@@ -2336,9 +2343,6 @@ private struct NativeChatPhotoGallery: UIViewControllerRepresentable {
             var view = touch.view
             while let current = view {
                 if current is UIControl || current is UIToolbar || current is UINavigationBar { return false }
-                if let scroll = current as? UIScrollView, scroll.zoomScale > scroll.minimumZoomScale + 0.01 {
-                    return false
-                }
                 view = current.superview
             }
             return true
