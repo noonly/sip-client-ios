@@ -1648,6 +1648,8 @@ struct Conversation: View {
     @FocusState private var composerFocused: Bool
     @State private var messageViewportReady = false
     @State private var didAlignInitialMessages = false
+    @State private var followingLatest = true
+    @State private var latestImageHeight: CGFloat = 0
     private enum ScrollTarget: Hashable { case latest }
     @State private var showingEmoji = false
     @State private var importingFile = false
@@ -1695,13 +1697,31 @@ struct Conversation: View {
                 }
                 LazyVStack(alignment: .trailing, spacing: 10) {
                     ForEach(messages) { message in
-                        MessageBubble(model: model, message: message, playback: voicePlayback, preview: $attachmentPreview) {
+                        let bubble = MessageBubble(model: model, message: message, playback: voicePlayback,
+                                                   preview: $attachmentPreview) {
                             gallery = ChatImageGallery.Selection(id: message.id, photos: messages.filter {
                                 $0.attachment?.kind == .image
                             })
                         }
+                        if message.id == messages.last?.id, message.attachment?.kind == .image {
+                            bubble.onGeometryChange(for: CGFloat.self) { geometry in
+                                geometry.size.height
+                            } action: { height in
+                                latestImageHeight = height
+                            }
+                        } else {
+                            bubble
+                        }
                     }
-                    Color.clear.frame(height: 1).id(ScrollTarget.latest)
+                    Color.clear.frame(height: 1)
+                        .id(ScrollTarget.latest)
+                        .onGeometryChange(for: Bool.self) { geometry in
+                            let frame = geometry.frame(in: .scrollView)
+                            let viewport = geometry.bounds(of: .scrollView)?.height ?? 0
+                            return viewport > 0 && frame.maxY >= 0 && frame.maxY <= viewport + 2
+                        } action: { visible in
+                            if visible { followingLatest = true }
+                        }
                 }
                 .padding()
             }
@@ -1721,11 +1741,27 @@ struct Conversation: View {
                     proxy.scrollTo(ScrollTarget.latest, anchor: .bottom)
                 }
             }
+            .simultaneousGesture(DragGesture(minimumDistance: 14).onChanged { drag in
+                if drag.translation.height > 14 && abs(drag.translation.height) > abs(drag.translation.width) {
+                    followingLatest = false
+                }
+            })
+            .task(id: latestImageHeight) {
+                guard latestImageHeight > 0, followingLatest, !messages.isEmpty else { return }
+                await Task.yield()
+                guard !Task.isCancelled, followingLatest else { return }
+                proxy.scrollTo(ScrollTarget.latest, anchor: .bottom)
+            }
             .onChange(of: messages.last?.id) { _, id in
-                if id != nil { withAnimation { proxy.scrollTo(ScrollTarget.latest, anchor: .bottom) } }
+                guard id != nil else { return }
+                if messages.last?.incoming != true { followingLatest = true }
+                if followingLatest {
+                    withAnimation { proxy.scrollTo(ScrollTarget.latest, anchor: .bottom) }
+                }
             }
             .onChange(of: composerFocused) { _, focused in
                 if focused, !messages.isEmpty {
+                    followingLatest = true
                     withAnimation { proxy.scrollTo(ScrollTarget.latest, anchor: .bottom) }
                 }
             }
