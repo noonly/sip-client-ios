@@ -2116,7 +2116,9 @@ private struct ChatImageGallery: View {
     let close: () -> Void
     @State private var items: [ChatPhotoPreviewItem] = []
     @State private var currentID: UUID?
-    @State private var editing: ChatPhotoPreviewItem?
+    @State private var forwarding: ChatPhotoPreviewItem?
+    @State private var forwardCompleted = false
+    @State private var didForward = false
     @State private var failed = false
 
     private var current: ChatPhotoPreviewItem? {
@@ -2158,8 +2160,9 @@ private struct ChatImageGallery: View {
                 HStack(spacing: 34) {
                     ShareLink(item: current.file) { Image(systemName: "square.and.arrow.up") }
                         .accessibilityLabel(Text("Share"))
-                    Button { editing = current } label: { Image(systemName: "pencil.tip.crop.circle") }
-                        .accessibilityLabel(Text("Edit"))
+                    Button { forwarding = current } label: { Image(systemName: "arrowshape.turn.up.right") }
+                        .accessibilityLabel(AppLanguage.text("转发"))
+                        .disabled(model.sending)
                 }
                 .font(.title2)
                 .frame(maxWidth: .infinity)
@@ -2171,10 +2174,19 @@ private struct ChatImageGallery: View {
         .preferredColorScheme(.dark)
         .accessibilityAction(.escape, close)
         .task { await preparePhotos() }
-        .sheet(item: $editing) { item in
-            ChatPhotoEditor(item: item, close: { editing = nil }) { edited in
-                if let index = items.firstIndex(where: { $0.id == edited.id }) { items[index] = edited }
+        .sheet(item: $forwarding, onDismiss: {
+            if forwardCompleted {
+                forwardCompleted = false
+                didForward = true
             }
+        }) { item in
+            ChatPhotoForwardSheet(model: model, photo: item) {
+                forwardCompleted = true
+                forwarding = nil
+            }
+        }
+        .alert(AppLanguage.text("已发送"), isPresented: $didForward) {
+            Button(AppLanguage.text("好"), role: .cancel) {}
         }
     }
 
@@ -2218,21 +2230,11 @@ private struct ChatImageGallery: View {
     }
 }
 
-private final class ChatPhotoPreviewItem: NSObject, QLPreviewItem, Identifiable {
+private struct ChatPhotoPreviewItem: Identifiable {
     let id: UUID
     let file: URL
     let sender: String
     let date: String
-
-    init(id: UUID, file: URL, sender: String, date: String) {
-        self.id = id
-        self.file = file
-        self.sender = sender
-        self.date = date
-    }
-
-    var previewItemURL: URL? { file }
-    var previewItemTitle: String? { sender }
 }
 
 private struct ChatPhotoPager: UIViewControllerRepresentable {
@@ -2389,59 +2391,95 @@ private final class ChatPhotoPageController: UIViewController, UIScrollViewDeleg
     @objc private func closeOnTap() { close() }
 }
 
-private struct ChatPhotoEditor: UIViewControllerRepresentable {
-    let item: ChatPhotoPreviewItem
-    let close: () -> Void
-    let edited: (ChatPhotoPreviewItem) -> Void
+private struct ChatPhotoForwardSheet: View {
+    @ObservedObject var model: PhoneModel
+    let photo: ChatPhotoPreviewItem
+    let sent: () -> Void
+    @Environment(\.dismiss) private var dismiss
+    @AppStorage(SIPContact.storageKey) private var savedContacts = Data()
+    @State private var recipient = ""
+    @State private var forwarding = false
+    @State private var failure: String?
 
-    func makeCoordinator() -> Coordinator { Coordinator(item: item, edited: edited) }
+    private var number: String { recipient.trimmingCharacters(in: .whitespacesAndNewlines) }
 
-    func makeUIViewController(context: Context) -> UINavigationController {
-        let preview = QLPreviewController()
-        preview.dataSource = context.coordinator
-        preview.delegate = context.coordinator
-        preview.navigationItem.leftBarButtonItem = UIBarButtonItem(
-            systemItem: .close, primaryAction: UIAction { _ in close() }
-        )
-        return UINavigationController(rootViewController: preview)
+    private var contacts: [String: SIPContact] {
+        SIPContact.byRecipient(savedContacts, account: model.account)
     }
 
-    func updateUIViewController(_ controller: UINavigationController, context: Context) {}
-
-    final class Coordinator: NSObject, QLPreviewControllerDataSource, QLPreviewControllerDelegate {
-        private var item: ChatPhotoPreviewItem
-        let edited: (ChatPhotoPreviewItem) -> Void
-
-        init(item: ChatPhotoPreviewItem, edited: @escaping (ChatPhotoPreviewItem) -> Void) {
-            self.item = item
-            self.edited = edited
-        }
-
-        func numberOfPreviewItems(in controller: QLPreviewController) -> Int { 1 }
-
-        func previewController(_ controller: QLPreviewController, previewItemAt index: Int) -> any QLPreviewItem { item }
-
-        func previewController(_ controller: QLPreviewController,
-                               editingModeFor previewItem: any QLPreviewItem) -> QLPreviewItemEditingMode {
-            .createCopy
-        }
-
-        func previewController(_ controller: QLPreviewController, didSaveEditedCopyOf previewItem: any QLPreviewItem,
-                               at modifiedContentsURL: URL) {
-            let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-            do {
-                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-                let file = directory.appendingPathComponent(modifiedContentsURL.lastPathComponent)
-                try FileManager.default.copyItem(at: modifiedContentsURL, to: file)
-                item = ChatPhotoPreviewItem(id: item.id, file: file, sender: item.sender, date: item.date)
-                edited(item)
-                controller.refreshCurrentPreviewItem()
-            } catch {
-                try? FileManager.default.removeItem(at: directory)
-                let alert = UIAlertController(title: nil, message: error.localizedDescription, preferredStyle: .alert)
-                alert.addAction(UIAlertAction(title: AppLanguage.text("好"), style: .default))
-                controller.present(alert, animated: true)
+    private var recipients: [String] {
+        Set(contacts.keys).union(model.history.map(\.recipient))
+            .filter { $0 != model.account?.user && SIPAccount.validUser($0) }
+            .sorted {
+                let lhs = contacts[$0]?.displayName(fallback: $0) ?? $0
+                let rhs = contacts[$1]?.displayName(fallback: $1) ?? $1
+                let order = lhs.localizedStandardCompare(rhs)
+                return order == .orderedSame ? $0 < $1 : order == .orderedAscending
             }
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    TextField(AppLanguage.text("分机"), text: $recipient)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    if forwarding { ProgressView() }
+                    if let failure { Text(failure).foregroundStyle(.red) }
+                }
+                if !recipients.isEmpty {
+                    Section(AppLanguage.text("通讯录")) {
+                        ForEach(recipients, id: \.self) { user in
+                            Button { recipient = user } label: {
+                                HStack {
+                                    let name = contacts[user]?.displayName(fallback: user) ?? user
+                                    Text(name).foregroundStyle(.primary)
+                                    if name != user { Text(user).foregroundStyle(.secondary) }
+                                    Spacer()
+                                    if number == user { Image(systemName: "checkmark") }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            .disabled(forwarding)
+            .navigationTitle(AppLanguage.text("转发"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(AppLanguage.text("取消")) { dismiss() }.disabled(forwarding)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(AppLanguage.text("发送")) {
+                        let destination = number
+                        forwarding = true
+                        failure = nil
+                        Task { await forward(to: destination) }
+                    }
+                    .disabled(forwarding || model.sending || model.account == nil ||
+                              !SIPAccount.validUser(number) || number == model.account?.user)
+                }
+            }
+        }
+        .interactiveDismissDisabled(forwarding)
+    }
+
+    private func forward(to destination: String) async {
+        defer { forwarding = false }
+        do {
+            let data = try Data(contentsOf: photo.file)
+            guard !data.isEmpty, data.count <= AttachmentService.maxSize else { throw AttachmentError.size }
+            let media = DraftMedia(name: photo.file.lastPathComponent, kind: .image, data: data)
+            if await model.send(to: destination, text: "", media: media) {
+                sent()
+            } else {
+                failure = model.error ?? AttachmentError.upload.localizedDescription
+                model.error = nil
+            }
+        } catch {
+            failure = error.localizedDescription
         }
     }
 }
