@@ -103,12 +103,11 @@ struct AttachmentService {
             let status = (response as? HTTPURLResponse)?.statusCode ?? 0
             guard status == 200 else {
                 try? FileManager.default.removeItem(at: source)
-                if status == 401 { return (nil as URL?, status) }
-                throw AttachmentError.download
+                return (nil as URL?, status)
             }
             return (Optional(source), status)
         }
-        guard status == 200, let source else { throw AttachmentError.download }
+        guard status == 200, let source else { throw AttachmentError.downloadHTTP(status) }
         let local = try FileManager.default.url(for: .cachesDirectory, in: .userDomainMask,
                                                  appropriateFor: nil, create: true)
             .appendingPathComponent("SIPAttachments").appendingPathComponent(UUID().uuidString)
@@ -137,6 +136,8 @@ final class RejectRedirects: NSObject, URLSessionTaskDelegate {
 enum AttachmentError: LocalizedError {
     case configuration, size, upload, download, permission, recording, recipient
 
+    case downloadHTTP(Int)
+
     var errorDescription: String? {
         switch self {
         case .configuration: AppLanguage.text("当前 SIP 账号无法使用附件服务。")
@@ -144,6 +145,8 @@ enum AttachmentError: LocalizedError {
         case .size: AppLanguage.text("附件不能为空，且大小不能超过 10 MB。")
         case .upload: AppLanguage.text("附件上传失败，请稍后再试。")
         case .download: AppLanguage.text("无法下载附件，链接可能已失效。")
+        case .downloadHTTP(let code):
+            AppLanguage.text("无法下载附件，链接可能已失效。") + " (HTTP \(code))"
         case .permission: AppLanguage.text("请允许麦克风权限后再录音。")
         case .recording: AppLanguage.text("无法录制语音。")
         }

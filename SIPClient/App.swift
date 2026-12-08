@@ -1,3 +1,4 @@
+import ImageIO
 import PhotosUI
 import QuickLook
 import Security
@@ -1493,6 +1494,7 @@ struct Conversation: View {
     @State private var choosingPhoto = false
     @State private var selectedPhoto: PhotosPickerItem?
     @State private var pendingMedia: DraftMedia?
+    @State private var attachmentPreview: URL?
     @State private var loadingPhoto = false
     @State private var recordingTask: Task<Void, Never>?
     @State private var startingRecorder = false
@@ -1531,7 +1533,7 @@ struct Conversation: View {
                 }
                 LazyVStack(alignment: .trailing, spacing: 10) {
                     ForEach(messages) { message in
-                        MessageBubble(model: model, message: message)
+                        MessageBubble(model: model, message: message, preview: $attachmentPreview)
                     }
                     Color.clear.frame(height: 1).id(ScrollTarget.latest)
                 }
@@ -1567,6 +1569,7 @@ struct Conversation: View {
                 }
             }
         }
+        .quickLookPreview($attachmentPreview)
         .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(spacing: 0) {
                 if model.typingPeers.contains(recipient) {
@@ -1743,8 +1746,11 @@ struct Conversation: View {
             }
             do {
                 guard let data = try await photo.loadTransferable(type: Data.self) else { throw AttachmentError.size }
-                let suffix = photo.supportedContentTypes.first?.preferredFilenameExtension ?? "jpg"
-                try stage(data, name: AppLanguage.text("图片.\(suffix)"), kind: .image)
+                let source = CGImageSourceCreateWithData(data as CFData, nil)
+                let detectedType = source.flatMap { CGImageSourceGetType($0) }.map { $0 as String }
+                let suffix = detectedType.flatMap { UTType($0)?.preferredFilenameExtension }
+                    ?? photo.supportedContentTypes.first?.preferredFilenameExtension ?? "jpg"
+                try stage(data, name: AppLanguage.text("图片") + "." + suffix, kind: .image)
             } catch { model.error = error.localizedDescription }
         }
     }
@@ -1805,7 +1811,7 @@ private struct DeliveryStatusIcon: View {
 private struct MessageBubble: View {
     @ObservedObject var model: PhoneModel
     let message: OutgoingMessage
-    @State private var preview: URL?
+    @Binding var preview: URL?
     @State private var downloading = false
 
     private var incoming: Bool { message.incoming == true }
@@ -1823,7 +1829,6 @@ private struct MessageBubble: View {
                     }
                     .buttonStyle(.plain)
                     .disabled(downloading)
-                    .quickLookPreview($preview)
                 } else {
                     Text(message.text).textSelection(.enabled)
                 }
@@ -1855,8 +1860,27 @@ private struct MessageBubble: View {
         downloading = true
         Task {
             defer { downloading = false }
-            do { preview = try await service.download(attachment) }
-            catch { model.error = error.localizedDescription }
+            let id = message.remoteID ?? message.id
+            do {
+                preview = try await service.download(attachment)
+                model.voice.logActivity("ATTACHMENT Download id=\(id) type=\(attachment.kind.rawValue) status=200")
+            } catch {
+                model.error = error.localizedDescription
+                let status: String
+                switch error {
+                case AttachmentError.downloadHTTP(let code):
+                    status = (100...599).contains(code) ? String(code) : "Network"
+                case is URLError:
+                    status = "Network"
+                case is DiagnosticSubmissionError:
+                    status = "Auth"
+                case AttachmentError.download:
+                    status = "InvalidFile"
+                default:
+                    status = "LocalFile"
+                }
+                model.voice.logActivity("ATTACHMENT Download id=\(id) type=\(attachment.kind.rawValue) status=\(status)")
+            }
         }
     }
 }

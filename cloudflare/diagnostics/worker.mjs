@@ -15,6 +15,7 @@ const reportLine = new RegExp([
   `^${TIME} MESSAGE Read id=${ID_FIELD} from=${USER} to=${USER}$`,
   `^${TIME} RECEIPT (?:Incoming|Outgoing) id=${ID_FIELD} from=${USER} to=${USER} state=(?:Read|Delivered)(?: status=(?:[1-6][0-9]{2}|failed))?$`,
   `^${TIME} CALL state=[A-Za-z]{1,32} id=${ID_FIELD} from=${USER} to=${USER} reason=[A-Za-z]{1,32}$`,
+  `^${TIME} ATTACHMENT Download id=${ID_FIELD} type=(?:text|voice|image|file) status=(?:[1-5][0-9]{2}|Network|Auth|InvalidFile|LocalFile)$`,
   `^${TIME} REGISTER state=[A-Za-z]{1,32} code=[0-9]{1,3} reason=[A-Za-z]{1,32}$`,
   `^SIP method=(?:MESSAGE|INVITE|ACK|CANCEL|BYE|PRACK|UPDATE|INFO) status=(?:Request|[1-6][0-9]{2}) call-id=${ID_FIELD}(?: message-id=${ID_FIELD})?$`,
 ].join("|"));

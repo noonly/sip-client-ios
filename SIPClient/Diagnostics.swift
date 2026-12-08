@@ -16,6 +16,7 @@ struct DiagnosticReport {
         "^\(date) MESSAGE Read id=\(id) from=\(user) to=\(user)$",
         "^\(date) RECEIPT (?:Incoming|Outgoing) id=\(id) from=\(user) to=\(user) state=(?:Read|Delivered)(?: status=(?:[1-6][0-9]{2}|failed))?$",
         "^\(date) CALL state=[A-Za-z]{1,32} id=\(id) from=\(user) to=\(user) reason=[A-Za-z]{1,32}$",
+        "^\(date) ATTACHMENT Download id=\(id) type=(?:text|voice|image|file) status=(?:[1-5][0-9]{2}|Network|Auth|InvalidFile|LocalFile)$",
         "^\(date) REGISTER state=[A-Za-z]{1,32} code=[0-9]{1,3} reason=[A-Za-z]{1,32}$"
     ].joined(separator: "|"))
     private static let packetID = try! NSRegularExpression(pattern: "^" + id + "$")
