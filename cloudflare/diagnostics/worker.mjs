@@ -60,12 +60,16 @@ function verificationKey(pem) {
   return cachedKey.promise;
 }
 
+function tokenRejected(code) {
+  return { status: 401, code };
+}
+
 async function authorizeUpload(request, env) {
   if (!env.JWT_PUBLIC_KEY || !env.JWT_ISSUER || !env.JWT_KEY_ID) return { status: 503 };
   const header = request.headers.get("Authorization");
-  if (!header?.startsWith("Bearer ") || header.length > 4096) return { status: 401 };
+  if (!header?.startsWith("Bearer ") || header.length > 4096) return tokenRejected("JWT_MISSING");
   const parts = header.slice(7).split(".");
-  if (parts.length !== 3) return { status: 401 };
+  if (parts.length !== 3) return tokenRejected("JWT_FORMAT");
 
   let key;
   try { key = await verificationKey(env.JWT_PUBLIC_KEY); }
@@ -76,24 +80,30 @@ async function authorizeUpload(request, env) {
     const decoder = new TextDecoder("utf-8", { fatal: true });
     const jwtHeader = JSON.parse(decoder.decode(decodeBase64url(protectedHeader)));
     if (jwtHeader?.alg !== "RS256" || jwtHeader.typ !== "at+jwt" ||
-        jwtHeader.kid !== env.JWT_KEY_ID || jwtHeader.crit !== undefined) return { status: 401 };
+        jwtHeader.crit !== undefined) return tokenRejected("JWT_HEADER");
+    if (jwtHeader.kid !== env.JWT_KEY_ID) return tokenRejected("JWT_KEY_ID");
     if (!await crypto.subtle.verify("RSASSA-PKCS1-v1_5", key,
-        decodeBase64url(signature), encoder.encode(protectedHeader + "." + payload))) return { status: 401 };
+        decodeBase64url(signature), encoder.encode(protectedHeader + "." + payload))) return tokenRejected("JWT_SIGNATURE");
 
     const claims = JSON.parse(decoder.decode(decodeBase64url(payload)));
     const now = Math.floor(Date.now() / 1000);
-    if (claims?.iss !== env.JWT_ISSUER || claims.aud !== "sipclient-api" ||
-        !Number.isSafeInteger(claims.iat) || !Number.isSafeInteger(claims.exp) ||
+    if (claims?.iss !== env.JWT_ISSUER) return tokenRejected("JWT_ISSUER");
+    if (claims.aud !== "sipclient-api") return tokenRejected("JWT_AUDIENCE");
+    if (!Number.isSafeInteger(claims.iat) || !Number.isSafeInteger(claims.exp) ||
         claims.iat > now + 30 || claims.exp <= now || claims.exp <= claims.iat ||
         claims.exp - claims.iat > 900 ||
-        (claims.nbf !== undefined && (!Number.isSafeInteger(claims.nbf) || claims.nbf > now)) ||
-        typeof claims.sub !== "string" || !/^[1-9][0-9]{0,18}$/.test(claims.sub)) return { status: 401 };
+        (claims.nbf !== undefined && (!Number.isSafeInteger(claims.nbf) || claims.nbf > now))) {
+      return tokenRejected("JWT_TIME");
+    }
+    if (typeof claims.sub !== "string" || !/^[1-9][0-9]{0,18}$/.test(claims.sub)) {
+      return tokenRejected("JWT_SUBJECT");
+    }
     if (typeof claims.scope !== "string" || !claims.scope.split(" ").includes("diagnostics:submit")) {
       return { status: 403 };
     }
     return { status: 200, userId: claims.sub };
   } catch {
-    return { status: 401 };
+    return tokenRejected("JWT_FORMAT");
   }
 }
 
@@ -130,8 +140,12 @@ export default {
     }
 
     if (request.method === "POST" && path === "/diagnostics") {
-      const { status, userId } = await authorizeUpload(request, env);
-      if (status !== 200) return response(status);
+      const { status, userId, code } = await authorizeUpload(request, env);
+      if (status !== 200) {
+        return response(status, code ? JSON.stringify({ error: code }) : null, {
+          ...(code ? { "Content-Type": "application/json" } : {}),
+        });
+      }
       if (request.headers.get("Content-Type")?.split(";")[0] !== "text/plain") return response(415);
       let report;
       try { report = await readReport(request); }

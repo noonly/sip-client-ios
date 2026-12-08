@@ -120,6 +120,7 @@ struct DiagnosticReport {
 enum DiagnosticSubmissionError: Error {
     case unsupportedAccount, credentialsRejected, invalidTokenResponse, invalidReportID
     case http(String, Int)
+    case uploadAuthorization(String)
     case network(String, Int)
 
     var diagnosticCode: String {
@@ -128,6 +129,7 @@ enum DiagnosticSubmissionError: Error {
         case .credentialsRejected: return "AUTH_LOGIN · HTTP 401"
         case .invalidTokenResponse: return "AUTH_RESPONSE"
         case .invalidReportID: return "REPORT_ID"
+        case let .uploadAuthorization(code): return "UPLOAD · HTTP 401 · " + code
         case let .http(stage, status): return "\(stage) · HTTP \(status)"
         case let .network(stage, code): return "\(stage) · URL \(code)"
         }
@@ -166,6 +168,11 @@ final class DiagnosticSession {
             token = try await accessToken(for: account, generation: submission)
             (data, status) = try await upload(report, token: token)
             try check(submission)
+        }
+        if status == 401, let body = try? JSONDecoder().decode([String: String].self, from: data),
+           let code = body["error"],
+           code.range(of: #"^JWT_[A-Z_]{1,24}$"#, options: .regularExpression) != nil {
+            throw DiagnosticSubmissionError.uploadAuthorization(code)
         }
         guard status == 201 else { throw DiagnosticSubmissionError.http("UPLOAD", status) }
         guard let id = String(data: data, encoding: .utf8),
