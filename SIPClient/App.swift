@@ -220,6 +220,8 @@ final class PhoneModel: ObservableObject {
         guard account == nil, !connecting,
               let saved = rememberedLogin,
               let password = SavedSIPPassword.load(for: saved.credentialKey) else { return }
+        let restored = SIPAccount(host: saved.host, port: saved.port, user: saved.user, password: password)
+        publishPhotoShareSession(for: restored)
         _ = await login(host: saved.host, port: saved.port, user: saved.user,
                         password: password, remember: false)
     }
@@ -451,8 +453,8 @@ final class PhoneModel: ObservableObject {
         }
     }
 
-    func publishPhotoShareSession() {
-        guard let account, AccountSession.supports(account) else { return }
+    func publishPhotoShareSession(for restored: SIPAccount? = nil) {
+        guard let account = restored ?? account, AccountSession.supports(account) else { return }
         let contacts = SIPContact.byRecipient(UserDefaults.standard.data(forKey: SIPContact.storageKey) ?? Data(),
                                               account: account)
         let numbers = Set(contacts.keys).union(history.map(\.recipient))
