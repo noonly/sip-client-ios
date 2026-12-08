@@ -12,9 +12,12 @@ struct RecentCall: Identifiable {
     let duration: Int
     let incoming: Bool
     let status: Call.Status
+    let errorCode: Int?
+    let errorReason: Reason?
 
     enum HistoryArrow {
-        case incoming, outgoing, missed, incomingFailed, outgoingFailed
+        case incoming, outgoing, incomingUnconnected, outgoingUnconnected
+        case incomingHungUp, outgoingHungUp
     }
 
     var connected: Bool { status == .Success || status == .AcceptedElsewhere }
@@ -22,13 +25,28 @@ struct RecentCall: Identifiable {
 
     var connectionStatusLabel: String {
         if connected { return AppLanguage.text("已接通") }
-        return incoming ? AppLanguage.text("未接通") : AppLanguage.text("未打通")
+        return incoming || hungUpBeforeAnswer ? AppLanguage.text("未接通") : AppLanguage.text("未打通")
     }
 
     var historyArrow: HistoryArrow {
         if connected { return incoming ? .incoming : .outgoing }
-        if incoming && status == .Missed { return .missed }
-        return incoming ? .incomingFailed : .outgoingFailed
+        if hungUpBeforeAnswer { return incoming ? .incomingHungUp : .outgoingHungUp }
+        return incoming ? .incomingUnconnected : .outgoingUnconnected
+    }
+
+    private var hungUpBeforeAnswer: Bool {
+        switch status {
+        case .DeclinedElsewhere:
+            return true
+        case .Declined:
+            return errorReason == nil || errorReason == Reason.None || errorReason == .Declined
+        case .Aborted:
+            if errorReason == .NoResponse || errorReason == .NotAnswered { return false }
+            if errorCode == 487 { return true }
+            return (errorCode == nil || errorCode == 0) && (errorReason == nil || errorReason == Reason.None)
+        default:
+            return false
+        }
     }
 }
 
@@ -209,11 +227,12 @@ final class VoiceCall: NSObject, ObservableObject {
             let number = address?.username ?? address?.asStringUriOnly() ?? AppLanguage.text("未知分机")
             let timestamp = log.startDate
             let incoming = log.dir == .Incoming
+            let error = log.errorInfo
             return RecentCall(id: log.callId ?? "\(timestamp)/\(index)",
                               number: number, address: address?.asStringUriOnly(),
                               startedAt: Date(timeIntervalSince1970: TimeInterval(timestamp)),
                               duration: max(0, log.duration), incoming: incoming,
-                              status: log.status)
+                              status: log.status, errorCode: error?.protocolCode, errorReason: error?.reason)
         }.sorted { $0.startedAt > $1.startedAt }
     }
 

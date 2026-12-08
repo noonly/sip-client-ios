@@ -1018,12 +1018,14 @@ private struct CallHistoryArrow: View {
                 Image(systemName: "arrow.down.left").foregroundStyle(.green)
             case .outgoing:
                 Image(systemName: "arrow.up.right").foregroundStyle(.blue)
-            case .missed:
+            case .incomingUnconnected:
                 Image(systemName: "arrow.down.left").foregroundStyle(.red)
-            case .incomingFailed, .outgoingFailed:
+            case .outgoingUnconnected:
+                Image(systemName: "arrow.up.right").foregroundStyle(.red)
+            case .incomingHungUp, .outgoingHungUp:
                 FoldedCallArrow()
                     .stroke(.red, style: StrokeStyle(lineWidth: size * 0.13, lineCap: .round, lineJoin: .round))
-                    .rotationEffect(.degrees(arrow == .incomingFailed ? 180 : 0))
+                    .rotationEffect(.degrees(arrow == .incomingHungUp ? 180 : 0))
             }
         }
         .fontWeight(.semibold)
