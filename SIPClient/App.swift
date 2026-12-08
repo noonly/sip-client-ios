@@ -65,6 +65,8 @@ struct ExtensionApp: App {
     @AppStorage(AppLanguage.storageKey) private var language = AppLanguage.system
     @State private var tab = Page.messages
     @State private var unreadMissedCalls = 0
+    @State private var importedPhotos: [URL] = []
+    @State private var showingImportedPhotos = false
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some Scene {
@@ -83,7 +85,16 @@ struct ExtensionApp: App {
             }
             .environment(\.locale, language.locale)
             .task(id: scenePhase) {
-                if scenePhase == .active { await model.restoreLogin() }
+                if scenePhase == .active {
+                    await model.restoreLogin()
+                    showSharedPhotos()
+                }
+            }
+            .onChange(of: model.account?.identity) { _, _ in showSharedPhotos() }
+            .sheet(isPresented: $showingImportedPhotos) {
+                ChatPhotoForwardSheet(model: model, files: importedPhotos, title: "图片", sentFile: { photo in
+                    try? ShareInbox.remove(photo)
+                }) { showingImportedPhotos = false }
             }
             .onReceive(model.voice.$unreadMissedCalls) { unreadMissedCalls = $0 }
             .task(id: badge) { await badge.apply() }
@@ -91,6 +102,13 @@ struct ExtensionApp: App {
                 if !signedIn { tab = .messages }
             }
         }
+    }
+
+    private func showSharedPhotos() {
+        guard scenePhase == .active, model.account != nil, !showingImportedPhotos,
+              let photos = try? ShareInbox.pending(), !photos.isEmpty else { return }
+        importedPhotos = photos
+        showingImportedPhotos = true
     }
 }
 
@@ -2492,7 +2510,7 @@ private struct ChatImageGallery: View {
                 didForward = true
             }
         }) { item in
-            ChatPhotoForwardSheet(model: model, photo: item) {
+            ChatPhotoForwardSheet(model: model, files: [item.file]) {
                 forwardCompleted = true
                 forwarding = nil
             }
@@ -2749,13 +2767,16 @@ private final class PhotoPageController: UIViewController, UIScrollViewDelegate 
 
 private struct ChatPhotoForwardSheet: View {
     @ObservedObject var model: PhoneModel
-    let photo: ChatPhotoPreviewItem
+    let files: [URL]
+    var title: String.LocalizationValue = "转发"
+    var sentFile: (URL) -> Void = { _ in }
     let sent: () -> Void
     @Environment(\.dismiss) private var dismiss
     @AppStorage(SIPContact.storageKey) private var savedContacts = Data()
     @State private var recipient = ""
     @State private var forwarding = false
     @State private var failure: String?
+    @State private var sentFiles = Set<URL>()
 
     private var number: String { recipient.trimmingCharacters(in: .whitespacesAndNewlines) }
 
@@ -2801,7 +2822,7 @@ private struct ChatPhotoForwardSheet: View {
                 }
             }
             .disabled(forwarding)
-            .navigationTitle(AppLanguage.text("转发"))
+            .navigationTitle(AppLanguage.text(title))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -2825,15 +2846,20 @@ private struct ChatPhotoForwardSheet: View {
     private func forward(to destination: String) async {
         defer { forwarding = false }
         do {
-            let data = try Data(contentsOf: photo.file)
-            guard !data.isEmpty, data.count <= AttachmentService.maxSize else { throw AttachmentError.size }
-            let media = DraftMedia(name: photo.file.lastPathComponent, kind: .image, data: data)
-            if await model.send(to: destination, text: "", media: media) {
-                sent()
-            } else {
-                failure = model.error ?? AttachmentError.upload.localizedDescription
-                model.error = nil
+            for file in files where !sentFiles.contains(file) {
+                let size = try file.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+                guard (1...AttachmentService.maxSize).contains(size) else { throw AttachmentError.size }
+                let data = try Data(contentsOf: file)
+                let media = DraftMedia(name: file.lastPathComponent, kind: .image, data: data)
+                guard await model.send(to: destination, text: "", media: media) else {
+                    failure = model.error ?? AttachmentError.upload.localizedDescription
+                    model.error = nil
+                    return
+                }
+                sentFiles.insert(file)
+                sentFile(file)
             }
+            sent()
         } catch {
             failure = error.localizedDescription
         }

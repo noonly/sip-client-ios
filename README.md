@@ -8,6 +8,8 @@
 
 上传端点为 `POST /upload`，请求体是文件，`X-SIP-Recipient` 是收件人的 SIP 用户名。Worker 从 JWT 的 `sip_address` 确认发送者，并把发送者与收件人的完整 SIP 地址随文件存入私有 R2。返回的附件编号为 48 个十六进制字符。SIP 消息以 `SIPCLIENT-ATTACHMENT:` 开头，随后是 Base64 编码的 UTF-8 JSON，字段为 `id`、`kind`（`image`、`voice` 或 `file`）和 `name`。下载端点是 `GET /files/{id}`，只有指定收件人可以下载。收件端完整保存后调用 `POST /files/{id}/received`，Worker 校验收件人并删除文件。若确认中断，App 打开本地副本时会重试确认。发送者直接使用本机副本。各端点使用 HTTPS Bearer JWT。
 
+从 iOS「照片」选择图片，打开系统分享菜单并选择「鳄鱼通话」，可以导入最多 10 张照片（每张最多 10 MB）。打开鳄鱼通话后，选择收件人并确认发送。分享扩展和主 App 都需启用 `group.win.amazonberry.sipclient` App Group。
+
 ## 部署附件 Worker
 
 先更新 SIP 账号服务，让它在登录和续期签发的 JWT 中携带 `sip_address`。Worker 只需要 JWT 验签公钥。附件保留七天，期间应避免把同一 SIP 地址重新分配给其他人。
