@@ -1,6 +1,6 @@
 import AVFoundation
 import ImageIO
-import PhotosUI
+import Photos
 import QuickLook
 import Security
 import SwiftUI
@@ -1502,8 +1502,6 @@ struct Conversation: View {
     @State private var showingEmoji = false
     @State private var importingFile = false
     @State private var choosingPhoto = false
-    @State private var selectedPhotos: [PhotosPickerItem] = []
-    @State private var photoInPreview: PhotosPickerItem?
     @State private var pendingMedia: DraftMedia?
     @State private var attachmentPreview: URL?
     @StateObject private var voicePlayback = ChatVoicePlayback()
@@ -1665,7 +1663,6 @@ struct Conversation: View {
                     } else {
                         Menu {
                             Button(AppLanguage.text("图片"), systemImage: "photo") {
-                                selectedPhotos = []
                                 choosingPhoto = true
                             }
                             Button(AppLanguage.text("文件"), systemImage: "doc") { importingFile = true }
@@ -1755,62 +1752,10 @@ struct Conversation: View {
         } message: {
             Text(AppLanguage.text("只有确认对方客户端支持 CPIM 时才启用。否则对方可能看到消息封装内容。"))
         }
-        .sheet(isPresented: $choosingPhoto, onDismiss: { photoInPreview = nil }) {
-            NavigationStack {
-                VStack(spacing: 0) {
-                    PhotosPicker(selection: $selectedPhotos, selectionBehavior: .continuousAndOrdered,
-                                 matching: .images) {
-                        EmptyView()
-                    }
-                    .photosPickerStyle(.inline)
-                    .photosPickerAccessoryVisibility(.hidden, edges: .bottom)
-                    if !selectedPhotos.isEmpty {
-                        ScrollView(.horizontal) {
-                            HStack(spacing: 8) {
-                                ForEach(selectedPhotos, id: \.self) { photo in
-                                    Button { photoInPreview = photo } label: {
-                                        PickerPhotoPreview(photo: photo, maxPixels: 180)
-                                            .frame(width: 60, height: 60)
-                                            .clipShape(.rect(cornerRadius: 8))
-                                    }
-                                    .buttonStyle(.plain)
-                                    .accessibilityLabel(AppLanguage.text("图片"))
-                                }
-                            }
-                            .padding(10)
-                        }
-                        .background(.bar)
-                    }
-                }
-                .navigationTitle(AppLanguage.text("图片"))
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .cancellationAction) {
-                        Button(AppLanguage.text("取消")) { choosingPhoto = false }
-                    }
-                    ToolbarItem(placement: .confirmationAction) {
-                        confirmSelectedPhotos
-                    }
-                }
-                .navigationDestination(item: $photoInPreview) { photo in
-                    PickerPhotoPreview(photo: photo, maxPixels: 2400)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .background(.black)
-                        .navigationTitle(AppLanguage.text("图片"))
-                        .navigationBarTitleDisplayMode(.inline)
-                        .toolbar {
-                            ToolbarItemGroup(placement: .confirmationAction) {
-                                Button {
-                                    selectedPhotos.removeAll { $0 == photo }
-                                    photoInPreview = nil
-                                } label: {
-                                    Image(systemName: "minus.circle")
-                                }
-                                .accessibilityLabel(AppLanguage.text("移除附件"))
-                                confirmSelectedPhotos
-                            }
-                        }
-                }
+        .sheet(isPresented: $choosingPhoto) {
+            ChatPhotoPicker { photos in
+                choosingPhoto = false
+                sendPhotos(photos)
             }
         }
         .fileImporter(isPresented: $importingFile, allowedContentTypes: [.item]) { result in
@@ -1845,37 +1790,24 @@ struct Conversation: View {
         }
     }
 
-    private var confirmSelectedPhotos: some View {
-        Button {
-            let photos = selectedPhotos
-            choosingPhoto = false
-            sendPhotos(photos)
-        } label: {
-            Image(systemName: "checkmark")
-        }
-        .accessibilityLabel(AppLanguage.text("发送"))
-        .disabled(selectedPhotos.isEmpty || model.sending || loadingPhoto)
-    }
-
-    private func sendPhotos(_ photos: [PhotosPickerItem]) {
+    private func sendPhotos(_ photos: [PHAsset]) {
         guard !loadingPhoto else { return }
         loadingPhoto = true
         Task {
             defer {
-                selectedPhotos = []
                 loadingPhoto = false
             }
             var failure: String?
             for photo in photos {
                 do {
-                    guard let data = try await photo.loadTransferable(type: Data.self),
+                    guard let data = await ChatPhotoPicker.imageData(for: photo),
                           !data.isEmpty, data.count <= AttachmentService.maxSize else {
                         throw AttachmentError.size
                     }
                     let source = CGImageSourceCreateWithData(data as CFData, nil)
                     let detectedType = source.flatMap { CGImageSourceGetType($0) }.map { $0 as String }
                     let suffix = detectedType.flatMap { UTType($0)?.preferredFilenameExtension }
-                        ?? photo.supportedContentTypes.first?.preferredFilenameExtension ?? "jpg"
+                        ?? "jpg"
                     let media = DraftMedia(name: AppLanguage.text("图片") + "." + suffix, kind: .image, data: data)
                     guard await model.send(to: recipient, text: "", media: media) else { break }
                 } catch {
@@ -1935,39 +1867,244 @@ struct Conversation: View {
     }
 }
 
-private struct PickerPhotoPreview: View {
-    let photo: PhotosPickerItem
-    let maxPixels: Int
+private struct ChatPhotoPicker: View {
+    let send: ([PHAsset]) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var assets: [PHAsset] = []
+    @State private var selection: [PHAsset] = []
+    @State private var preview: PHAsset?
+    @State private var access: PHAuthorizationStatus = .notDetermined
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if access == .authorized || access == .limited {
+                    if assets.isEmpty {
+                        ContentUnavailableView(AppLanguage.text("图片"), systemImage: "photo")
+                    } else {
+                        GeometryReader { geometry in
+                            let side = floor((geometry.size.width - 4) / 3)
+                            ScrollView {
+                                LazyVGrid(columns: Array(repeating: GridItem(.fixed(side), spacing: 2), count: 3), spacing: 2) {
+                                    ForEach(assets, id: \.localIdentifier) { asset in
+                                        photoCell(asset, side: side)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else if access == .notDetermined {
+                    ProgressView()
+                } else {
+                    Button(AppLanguage.text("设置"), systemImage: "gear") {
+                        if let url = URL(string: UIApplication.openSettingsURLString) {
+                            UIApplication.shared.open(url)
+                        }
+                    }
+                }
+            }
+            .navigationTitle(AppLanguage.text("图片"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(AppLanguage.text("取消")) { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) { sendButton }
+            }
+        }
+        .task { await loadLibrary() }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+            Task { await loadLibrary() }
+        }
+        .fullScreenCover(isPresented: Binding(get: { preview != nil }, set: { if !$0 { preview = nil } })) {
+            if let preview {
+                ZStack(alignment: .topTrailing) {
+                    PhotoAssetImage(asset: preview, fullScreen: true) { self.preview = nil }
+                        .ignoresSafeArea()
+                    HStack(spacing: 22) {
+                        selectionButton(preview, prominent: false)
+                        sendButton
+                    }
+                    .padding(14)
+                    .foregroundStyle(.white)
+                    .background(.black.opacity(0.65), in: Capsule())
+                    .padding(14)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(.black)
+                .preferredColorScheme(.dark)
+            }
+        }
+    }
+
+    private func photoCell(_ asset: PHAsset, side: CGFloat) -> some View {
+        ZStack(alignment: .topTrailing) {
+            Button { preview = asset } label: {
+                PhotoAssetImage(asset: asset, fullScreen: false)
+                    .frame(width: side, height: side)
+                    .clipped()
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(AppLanguage.text("图片"))
+            selectionButton(asset, prominent: true).padding(5)
+        }
+    }
+
+    private func selectionButton(_ asset: PHAsset, prominent: Bool) -> some View {
+        let index = selection.firstIndex { $0.localIdentifier == asset.localIdentifier }
+        return Button {
+            if let index { selection.remove(at: index) }
+            else { selection.append(asset) }
+        } label: {
+            Group {
+                if let index {
+                    Text(String(index + 1)).font(.caption.bold()).frame(width: 25, height: 25)
+                        .background(Color.accentColor, in: Circle())
+                } else {
+                    Image(systemName: prominent ? "circle" : "plus.circle").font(.title3)
+                        .frame(width: 25, height: 25)
+                        .background(.black.opacity(0.45), in: Circle())
+                }
+            }
+            .foregroundStyle(.white)
+            .frame(width: 38, height: 38)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(AppLanguage.text(index == nil ? "图片" : "移除附件"))
+    }
+
+    private var sendButton: some View {
+        Button {
+            preview = nil
+            send(selection)
+        } label: {
+            Image(systemName: "checkmark")
+        }
+        .accessibilityLabel(AppLanguage.text("发送"))
+        .disabled(selection.isEmpty)
+    }
+
+    private func loadLibrary() async {
+        let current = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+        access = current == .notDetermined ? await PHPhotoLibrary.requestAuthorization(for: .readWrite) : current
+        guard access == .authorized || access == .limited else {
+            assets = []
+            selection = []
+            return
+        }
+        let options = PHFetchOptions()
+        options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
+        let result = PHAsset.fetchAssets(with: .image, options: options)
+        var photos: [PHAsset] = []
+        result.enumerateObjects { asset, _, _ in photos.append(asset) }
+        assets = photos
+        let available = Set(photos.map(\.localIdentifier))
+        selection.removeAll { !available.contains($0.localIdentifier) }
+    }
+
+    static func imageData(for asset: PHAsset) async -> Data? {
+        await withCheckedContinuation { continuation in
+            let options = PHImageRequestOptions()
+            options.deliveryMode = .highQualityFormat
+            options.isNetworkAccessAllowed = true
+            PHImageManager.default().requestImageDataAndOrientation(for: asset, options: options) { data, _, _, info in
+                guard (info?[PHImageResultIsDegradedKey] as? Bool) != true else { return }
+                continuation.resume(returning: data)
+            }
+        }
+    }
+}
+
+private struct PhotoAssetImage: View {
+    let asset: PHAsset
+    let fullScreen: Bool
+    var close: () -> Void = {}
     @State private var image: UIImage?
-    @State private var failed = false
+    @State private var request: PHImageRequestID?
+    @State private var finished = false
 
     var body: some View {
         Group {
             if let image {
-                Image(uiImage: image).resizable().scaledToFit()
-            } else if failed {
-                Image(systemName: "photo").foregroundStyle(.secondary)
+                if fullScreen { ZoomableChatPhoto(image: image, close: close) }
+                else { Image(uiImage: image).resizable().scaledToFill() }
             } else {
-                ProgressView()
-            }
-        }
-        .task(id: photo) {
-            do {
-                guard let bytes = try await photo.loadTransferable(type: Data.self),
-                      let source = CGImageSourceCreateWithData(bytes as CFData, nil),
-                      let thumbnail = CGImageSourceCreateThumbnailAtIndex(source, 0, [
-                        kCGImageSourceCreateThumbnailFromImageAlways: true,
-                        kCGImageSourceCreateThumbnailWithTransform: true,
-                        kCGImageSourceThumbnailMaxPixelSize: maxPixels
-                      ] as CFDictionary) else {
-                    failed = true
-                    return
+                ZStack {
+                    Rectangle().fill(.secondary.opacity(0.15))
+                    if fullScreen {
+                        if finished { Image(systemName: "photo").foregroundStyle(.white) }
+                        else { ProgressView().tint(.white) }
+                    }
                 }
-                image = UIImage(cgImage: thumbnail)
-            } catch {
-                if !Task.isCancelled { failed = true }
+                .onTapGesture { if fullScreen { close() } }
             }
         }
+        .onAppear {
+            let options = PHImageRequestOptions()
+            options.deliveryMode = .highQualityFormat
+            options.resizeMode = .fast
+            options.isNetworkAccessAllowed = true
+            let side: CGFloat = fullScreen ? 2400 : 450
+            request = PHImageManager.default().requestImage(for: asset,
+                targetSize: CGSize(width: side, height: side),
+                contentMode: fullScreen ? .aspectFit : .aspectFill, options: options
+            ) { result, info in
+                let final = (info?[PHImageResultIsDegradedKey] as? Bool) != true
+                Task { @MainActor in
+                    if let result { image = result }
+                    if final { finished = true }
+                }
+            }
+        }
+        .onDisappear {
+            if let request { PHImageManager.default().cancelImageRequest(request) }
+        }
+    }
+}
+
+private struct ZoomableChatPhoto: UIViewRepresentable {
+    let image: UIImage
+    let close: () -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(close: close) }
+
+    func makeUIView(context: Context) -> UIScrollView {
+        let scroll = UIScrollView()
+        scroll.delegate = context.coordinator
+        scroll.minimumZoomScale = 1
+        scroll.maximumZoomScale = 5
+        scroll.showsHorizontalScrollIndicator = false
+        scroll.showsVerticalScrollIndicator = false
+        scroll.contentInsetAdjustmentBehavior = .never
+        let photo = context.coordinator.photo
+        photo.contentMode = .scaleAspectFit
+        photo.translatesAutoresizingMaskIntoConstraints = false
+        scroll.addSubview(photo)
+        NSLayoutConstraint.activate([
+            photo.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor),
+            photo.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor),
+            photo.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor),
+            photo.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor),
+            photo.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor),
+            photo.heightAnchor.constraint(equalTo: scroll.frameLayoutGuide.heightAnchor)
+        ])
+        scroll.addGestureRecognizer(UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.tapped)))
+        return scroll
+    }
+
+    func updateUIView(_ scroll: UIScrollView, context: Context) {
+        context.coordinator.photo.image = image
+        context.coordinator.close = close
+    }
+
+    final class Coordinator: NSObject, UIScrollViewDelegate {
+        let photo = UIImageView()
+        var close: () -> Void
+
+        init(close: @escaping () -> Void) { self.close = close }
+        func viewForZooming(in scrollView: UIScrollView) -> UIView? { photo }
+        @objc func tapped() { close() }
     }
 }
 
