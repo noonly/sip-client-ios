@@ -29,6 +29,7 @@ struct ChatAttachment: Codable {
     let name: String
     let url: URL
     var duration: Double? = nil
+    var sentAtUnix: Double? = nil
 
     static let prefix = "SIPCLIENT-ATTACHMENT:"
 
@@ -37,10 +38,12 @@ struct ChatAttachment: Codable {
         let kind: MediaKind
         let name: String
         var duration: Double? = nil
+        var sentAtUnix: Double? = nil
     }
 
-    func wireText() throws -> String {
-        let wire = Wire(id: url.lastPathComponent, kind: kind, name: name, duration: duration)
+    func wireText(sentAt: Date? = nil) throws -> String {
+        let wire = Wire(id: url.lastPathComponent, kind: kind, name: name, duration: duration,
+                        sentAtUnix: kind == .image ? sentAt?.timeIntervalSince1970 : nil)
         return Self.prefix + (try JSONEncoder().encode(wire)).base64EncodedString()
     }
 
@@ -61,7 +64,10 @@ struct ChatAttachment: Codable {
         if let wire = try? JSONDecoder().decode(Wire.self, from: data), validID(wire.id) {
             return Self(kind: wire.kind, name: String(wire.name.prefix(55)),
                         url: AttachmentService.base.appendingPathComponent("files").appendingPathComponent(wire.id),
-                        duration: wire.duration.flatMap { $0.isFinite && $0 > 0 && $0 <= 86400 ? $0 : nil })
+                        duration: wire.duration.flatMap { $0.isFinite && $0 > 0 && $0 <= 86400 ? $0 : nil },
+                        sentAtUnix: wire.sentAtUnix.flatMap {
+                            $0.isFinite && $0 > 0 && $0 <= Date.now.timeIntervalSince1970 + 300 ? $0 : nil
+                        })
         }
         return try? JSONDecoder().decode(Self.self, from: data)
     }
