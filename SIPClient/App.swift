@@ -1699,9 +1699,9 @@ struct Conversation: View {
                     ForEach(messages) { message in
                         let bubble = MessageBubble(model: model, message: message, playback: voicePlayback,
                                                    preview: $attachmentPreview) { thumbnail in
-                            gallery = ChatImageGallery.Selection(id: message.id, photos: messages.filter {
+                            setGallery(ChatImageGallery.Selection(id: message.id, photos: messages.filter {
                                 $0.attachment?.kind == .image
-                            }, thumbnail: thumbnail)
+                            }, thumbnail: thumbnail))
                         }
                         if message.id == messages.last?.id, message.attachment?.kind == .image {
                             bubble.onGeometryChange(for: CGFloat.self) { geometry in
@@ -1781,7 +1781,7 @@ struct Conversation: View {
         .fullScreenCover(item: $gallery) { selection in
             ChatImageGallery(model: model, selection: selection,
                              peerName: contact?.displayName(fallback: recipient) ?? recipient) {
-                gallery = nil
+                setGallery(nil)
             }
         }
         .onReceive(model.voice.$phase) { phase in
@@ -1992,6 +1992,12 @@ struct Conversation: View {
             recordingTask?.cancel()
             if let recording = recorder.stop() { try? FileManager.default.removeItem(at: recording) }
         }
+    }
+
+    private func setGallery(_ selection: ChatImageGallery.Selection?) {
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) { gallery = selection }
     }
 
     private func sendPhotos(_ photos: [PHAsset]) {
@@ -2477,7 +2483,7 @@ private struct ChatImageGallery: View {
         }
         .foregroundStyle(.white)
         .background(Color.black.ignoresSafeArea())
-        .preferredColorScheme(.dark)
+        .environment(\.colorScheme, .dark)
         .accessibilityAction(.escape, close)
         .task { await preparePhotos() }
         .sheet(item: $forwarding, onDismiss: {
