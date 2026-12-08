@@ -2115,28 +2115,67 @@ private struct ChatImageGallery: View {
     let peerName: String
     let close: () -> Void
     @State private var items: [ChatPhotoPreviewItem] = []
+    @State private var currentID: UUID?
+    @State private var editing: ChatPhotoPreviewItem?
     @State private var failed = false
 
+    private var current: ChatPhotoPreviewItem? {
+        items.first { $0.id == (currentID ?? selection.id) }
+    }
+
     var body: some View {
-        Group {
-            if !items.isEmpty {
-                NativeChatPhotoGallery(items: items, startID: selection.id, close: close)
-                    .ignoresSafeArea()
-            } else {
-                NavigationStack {
-                    Group {
-                        if failed { ContentUnavailableView(AppLanguage.text("图片"), systemImage: "photo") }
-                        else { ProgressView() }
+        VStack(spacing: 0) {
+            ZStack(alignment: .leading) {
+                if let current {
+                    VStack(spacing: 2) {
+                        Text(current.sender).font(.headline)
+                        Text(current.date).font(.caption2).foregroundStyle(.secondary)
                     }
-                    .toolbar {
-                        ToolbarItem(placement: .cancellationAction) {
-                            Button(AppLanguage.text("关闭"), action: close)
-                        }
-                    }
+                    .lineLimit(1)
+                    .padding(.horizontal, 56)
+                    .frame(maxWidth: .infinity)
                 }
+                Button(AppLanguage.text("关闭"), systemImage: "xmark", action: close)
+                    .labelStyle(.iconOnly)
+                    .frame(width: 48, height: 44)
+            }
+            .frame(height: 52)
+
+            if !items.isEmpty {
+                ChatPhotoPager(items: items, selection: currentID ?? selection.id, close: close) {
+                    currentID = $0
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                Group {
+                    if failed { ContentUnavailableView(AppLanguage.text("图片"), systemImage: "photo") }
+                    else { ProgressView().tint(.white) }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+
+            if let current {
+                HStack(spacing: 34) {
+                    ShareLink(item: current.file) { Image(systemName: "square.and.arrow.up") }
+                        .accessibilityLabel(Text("Share"))
+                    Button { editing = current } label: { Image(systemName: "pencil.tip.crop.circle") }
+                        .accessibilityLabel(Text("Edit"))
+                }
+                .font(.title2)
+                .frame(maxWidth: .infinity)
+                .frame(height: 48)
             }
         }
+        .foregroundStyle(.white)
+        .background(Color.black.ignoresSafeArea())
+        .preferredColorScheme(.dark)
+        .accessibilityAction(.escape, close)
         .task { await preparePhotos() }
+        .sheet(item: $editing) { item in
+            ChatPhotoEditor(item: item, close: { editing = nil }) { edited in
+                if let index = items.firstIndex(where: { $0.id == edited.id }) { items[index] = edited }
+            }
+        }
     }
 
     private func preparePhotos() async {
@@ -2165,7 +2204,8 @@ private struct ChatImageGallery: View {
             files[photo.id] = try? await attachmentService.file(attachment, outgoing: false)
         }
         guard !Task.isCancelled, files.count > items.count else { return }
-        items = previewItems(files)
+        let existing = Dictionary(uniqueKeysWithValues: items.map { ($0.id, $0) })
+        items = previewItems(files).map { existing[$0.id] ?? $0 }
     }
 
     private func previewItems(_ files: [UUID: URL]) -> [ChatPhotoPreviewItem] {
@@ -2178,7 +2218,7 @@ private struct ChatImageGallery: View {
     }
 }
 
-private final class ChatPhotoPreviewItem: NSObject, QLPreviewItem {
+private final class ChatPhotoPreviewItem: NSObject, QLPreviewItem, Identifiable {
     let id: UUID
     let file: URL
     let sender: String
@@ -2195,159 +2235,191 @@ private final class ChatPhotoPreviewItem: NSObject, QLPreviewItem {
     var previewItemTitle: String? { sender }
 }
 
-private struct NativeChatPhotoGallery: UIViewControllerRepresentable {
+private struct ChatPhotoPager: UIViewControllerRepresentable {
     let items: [ChatPhotoPreviewItem]
-    let startID: UUID
+    let selection: UUID
     let close: () -> Void
+    let selected: (UUID) -> Void
 
-    func makeCoordinator() -> Coordinator { Coordinator(items: items, close: close) }
+    func makeCoordinator() -> Coordinator { Coordinator(pager: self) }
+
+    func makeUIViewController(context: Context) -> UIPageViewController {
+        let controller = UIPageViewController(transitionStyle: .scroll, navigationOrientation: .horizontal)
+        controller.dataSource = context.coordinator
+        controller.delegate = context.coordinator
+        controller.view.backgroundColor = .black
+        context.coordinator.apply(self, to: controller)
+        return controller
+    }
+
+    func updateUIViewController(_ controller: UIPageViewController, context: Context) {
+        context.coordinator.apply(self, to: controller)
+    }
+
+    final class Coordinator: NSObject, UIPageViewControllerDataSource, UIPageViewControllerDelegate {
+        private var pager: ChatPhotoPager
+        private var paging = false
+        private var pending: ChatPhotoPager?
+        private let cache = NSCache<NSURL, UIImage>()
+
+        init(pager: ChatPhotoPager) {
+            self.pager = pager
+            cache.totalCostLimit = 48 * 1024 * 1024
+        }
+
+        func apply(_ newPager: ChatPhotoPager, to controller: UIPageViewController) {
+            if paging {
+                pending = newPager
+                return
+            }
+            let oldFiles = pager.items.map(\.file)
+            pager = newPager
+            let item = pager.items.first { $0.id == pager.selection } ?? pager.items.first
+            guard let item else { return }
+            let visible = controller.viewControllers?.first as? ChatPhotoPageController
+            guard visible?.item.id != item.id || visible?.item.file != item.file ||
+                  oldFiles != pager.items.map(\.file) else { return }
+            controller.setViewControllers([page(item)], direction: .forward, animated: false)
+        }
+
+        private func page(_ item: ChatPhotoPreviewItem) -> ChatPhotoPageController {
+            ChatPhotoPageController(item: item, cache: cache) { [weak self] in self?.pager.close() }
+        }
+
+        private func adjacent(to viewController: UIViewController, by offset: Int) -> UIViewController? {
+            guard let current = viewController as? ChatPhotoPageController,
+                  let index = pager.items.firstIndex(where: { $0.id == current.item.id }),
+                  pager.items.indices.contains(index + offset) else { return nil }
+            return page(pager.items[index + offset])
+        }
+
+        func pageViewController(_ controller: UIPageViewController,
+                                viewControllerBefore viewController: UIViewController) -> UIViewController? {
+            adjacent(to: viewController, by: -1)
+        }
+
+        func pageViewController(_ controller: UIPageViewController,
+                                viewControllerAfter viewController: UIViewController) -> UIViewController? {
+            adjacent(to: viewController, by: 1)
+        }
+
+        func pageViewController(_ controller: UIPageViewController, willTransitionTo pendingViewControllers: [UIViewController]) {
+            paging = true
+        }
+
+        func pageViewController(_ controller: UIPageViewController, didFinishAnimating finished: Bool,
+                                previousViewControllers: [UIViewController], transitionCompleted completed: Bool) {
+            paging = false
+            let visible = controller.viewControllers?.first as? ChatPhotoPageController
+            if let pending {
+                self.pending = nil
+                apply(ChatPhotoPager(items: pending.items, selection: visible?.item.id ?? pending.selection,
+                                     close: pending.close, selected: pending.selected), to: controller)
+            }
+            if completed, let visible { pager.selected(visible.item.id) }
+        }
+    }
+}
+
+@MainActor
+private final class ChatPhotoPageController: UIViewController, UIScrollViewDelegate {
+    let item: ChatPhotoPreviewItem
+    private let cache: NSCache<NSURL, UIImage>
+    private let close: () -> Void
+    private let photo = UIImageView()
+    private var loading: Task<Void, Never>?
+
+    init(item: ChatPhotoPreviewItem, cache: NSCache<NSURL, UIImage>, close: @escaping () -> Void) {
+        self.item = item
+        self.cache = cache
+        self.close = close
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override func loadView() {
+        let scroll = UIScrollView()
+        view = scroll
+        scroll.backgroundColor = .black
+        scroll.delegate = self
+        scroll.maximumZoomScale = 5
+        scroll.panGestureRecognizer.isEnabled = false
+        scroll.showsVerticalScrollIndicator = false
+        scroll.showsHorizontalScrollIndicator = false
+        scroll.contentInsetAdjustmentBehavior = .never
+        photo.contentMode = .scaleAspectFit
+        photo.translatesAutoresizingMaskIntoConstraints = false
+        scroll.addSubview(photo)
+        NSLayoutConstraint.activate([
+            photo.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor),
+            photo.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor),
+            photo.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor),
+            photo.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor),
+            photo.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor),
+            photo.heightAnchor.constraint(equalTo: scroll.frameLayoutGuide.heightAnchor)
+        ])
+        scroll.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(closeOnTap)))
+
+        if let image = cache.object(forKey: item.file as NSURL) {
+            photo.image = image
+        } else {
+            let file = item.file
+            loading = Task { [weak self] in
+                let image = await Task.detached(priority: .userInitiated) {
+                    chatPhotoImage(file, maxPixels: 2000)
+                }.value
+                guard !Task.isCancelled, let self else { return }
+                self.photo.image = image
+                if let image, let cg = image.cgImage {
+                    self.cache.setObject(image, forKey: file as NSURL, cost: cg.bytesPerRow * cg.height)
+                }
+            }
+        }
+    }
+
+    deinit { loading?.cancel() }
+
+    func viewForZooming(in scrollView: UIScrollView) -> UIView? { photo }
+
+    func scrollViewDidZoom(_ scrollView: UIScrollView) {
+        scrollView.panGestureRecognizer.isEnabled = scrollView.zoomScale > scrollView.minimumZoomScale + 0.01
+    }
+
+    @objc private func closeOnTap() { close() }
+}
+
+private struct ChatPhotoEditor: UIViewControllerRepresentable {
+    let item: ChatPhotoPreviewItem
+    let close: () -> Void
+    let edited: (ChatPhotoPreviewItem) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(item: item, edited: edited) }
 
     func makeUIViewController(context: Context) -> UINavigationController {
         let preview = QLPreviewController()
-        let coordinator = context.coordinator
-        preview.dataSource = coordinator
-        preview.delegate = coordinator
-        preview.currentPreviewItemIndex = items.firstIndex { $0.id == startID } ?? 0
+        preview.dataSource = context.coordinator
+        preview.delegate = context.coordinator
         preview.navigationItem.leftBarButtonItem = UIBarButtonItem(
-            systemItem: .close, primaryAction: UIAction { [weak coordinator] _ in coordinator?.close() }
+            systemItem: .close, primaryAction: UIAction { _ in close() }
         )
-        let navigation = GalleryNavigationController(rootViewController: preview)
-        let tap = UITapGestureRecognizer(target: coordinator, action: #selector(Coordinator.tappedPhoto))
-        tap.delaysTouchesBegan = true
-        tap.cancelsTouchesInView = true
-        tap.delegate = coordinator
-        preview.view.addGestureRecognizer(tap)
-        coordinator.monitor(preview)
-        navigation.setNavigationBarHidden(false, animated: false)
-        navigation.setToolbarHidden(false, animated: false)
-        return navigation
+        return UINavigationController(rootViewController: preview)
     }
 
-    static func dismantleUIViewController(_ controller: UINavigationController, coordinator: Coordinator) {
-        coordinator.stopMonitoring()
-    }
+    func updateUIViewController(_ controller: UINavigationController, context: Context) {}
 
-    func updateUIViewController(_ controller: UINavigationController, context: Context) {
-        let coordinator = context.coordinator
-        coordinator.close = close
-        guard let preview = controller.viewControllers.first as? QLPreviewController,
-              coordinator.items.map(\.id) != items.map(\.id) else { return }
-        let current = coordinator.items.indices.contains(preview.currentPreviewItemIndex)
-            ? coordinator.items[preview.currentPreviewItemIndex].id : startID
-        coordinator.items = items.map { coordinator.edited[$0.id] ?? $0 }
-        preview.reloadData()
-        preview.currentPreviewItemIndex = coordinator.items.firstIndex { $0.id == current } ?? 0
-        coordinator.updateHeader(preview)
-    }
+    final class Coordinator: NSObject, QLPreviewControllerDataSource, QLPreviewControllerDelegate {
+        private var item: ChatPhotoPreviewItem
+        let edited: (ChatPhotoPreviewItem) -> Void
 
-    private final class GalleryNavigationController: UINavigationController {
-        override func setNavigationBarHidden(_ hidden: Bool, animated: Bool) {
-            super.setNavigationBarHidden(topViewController is QLPreviewController ? false : hidden, animated: animated)
+        init(item: ChatPhotoPreviewItem, edited: @escaping (ChatPhotoPreviewItem) -> Void) {
+            self.item = item
+            self.edited = edited
         }
 
-        override func setToolbarHidden(_ hidden: Bool, animated: Bool) {
-            super.setToolbarHidden(topViewController is QLPreviewController ? false : hidden, animated: animated)
-        }
-    }
+        func numberOfPreviewItems(in controller: QLPreviewController) -> Int { 1 }
 
-    final class Coordinator: NSObject, QLPreviewControllerDataSource, QLPreviewControllerDelegate, UIGestureRecognizerDelegate {
-        var items: [ChatPhotoPreviewItem]
-        var edited: [UUID: ChatPhotoPreviewItem] = [:]
-        var close: () -> Void
-
-        private weak var displayedPreview: QLPreviewController?
-        private var timer: Timer?
-        private let senderLabel = UILabel()
-        private let dateLabel = UILabel()
-        private lazy var header: UIStackView = {
-            senderLabel.font = .preferredFont(forTextStyle: .headline)
-            dateLabel.font = .preferredFont(forTextStyle: .caption2)
-            dateLabel.textColor = .secondaryLabel
-            [senderLabel, dateLabel].forEach {
-                $0.adjustsFontForContentSizeCategory = true
-                $0.textAlignment = .center
-                $0.lineBreakMode = .byTruncatingTail
-            }
-            let stack = UIStackView(arrangedSubviews: [senderLabel, dateLabel])
-            stack.axis = .vertical
-            stack.alignment = .fill
-            stack.spacing = 1
-            return stack
-        }()
-
-        init(items: [ChatPhotoPreviewItem], close: @escaping () -> Void) {
-            self.items = items
-            self.close = close
-        }
-
-        func monitor(_ preview: QLPreviewController) {
-            displayedPreview = preview
-            updateHeader(preview)
-            let timer = Timer(timeInterval: 0.15, repeats: true) { [weak self, weak preview] _ in
-                MainActor.assumeIsolated {
-                    if let preview { self?.updateHeader(preview) }
-                }
-            }
-            RunLoop.main.add(timer, forMode: .common)
-            self.timer = timer
-        }
-
-        func stopMonitoring() {
-            timer?.invalidate()
-            timer = nil
-        }
-
-        func updateHeader(_ preview: QLPreviewController) {
-            guard items.indices.contains(preview.currentPreviewItemIndex) else { return }
-            let item = items[preview.currentPreviewItemIndex]
-            if senderLabel.text != item.sender { senderLabel.text = item.sender }
-            if dateLabel.text != item.date { dateLabel.text = item.date }
-            if preview.navigationItem.titleView !== header { preview.navigationItem.titleView = header }
-            if preview.toolbarItems?.isEmpty != false {
-                preview.toolbarItems = [
-                    UIBarButtonItem(systemItem: .action, primaryAction: UIAction { [weak self, weak preview] _ in
-                        guard let self, let preview else { return }
-                        self.shareCurrentPhoto(preview)
-                    }),
-                    UIBarButtonItem(systemItem: .flexibleSpace)
-                ]
-            }
-        }
-
-        private func shareCurrentPhoto(_ preview: QLPreviewController) {
-            guard items.indices.contains(preview.currentPreviewItemIndex) else { return }
-            let sheet = UIActivityViewController(activityItems: [items[preview.currentPreviewItemIndex].file],
-                                                 applicationActivities: nil)
-            sheet.popoverPresentationController?.barButtonItem = preview.toolbarItems?.first
-            preview.present(sheet, animated: true)
-        }
-
-        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
-                               shouldBeRequiredToFailBy otherGestureRecognizer: UIGestureRecognizer) -> Bool {
-            otherGestureRecognizer is UITapGestureRecognizer
-        }
-
-        @objc func tappedPhoto() {
-            close()
-        }
-
-        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-            guard let preview = displayedPreview, preview.presentedViewController == nil,
-                  preview.navigationController?.topViewController === preview,
-                  preview.navigationController?.presentedViewController == nil else { return false }
-            var view = touch.view
-            while let current = view {
-                if current is UIControl || current is UIToolbar || current is UINavigationBar { return false }
-                view = current.superview
-            }
-            return true
-        }
-
-        func numberOfPreviewItems(in controller: QLPreviewController) -> Int { items.count }
-
-        func previewController(_ controller: QLPreviewController, previewItemAt index: Int) -> any QLPreviewItem {
-            items[index]
-        }
+        func previewController(_ controller: QLPreviewController, previewItemAt index: Int) -> any QLPreviewItem { item }
 
         func previewController(_ controller: QLPreviewController,
                                editingModeFor previewItem: any QLPreviewItem) -> QLPreviewItemEditingMode {
@@ -2356,16 +2428,13 @@ private struct NativeChatPhotoGallery: UIViewControllerRepresentable {
 
         func previewController(_ controller: QLPreviewController, didSaveEditedCopyOf previewItem: any QLPreviewItem,
                                at modifiedContentsURL: URL) {
-            guard let item = previewItem as? ChatPhotoPreviewItem,
-                  let index = items.firstIndex(where: { $0.id == item.id }) else { return }
             let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
             do {
                 try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
                 let file = directory.appendingPathComponent(modifiedContentsURL.lastPathComponent)
                 try FileManager.default.copyItem(at: modifiedContentsURL, to: file)
-                let copy = ChatPhotoPreviewItem(id: item.id, file: file, sender: item.sender, date: item.date)
-                edited[item.id] = copy
-                items[index] = copy
+                item = ChatPhotoPreviewItem(id: item.id, file: file, sender: item.sender, date: item.date)
+                edited(item)
                 controller.refreshCurrentPreviewItem()
             } catch {
                 try? FileManager.default.removeItem(at: directory)
