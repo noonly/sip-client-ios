@@ -12,8 +12,7 @@ struct RecentCall: Identifiable {
     let duration: Int
     let incoming: Bool
     let status: Call.Status
-    let errorCode: Int?
-    let errorReason: Reason?
+    let hungUpBeforeAnswer: Bool
 
     enum HistoryArrow {
         case incoming, outgoing, incomingUnconnected, outgoingUnconnected
@@ -34,16 +33,15 @@ struct RecentCall: Identifiable {
         return incoming ? .incomingUnconnected : .outgoingUnconnected
     }
 
-    private var hungUpBeforeAnswer: Bool {
+    static func wasHungUp(status: Call.Status, code: Int?, reason: Reason?) -> Bool {
         switch status {
         case .DeclinedElsewhere:
             return true
         case .Declined:
-            return errorReason == nil || errorReason == Reason.None || errorReason == .Declined
+            return reason == nil || reason == Reason.None || reason == .Declined
         case .Aborted:
-            if errorReason == .NoResponse || errorReason == .NotAnswered { return false }
-            if errorCode == 487 { return true }
-            return (errorCode == nil || errorCode == 0) && (errorReason == nil || errorReason == Reason.None)
+            if reason == .NoResponse || reason == .NotAnswered { return false }
+            return reason == .Declined || code == 487
         default:
             return false
         }
@@ -117,6 +115,11 @@ final class VoiceCall: NSObject, ObservableObject {
     private var call: Call?
     private var attempt: UUID?
     private var connectedAt: ContinuousClock.Instant?
+    private var userHungUpBeforeAnswer = false
+    private var hangUpsByCallID: [String: Bool] = [:]
+    private var hangUpStorageKey: String? {
+        configuration.map { "callHangUps.\($0.user)@\($0.host.lowercased()):\($0.port)" }
+    }
     private var audioActive = false
     private var rooms = [String: ChatRoom]()
     private var outgoing = [UUID: (ChatMessage, ChatMessageDelegateStub)]()
@@ -128,6 +131,9 @@ final class VoiceCall: NSObject, ObservableObject {
         let core = try factory.createCore(configPath: nil, factoryConfigPath: nil, systemContext: nil)
         self.core = core
         configuration = account
+        if let key = hangUpStorageKey {
+            hangUpsByCallID = UserDefaults.standard.dictionary(forKey: key) as? [String: Bool] ?? [:]
+        }
         core.ipv6Enabled = true
         core.callkitEnabled = Self.usesCallKit
         core.pushNotificationEnabled = false
@@ -210,6 +216,8 @@ final class VoiceCall: NSObject, ObservableObject {
 
     func clearRecentCalls() {
         sdkAccount?.clearCallLogs()
+        hangUpsByCallID.removeAll()
+        if let key = hangUpStorageKey { UserDefaults.standard.removeObject(forKey: key) }
         refreshRecentCalls()
     }
 
@@ -222,18 +230,49 @@ final class VoiceCall: NSObject, ObservableObject {
 
     private func refreshRecentCalls() {
         guard let sdkAccount else { return }
+        let previousOutcomes = hangUpsByCallID
+        let activeCallID = call?.callLog?.callId
         recentCalls = sdkAccount.callLogs.enumerated().map { index, log in
             let address = log.remoteAddress
             let number = address?.username ?? address?.asStringUriOnly() ?? AppLanguage.text("未知分机")
             let timestamp = log.startDate
             let incoming = log.dir == .Incoming
             let error = log.errorInfo
-            return RecentCall(id: log.callId ?? "\(timestamp)/\(index)",
+            let detectedHangUp = RecentCall.wasHungUp(status: log.status, code: error?.protocolCode, reason: error?.reason)
+            let id = log.callId
+            let hungUp = id.flatMap { hangUpsByCallID[$0] } ?? detectedHangUp
+            if let id, id != activeCallID, hangUpsByCallID[id] == nil {
+                // A later refresh may no longer include the original SIP error information.
+                hangUpsByCallID[id] = hungUp
+            }
+            return RecentCall(id: id ?? "\(timestamp)/\(index)",
                               number: number, address: address?.asStringUriOnly(),
                               startedAt: Date(timeIntervalSince1970: TimeInterval(timestamp)),
                               duration: max(0, log.duration), incoming: incoming,
-                              status: log.status, errorCode: error?.protocolCode, errorReason: error?.reason)
+                              status: log.status, hungUpBeforeAnswer: hungUp)
         }.sorted { $0.startedAt > $1.startedAt }
+        if hangUpsByCallID != previousOutcomes { saveHangUpOutcomes() }
+    }
+
+    private func saveHangUpOutcomes() {
+        if let key = hangUpStorageKey {
+            UserDefaults.standard.set(hangUpsByCallID, forKey: key)
+        }
+    }
+
+    private func recordHangUpOutcome(for eventCall: Call) {
+        guard let log = eventCall.callLog, let id = log.callId else { return }
+        if userHungUpBeforeAnswer {
+            hangUpsByCallID[id] = true
+        } else if hangUpsByCallID[id] == nil {
+            hangUpsByCallID[id] = RecentCall.wasHungUp(
+                status: log.status, code: log.errorInfo?.protocolCode, reason: eventCall.reason
+            )
+        } else {
+            return
+        }
+        saveHangUpOutcomes()
+        refreshRecentCalls()
     }
 
     private func finishRegistration(_ result: Result<Void, Error>) {
@@ -261,6 +300,7 @@ final class VoiceCall: NSObject, ObservableObject {
         core = nil
         sdkAccount = nil
         configuration = nil
+        hangUpsByCallID.removeAll()
         recentCalls = []
     }
 
@@ -491,11 +531,11 @@ final class VoiceCall: NSObject, ObservableObject {
         if let id = systemCallID {
             Task { await requestSystemAction(CXEndCallAction(call: id)) }
         } else {
-            hangUpSIP()
+            hangUpSIP(userInitiated: true)
         }
     }
 
-    private func hangUpSIP() {
+    private func hangUpSIP(userInitiated: Bool = false) {
         guard phase.active, phase != .ending else { return }
         guard let call else { finish(.ended); return }
         let ringing = phase == .incoming
@@ -503,6 +543,7 @@ final class VoiceCall: NSObject, ObservableObject {
         do {
             if ringing { try call.decline(reason: .Declined) }
             else { try call.terminate() }
+            userHungUpBeforeAnswer = userInitiated && connectedAt == nil
         } catch { finish(.failed, error: AppLanguage.text("通话已关闭，未收到挂断确认。")) }
     }
 
@@ -571,6 +612,7 @@ final class VoiceCall: NSObject, ObservableObject {
             }
             phase = .connected
         case .Error:
+            recordHangUpOutcome(for: eventCall)
             let message: String
             switch eventCall.reason {
             case .Busy: message = AppLanguage.text("对方正在通话。")
@@ -582,6 +624,7 @@ final class VoiceCall: NSObject, ObservableObject {
             }
             finish(.failed, error: message)
         case .End, .Released:
+            recordHangUpOutcome(for: eventCall)
             if !incoming && connectedAt == nil && phase != .ending {
                 finish(.failed, systemReason: .unanswered)
             } else {
@@ -604,6 +647,7 @@ final class VoiceCall: NSObject, ObservableObject {
         attempt = nil
         call = nil
         connectedAt = nil
+        userHungUpBeforeAnswer = false
         if audioActive {
             try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
             audioActive = false
@@ -625,7 +669,7 @@ extension VoiceCall: @preconcurrency CXProviderDelegate {
             switch action {
             case is CXEndCallAction:
                 endSystemCall(reason: .failed)
-                hangUpSIP()
+                hangUpSIP(userInitiated: true)
             case is CXAnswerCallAction where phase == .incoming:
                 endSystemCall(reason: .failed)
                 await answerSIP()
@@ -731,7 +775,7 @@ extension VoiceCall: @preconcurrency CXProviderDelegate {
         }
         systemCallID = nil
         systemStartPending = false
-        hangUpSIP()
+        hangUpSIP(userInitiated: true)
         action.fulfill()
     }
 
