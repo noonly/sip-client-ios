@@ -20,6 +20,7 @@ struct RecentCall: Identifiable {
     }
 
     var connected: Bool { status == .Success || status == .AcceptedElsewhere }
+    var isMissedIncomingCall: Bool { incoming && status == .Missed }
     var direction: String { incoming ? AppLanguage.text("来电") : AppLanguage.text("去电") }
 
     var connectionStatusLabel: String {
@@ -77,6 +78,7 @@ final class VoiceCall: NSObject, ObservableObject {
     @Published private(set) var phase: Phase = .idle
     @Published private(set) var endedConnectedSeconds: Int64?
     @Published private(set) var recentCalls: [RecentCall] = []
+    @Published private(set) var unreadMissedCalls = 0
     @Published private(set) var incoming = false
     @Published private(set) var number = ""
     @Published private(set) var muted = false
@@ -118,6 +120,9 @@ final class VoiceCall: NSObject, ObservableObject {
     private var connectedAt: ContinuousClock.Instant?
     private var userHungUpBeforeAnswer = false
     private var hangUpsByCallID: [String: Bool] = [:]
+    private var seenMissedCallIDs: Set<String> = []
+    private var missedCallsBadgeKey: String?
+    private var hasLoadedRecentCalls = false
     private var hangUpStorageKey: String? {
         configuration.map { "callHangUps.\($0.user)@\($0.host.lowercased()):\($0.port)" }
     }
@@ -132,6 +137,7 @@ final class VoiceCall: NSObject, ObservableObject {
         let core = try factory.createCore(configPath: nil, factoryConfigPath: nil, systemContext: nil)
         self.core = core
         configuration = account
+        restoreMissedCallBadge(user: account.user, host: account.host, port: account.port)
         if let key = hangUpStorageKey {
             hangUpsByCallID = UserDefaults.standard.dictionary(forKey: key) as? [String: Bool] ?? [:]
         }
@@ -216,10 +222,37 @@ final class VoiceCall: NSObject, ObservableObject {
     }
 
     func clearRecentCalls() {
-        sdkAccount?.clearCallLogs()
+        guard let sdkAccount else { return }
+        sdkAccount.clearCallLogs()
+        seenMissedCallIDs.removeAll()
         hangUpsByCallID.removeAll()
         if let key = hangUpStorageKey { UserDefaults.standard.removeObject(forKey: key) }
         refreshRecentCalls()
+    }
+
+    func restoreMissedCallBadge(user: String, host: String, port: UInt16) {
+        let key = "missedCallsBadge.\(user)@\(host.lowercased()):\(port)"
+        missedCallsBadgeKey = key
+        let defaults = UserDefaults.standard
+        seenMissedCallIDs = Set(defaults.stringArray(forKey: key + ".seen") ?? [])
+        unreadMissedCalls = defaults.integer(forKey: key + ".unread")
+    }
+
+    func markMissedCallsSeen(in calls: [RecentCall]) {
+        guard hasLoadedRecentCalls else { return }
+        seenMissedCallIDs.formUnion(calls.lazy.filter(\.isMissedIncomingCall).map(\.id))
+        updateMissedCallBadge(from: calls)
+    }
+
+    private func updateMissedCallBadge(from calls: [RecentCall]) {
+        guard let key = missedCallsBadgeKey else { return }
+        let missedIDs = Set(calls.lazy.filter(\.isMissedIncomingCall).map(\.id))
+        seenMissedCallIDs.formIntersection(missedIDs)
+        let unread = missedIDs.subtracting(seenMissedCallIDs).count
+        if unreadMissedCalls != unread { unreadMissedCalls = unread }
+        let defaults = UserDefaults.standard
+        defaults.set(seenMissedCallIDs.sorted(), forKey: key + ".seen")
+        defaults.set(unread, forKey: key + ".unread")
     }
 
     func clearChatHistory() {
@@ -233,6 +266,7 @@ final class VoiceCall: NSObject, ObservableObject {
         guard let sdkAccount else { return }
         let previousOutcomes = hangUpsByCallID
         let activeCallID = call?.callLog?.callId
+        hasLoadedRecentCalls = true
         recentCalls = sdkAccount.callLogs.enumerated().map { index, log in
             let address = log.remoteAddress
             let number = address?.username ?? address?.asStringUriOnly() ?? AppLanguage.text("未知分机")
@@ -252,6 +286,7 @@ final class VoiceCall: NSObject, ObservableObject {
                               duration: max(0, log.duration), incoming: incoming,
                               status: log.status, hungUpBeforeAnswer: hungUp)
         }.sorted { $0.startedAt > $1.startedAt }
+        updateMissedCallBadge(from: recentCalls)
         if hangUpsByCallID != previousOutcomes { saveHangUpOutcomes() }
     }
 
@@ -302,6 +337,7 @@ final class VoiceCall: NSObject, ObservableObject {
         sdkAccount = nil
         configuration = nil
         hangUpsByCallID.removeAll()
+        hasLoadedRecentCalls = false
         recentCalls = []
     }
 

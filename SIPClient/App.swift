@@ -3,6 +3,7 @@ import QuickLook
 import Security
 import SwiftUI
 import UniformTypeIdentifiers
+import UserNotifications
 
 enum AppLanguage: String, CaseIterable, Identifiable {
     case system
@@ -60,13 +61,18 @@ struct ExtensionApp: App {
     @StateObject private var model = PhoneModel()
     @AppStorage(AppLanguage.storageKey) private var language = AppLanguage.system
     @State private var tab = Page.messages
+    @State private var unreadMissedCalls = 0
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some Scene {
         WindowGroup {
+            let badge = IconBadgeUpdate(
+                count: model.signedIn ? model.unreadMessageCount + unreadMissedCalls : 0,
+                isActive: scenePhase == .active
+            )
             Group {
                 if model.signedIn {
-                    Dashboard(model: model, tab: $tab, language: $language)
+                    Dashboard(model: model, tab: $tab, language: $language, unreadMissedCalls: unreadMissedCalls)
                         .id(language)
                 } else {
                     Login(model: model, language: $language)
@@ -76,10 +82,27 @@ struct ExtensionApp: App {
             .task(id: scenePhase) {
                 if scenePhase == .active { await model.restoreLogin() }
             }
+            .onReceive(model.voice.$unreadMissedCalls) { unreadMissedCalls = $0 }
+            .task(id: badge) { await badge.apply() }
             .onChange(of: model.signedIn) { _, signedIn in
                 if !signedIn { tab = .messages }
             }
         }
+    }
+}
+
+private struct IconBadgeUpdate: Equatable {
+    let count: Int
+    let isActive: Bool
+
+    func apply() async {
+        let center = UNUserNotificationCenter.current()
+        if count > 0 && isActive, await center.notificationSettings().authorizationStatus == .notDetermined {
+            guard !Task.isCancelled else { return }
+            _ = try? await center.requestAuthorization(options: [.badge])
+        }
+        guard !Task.isCancelled else { return }
+        try? await center.setBadgeCount(count)
     }
 }
 
@@ -191,6 +214,8 @@ final class PhoneModel: ObservableObject {
     @Published private(set) var history: [OutgoingMessage] = []
     @Published private(set) var typingPeers = Set<String>()
 
+    var unreadMessageCount: Int { history.reduce(0) { $0 + ($1.isUnread ? 1 : 0) } }
+
     var unreadByConversation: [String: Int] {
         history.reduce(into: [:]) { counts, message in
             if message.isUnread { counts[message.recipient, default: 0] += 1 }
@@ -214,6 +239,7 @@ final class PhoneModel: ObservableObject {
     init() {
         if let rememberedLogin {
             history = loadHistory(key: rememberedLogin.historyKey)
+            voice.restoreMissedCallBadge(user: rememberedLogin.user, host: rememberedLogin.host, port: rememberedLogin.port)
         }
     }
 
@@ -692,6 +718,7 @@ private struct Dashboard: View {
     @ObservedObject var model: PhoneModel
     @Binding var tab: Page
     @Binding var language: AppLanguage
+    let unreadMissedCalls: Int
     @AppStorage(SIPContact.storageKey) private var savedContacts = Data()
     @State private var conversations: [String] = []
     @State private var composing = false
@@ -701,7 +728,6 @@ private struct Dashboard: View {
 
     var body: some View {
         let unread = model.unreadByConversation
-        let totalUnread = unread.values.reduce(0, +)
         let contacts = SIPContact.byRecipient(savedContacts, account: model.account)
         return TabView(selection: $tab) {
             NavigationStack {
@@ -710,7 +736,10 @@ private struct Dashboard: View {
 
             NavigationStack {
                 PhonePage(voiceCall: model.voice, isSelected: tab == .phone, contacts: contacts, openMessages: openConversation)
-            }.tabItem { Label(AppLanguage.text("电话"), systemImage: "phone") }.tag(Page.phone)
+            }
+            .tabItem { Label(AppLanguage.text("电话"), systemImage: "phone") }
+            .badge(unreadMissedCalls)
+            .tag(Page.phone)
 
             NavigationStack(path: $conversations) {
                 List(recentConversations) { message in
@@ -799,7 +828,7 @@ private struct Dashboard: View {
                 }
             }
             .tabItem { Label(AppLanguage.text("信息"), systemImage: "message") }
-            .badge(totalUnread)
+            .badge(model.unreadMessageCount)
             .tag(Page.messages)
 
             NavigationStack {
@@ -916,6 +945,11 @@ private struct PhonePage: View {
     let openMessages: (String) -> Void
     @State private var showingDialPad = false
     @State private var selectedNumber: String?
+    @Environment(\.scenePhase) private var scenePhase
+
+    private var isHistoryVisible: Bool {
+        isSelected && scenePhase == .active && selectedNumber == nil && !showingDialPad
+    }
 
     var body: some View {
         List(voiceCall.recentCalls) { call in
@@ -991,6 +1025,12 @@ private struct PhonePage: View {
                 dial: { dial(number) },
                 openMessages: { openMessages(number) }
             )
+        }
+        .onChange(of: isHistoryVisible, initial: true) { _, visible in
+            if visible { voiceCall.markMissedCallsSeen(in: voiceCall.recentCalls) }
+        }
+        .onReceive(voiceCall.$recentCalls) { calls in
+            if isHistoryVisible { voiceCall.markMissedCallsSeen(in: calls) }
         }
         .onReceive(voiceCall.$phase) { phase in
             if isSelected && voiceCall.shouldPresentIncomingCall(for: phase) { showingDialPad = true }
