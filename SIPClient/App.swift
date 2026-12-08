@@ -1885,10 +1885,7 @@ private struct ChatPhotoPicker: View {
     @Environment(\.dismiss) private var dismiss
     @State private var assets: [PHAsset] = []
     @State private var selection: [PHAsset] = []
-    @State private var preview: URL?
-    @State private var previewTask: Task<Void, Never>?
-    @State private var loadingPreview: String?
-    @State private var previewFailed = false
+    @State private var previewID: String?
     @State private var access: PHAuthorizationStatus = .notDetermined
 
     var body: some View {
@@ -1932,73 +1929,93 @@ private struct ChatPhotoPicker: View {
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
             Task { await loadLibrary() }
         }
-        .quickLookPreview($preview)
-        .onChange(of: preview) { previous, current in
-            if let previous, previous != current {
-                try? FileManager.default.removeItem(at: previous.deletingLastPathComponent())
+        .fullScreenCover(isPresented: Binding(
+            get: { previewID != nil }, set: { if !$0 { previewID = nil } }
+        )) {
+            if let previewID {
+                photoReview(currentID: previewID)
             }
-        }
-        .onDisappear { previewTask?.cancel() }
-        .alert(AppLanguage.text("图片"), isPresented: $previewFailed) {
-            Button(AppLanguage.text("好"), role: .cancel) {}
-        } message: {
-            Text(AttachmentError.download.localizedDescription)
         }
     }
 
-    private func openPreview(_ asset: PHAsset) {
-        previewTask?.cancel()
-        loadingPreview = asset.localIdentifier
-        previewTask = Task {
-            defer { if !Task.isCancelled { loadingPreview = nil } }
-            guard let data = await Self.imageData(for: asset), !Task.isCancelled else {
-                if !Task.isCancelled { previewFailed = true }
-                return
+    private func photoReview(currentID: String) -> some View {
+        VStack(spacing: 0) {
+            HStack {
+                Button { previewID = nil } label: {
+                    Image(systemName: "chevron.left").frame(width: 48, height: 44)
+                }
+                .accessibilityLabel(AppLanguage.text("关闭"))
+                Spacer()
+                if let current = assets.first(where: { $0.localIdentifier == currentID }) {
+                    selectionButton(current, showOrder: false)
+                        .padding(.trailing, 5)
+                }
             }
-            let source = CGImageSourceCreateWithData(data as CFData, nil)
-            let type = source.flatMap { CGImageSourceGetType($0) }.map { $0 as String }
-            let suffix = type.flatMap { UTType($0)?.preferredFilenameExtension } ?? "jpg"
-            let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-            do {
-                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-                let file = directory.appendingPathComponent(AppLanguage.text("图片")).appendingPathExtension(suffix)
-                try data.write(to: file, options: [.atomic, .completeFileProtection])
-                preview = file
-            } catch {
-                try? FileManager.default.removeItem(at: directory)
-                previewFailed = true
+            .frame(height: 52)
+
+            PhotoPager(items: assets.map { PhotoPage(id: $0.localIdentifier, source: .library($0)) },
+                       selection: currentID, close: { previewID = nil }, selected: { previewID = $0 })
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            if !selection.isEmpty {
+                ScrollView(.horizontal) {
+                    HStack(spacing: 8) {
+                        ForEach(selection, id: \.localIdentifier) { asset in
+                            Button { previewID = asset.localIdentifier } label: {
+                                PhotoAssetImage(asset: asset)
+                                    .frame(width: 54, height: 54)
+                                    .clipped()
+                                    .clipShape(.rect(cornerRadius: 6))
+                                    .overlay {
+                                        if asset.localIdentifier == currentID {
+                                            RoundedRectangle(cornerRadius: 6)
+                                                .strokeBorder(Color.accentColor, lineWidth: 2)
+                                        }
+                                    }
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(AppLanguage.text("图片"))
+                        }
+                    }
+                    .padding(8)
+                }
+                .scrollIndicators(.hidden)
             }
         }
+        .foregroundStyle(.white)
+        .background(Color.black.ignoresSafeArea())
+        .preferredColorScheme(.dark)
+        .accessibilityAction(.escape) { previewID = nil }
     }
 
     private func photoCell(_ asset: PHAsset, side: CGFloat) -> some View {
         ZStack(alignment: .topTrailing) {
-            Button { openPreview(asset) } label: {
+            Button { previewID = asset.localIdentifier } label: {
                 PhotoAssetImage(asset: asset)
                     .frame(width: side, height: side)
                     .clipped()
             }
             .buttonStyle(.plain)
             .accessibilityLabel(AppLanguage.text("图片"))
-            if loadingPreview == asset.localIdentifier {
-                ProgressView().padding(6).background(.regularMaterial, in: Circle()).padding(5)
-                    .allowsHitTesting(false)
-            } else {
-                selectionButton(asset).padding(5)
-            }
+            selectionButton(asset).padding(5)
         }
     }
 
-    private func selectionButton(_ asset: PHAsset) -> some View {
+    private func selectionButton(_ asset: PHAsset, showOrder: Bool = true) -> some View {
         let index = selection.firstIndex { $0.localIdentifier == asset.localIdentifier }
         return Button {
             if let index { selection.remove(at: index) }
             else { selection.append(asset) }
         } label: {
             Group {
-                if let index {
+                if let index, showOrder {
                     Text(String(index + 1)).font(.caption.bold()).frame(width: 25, height: 25)
                         .background(Color.accentColor, in: Circle())
+                } else if index != nil {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.title2)
+                        .symbolRenderingMode(.palette)
+                        .foregroundStyle(.white, Color.accentColor)
                 } else {
                     Image(systemName: "circle").font(.title3)
                         .frame(width: 25, height: 25)
@@ -2011,11 +2028,12 @@ private struct ChatPhotoPicker: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(AppLanguage.text(index == nil ? "图片" : "移除附件"))
+        .accessibilityAddTraits(index == nil ? [] : [.isSelected])
     }
 
     private var sendButton: some View {
         Button {
-            preview = nil
+            previewID = nil
             send(selection)
         } label: {
             Image(systemName: "checkmark")
@@ -2144,8 +2162,9 @@ private struct ChatImageGallery: View {
             .frame(height: 52)
 
             if !items.isEmpty {
-                ChatPhotoPager(items: items, selection: currentID ?? selection.id, close: close) {
-                    currentID = $0
+                PhotoPager(items: items.map { PhotoPage(id: $0.id.uuidString, source: .file($0.file)) },
+                           selection: (currentID ?? selection.id).uuidString, close: close) {
+                    currentID = UUID(uuidString: $0)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
@@ -2237,11 +2256,52 @@ private struct ChatPhotoPreviewItem: Identifiable {
     let date: String
 }
 
-private struct ChatPhotoPager: UIViewControllerRepresentable {
-    let items: [ChatPhotoPreviewItem]
-    let selection: UUID
+private struct PhotoPage {
+    enum Source: Equatable {
+        case file(URL)
+        case library(PHAsset)
+
+        var cacheKey: String {
+            switch self {
+            case .file(let url): return url.absoluteString
+            case .library(let asset): return asset.localIdentifier
+            }
+        }
+
+        @MainActor
+        func image() async -> UIImage? {
+            switch self {
+            case .file(let url):
+                return await Task.detached(priority: .userInitiated) {
+                    chatPhotoImage(url, maxPixels: 2000)
+                }.value
+            case .library(let asset):
+                return await withCheckedContinuation { continuation in
+                    let options = PHImageRequestOptions()
+                    options.deliveryMode = .highQualityFormat
+                    options.resizeMode = .fast
+                    options.isNetworkAccessAllowed = true
+                    PHImageManager.default().requestImage(for: asset,
+                        targetSize: CGSize(width: 2000, height: 2000),
+                        contentMode: .aspectFit, options: options
+                    ) { image, info in
+                        guard (info?[PHImageResultIsDegradedKey] as? Bool) != true else { return }
+                        continuation.resume(returning: image)
+                    }
+                }
+            }
+        }
+    }
+
+    let id: String
+    let source: Source
+}
+
+private struct PhotoPager: UIViewControllerRepresentable {
+    let items: [PhotoPage]
+    let selection: String
     let close: () -> Void
-    let selected: (UUID) -> Void
+    let selected: (String) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(pager: self) }
 
@@ -2259,37 +2319,37 @@ private struct ChatPhotoPager: UIViewControllerRepresentable {
     }
 
     final class Coordinator: NSObject, UIPageViewControllerDataSource, UIPageViewControllerDelegate {
-        private var pager: ChatPhotoPager
+        private var pager: PhotoPager
         private var paging = false
-        private var pending: ChatPhotoPager?
-        private let cache = NSCache<NSURL, UIImage>()
+        private var pending: PhotoPager?
+        private let cache = NSCache<NSString, UIImage>()
 
-        init(pager: ChatPhotoPager) {
+        init(pager: PhotoPager) {
             self.pager = pager
             cache.totalCostLimit = 48 * 1024 * 1024
         }
 
-        func apply(_ newPager: ChatPhotoPager, to controller: UIPageViewController) {
+        func apply(_ newPager: PhotoPager, to controller: UIPageViewController) {
             if paging {
                 pending = newPager
                 return
             }
-            let oldFiles = pager.items.map(\.file)
+            let oldSources = pager.items.map(\.source)
             pager = newPager
             let item = pager.items.first { $0.id == pager.selection } ?? pager.items.first
             guard let item else { return }
-            let visible = controller.viewControllers?.first as? ChatPhotoPageController
-            guard visible?.item.id != item.id || visible?.item.file != item.file ||
-                  oldFiles != pager.items.map(\.file) else { return }
+            let visible = controller.viewControllers?.first as? PhotoPageController
+            guard visible?.item.id != item.id || visible?.item.source != item.source ||
+                  oldSources != pager.items.map(\.source) else { return }
             controller.setViewControllers([page(item)], direction: .forward, animated: false)
         }
 
-        private func page(_ item: ChatPhotoPreviewItem) -> ChatPhotoPageController {
-            ChatPhotoPageController(item: item, cache: cache) { [weak self] in self?.pager.close() }
+        private func page(_ item: PhotoPage) -> PhotoPageController {
+            PhotoPageController(item: item, cache: cache) { [weak self] in self?.pager.close() }
         }
 
         private func adjacent(to viewController: UIViewController, by offset: Int) -> UIViewController? {
-            guard let current = viewController as? ChatPhotoPageController,
+            guard let current = viewController as? PhotoPageController,
                   let index = pager.items.firstIndex(where: { $0.id == current.item.id }),
                   pager.items.indices.contains(index + offset) else { return nil }
             return page(pager.items[index + offset])
@@ -2312,10 +2372,10 @@ private struct ChatPhotoPager: UIViewControllerRepresentable {
         func pageViewController(_ controller: UIPageViewController, didFinishAnimating finished: Bool,
                                 previousViewControllers: [UIViewController], transitionCompleted completed: Bool) {
             paging = false
-            let visible = controller.viewControllers?.first as? ChatPhotoPageController
+            let visible = controller.viewControllers?.first as? PhotoPageController
             if let pending {
                 self.pending = nil
-                apply(ChatPhotoPager(items: pending.items, selection: visible?.item.id ?? pending.selection,
+                apply(PhotoPager(items: pending.items, selection: visible?.item.id ?? pending.selection,
                                      close: pending.close, selected: pending.selected), to: controller)
             }
             if completed, let visible { pager.selected(visible.item.id) }
@@ -2324,14 +2384,14 @@ private struct ChatPhotoPager: UIViewControllerRepresentable {
 }
 
 @MainActor
-private final class ChatPhotoPageController: UIViewController, UIScrollViewDelegate {
-    let item: ChatPhotoPreviewItem
-    private let cache: NSCache<NSURL, UIImage>
+private final class PhotoPageController: UIViewController, UIScrollViewDelegate {
+    let item: PhotoPage
+    private let cache: NSCache<NSString, UIImage>
     private let close: () -> Void
     private let photo = UIImageView()
     private var loading: Task<Void, Never>?
 
-    init(item: ChatPhotoPreviewItem, cache: NSCache<NSURL, UIImage>, close: @escaping () -> Void) {
+    init(item: PhotoPage, cache: NSCache<NSString, UIImage>, close: @escaping () -> Void) {
         self.item = item
         self.cache = cache
         self.close = close
@@ -2363,18 +2423,17 @@ private final class ChatPhotoPageController: UIViewController, UIScrollViewDeleg
         ])
         scroll.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(closeOnTap)))
 
-        if let image = cache.object(forKey: item.file as NSURL) {
+        let key = item.source.cacheKey as NSString
+        if let image = cache.object(forKey: key) {
             photo.image = image
         } else {
-            let file = item.file
+            let source = item.source
             loading = Task { [weak self] in
-                let image = await Task.detached(priority: .userInitiated) {
-                    chatPhotoImage(file, maxPixels: 2000)
-                }.value
+                let image = await source.image()
                 guard !Task.isCancelled, let self else { return }
                 self.photo.image = image
                 if let image, let cg = image.cgImage {
-                    self.cache.setObject(image, forKey: file as NSURL, cost: cg.bytesPerRow * cg.height)
+                    self.cache.setObject(image, forKey: key, cost: cg.bytesPerRow * cg.height)
                 }
             }
         }
