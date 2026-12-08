@@ -252,8 +252,13 @@ final class PhoneModel: ObservableObject {
     }
 
     private func loadHistory(key: String) -> [OutgoingMessage] {
-        UserDefaults.standard.data(forKey: key)
-            .flatMap { try? JSONDecoder().decode([OutgoingMessage].self, from: $0) } ?? []
+        guard let data = UserDefaults.standard.data(forKey: key),
+              let stored = try? JSONDecoder().decode([OutgoingMessage].self, from: data) else { return [] }
+        var history = stored
+        for index in history.indices where history[index].incoming == true && history[index].attachment == nil {
+            history[index].attachment = ChatAttachment.decode(history[index].text)
+        }
+        return history
     }
 
     func restoreLogin() async {
