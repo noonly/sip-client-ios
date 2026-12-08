@@ -3,6 +3,7 @@ import QuickLook
 import Security
 import SwiftUI
 import UniformTypeIdentifiers
+import UIKit
 import UserNotifications
 
 enum AppLanguage: String, CaseIterable, Identifiable {
@@ -181,6 +182,7 @@ struct OutgoingMessage: Codable, Identifiable {
     var attachment: ChatAttachment? = nil
     var delivery: DeliveryState? = nil
     var remoteID: UUID? = nil
+    var transportID: String? = nil
     var acknowledged: DeliveryState? = nil
     var cpimID: String? = nil
     var dispositions: Set<String>? = nil
@@ -204,6 +206,34 @@ struct OutgoingMessage: Codable, Identifiable {
     var summary: String { attachment.map { "[\($0.kind.label)] \($0.name)" } ?? text }
 }
 
+fileprivate struct MessageLogEntry: Codable, Identifiable {
+    let id: UUID
+    let messageID: String
+    let time: Date
+    let incoming: Bool
+    let sender: String
+    let receiver: String
+    let mediaKind: MediaKind?
+
+    var typeLabel: String { mediaKind?.label ?? AppLanguage.text("文本") }
+    var directionLabel: String { incoming ? AppLanguage.text("收到") : AppLanguage.text("发出") }
+    var timeLabel: String {
+        time.formatted(Date.ISO8601FormatStyle(timeZone: .autoupdatingCurrent)
+            .year().month().day().time(includingFractionalSeconds: false).timeZone(separator: .colon))
+    }
+}
+
+extension MessageLogEntry {
+    init(_ message: OutgoingMessage, ownUser: String) {
+        let incoming = message.incoming == true
+        let localID = message.id.uuidString
+        let messageID = incoming ? (message.cpimID ?? message.remoteID?.uuidString ?? message.transportID ?? localID) : localID
+        self.init(id: message.id, messageID: messageID, time: message.sentAt, incoming: incoming,
+                  sender: incoming ? message.recipient : ownUser, receiver: incoming ? ownUser : message.recipient,
+                  mediaKind: message.attachment?.kind)
+    }
+}
+
 @MainActor
 final class PhoneModel: ObservableObject {
     @Published private(set) var account: SIPAccount?
@@ -212,6 +242,7 @@ final class PhoneModel: ObservableObject {
     @Published private(set) var sending = false
     @Published private(set) var connecting = false
     @Published private(set) var history: [OutgoingMessage] = []
+    @Published fileprivate private(set) var messageLog: [MessageLogEntry] = []
     @Published private(set) var typingPeers = Set<String>()
 
     var unreadMessageCount: Int { history.reduce(0) { $0 + ($1.isUnread ? 1 : 0) } }
@@ -239,6 +270,7 @@ final class PhoneModel: ObservableObject {
     init() {
         if let rememberedLogin {
             history = loadHistory(key: rememberedLogin.historyKey)
+            loadMessageLog(historyKey: rememberedLogin.historyKey, user: rememberedLogin.user)
             voice.restoreMissedCallBadge(user: rememberedLogin.user, host: rememberedLogin.host, port: rememberedLogin.port)
         }
     }
@@ -285,8 +317,9 @@ final class PhoneModel: ObservableObject {
             client = transport
             account = candidate
             history = loadHistory(key: historyKey(candidate))
-            transport.onMessage = { [weak self] sender, text, id, contentType in
-                self?.receive(from: sender, text: text, id: id, contentType: contentType)
+            loadMessageLog(historyKey: historyKey(candidate), user: candidate.user)
+            transport.onMessage = { [weak self] sender, text, id, contentType, transportID in
+                self?.receive(from: sender, text: text, id: id, contentType: contentType, transportID: transportID)
             }
             transport.onTyping = { [weak self] sender, typing in
                 if typing { self?.typingPeers.insert(sender) }
@@ -322,6 +355,10 @@ final class PhoneModel: ObservableObject {
             }
             let body = try attachment?.wireText() ?? text
             let id = UUID()
+            let sentAt = Date.now
+            appendMessageLog(MessageLogEntry(id: id, messageID: id.uuidString, time: sentAt, incoming: false,
+                                             sender: account.user, receiver: recipient, mediaKind: attachment?.kind),
+                             for: account)
             inFlight = (id, recipient, .submitted)
             defer { inFlight = nil }
             let status: Int
@@ -339,7 +376,7 @@ final class PhoneModel: ObservableObject {
                 let tracked = TrackedMessage(id: id, text: body)
                 status = try await client.message(to: recipient, body: tracked.body, messageID: id)
             }
-            save(OutgoingMessage(id: id, recipient: recipient, text: text, sentAt: .now, status: status,
+            save(OutgoingMessage(id: id, recipient: recipient, text: text, sentAt: sentAt, status: status,
                                  attachment: attachment, delivery: inFlight?.state), for: account)
             return true
         } catch {
@@ -348,7 +385,7 @@ final class PhoneModel: ObservableObject {
         }
     }
 
-    private func receive(from sender: String, text: String, id: UUID?, contentType: String) {
+    private func receive(from sender: String, text: String, id: UUID?, contentType: String, transportID: String) {
         guard let account else { return }
         let cpim = contentType == CPIMMessage.type ? CPIMMessage(text) : nil
         let type = cpim?.contentType ?? contentType
@@ -379,6 +416,7 @@ final class PhoneModel: ObservableObject {
         save(OutgoingMessage(recipient: sender, text: content, sentAt: .now, status: 200,
                              incoming: true, attachment: ChatAttachment.decode(content),
                              delivery: visibleConversation == sender ? .read : .received, remoteID: remoteID,
+                             transportID: transportID.isEmpty ? nil : transportID,
                              cpimID: cpimID, dispositions: cpim?.dispositions), for: account)
         flushReceipts()
     }
@@ -465,7 +503,29 @@ final class PhoneModel: ObservableObject {
 
     private func save(_ message: OutgoingMessage, for account: SIPAccount) {
         history.insert(message, at: 0)
+        if message.incoming == true { appendMessageLog(MessageLogEntry(message, ownUser: account.user), for: account) }
         persist(for: account)
+    }
+
+    private func loadMessageLog(historyKey: String, user: String) {
+        let key = "log." + historyKey
+        let data = UserDefaults.standard.data(forKey: key)
+        let stored = data.flatMap { try? JSONDecoder().decode([MessageLogEntry].self, from: $0) } ?? []
+        let loggedIDs = Set(stored.map(\.id))
+        let missing = history.filter { !loggedIDs.contains($0.id) }.map { MessageLogEntry($0, ownUser: user) }
+        messageLog = missing.isEmpty ? stored : (stored + missing).sorted { $0.time > $1.time }
+        if !missing.isEmpty { persistMessageLog(key: key) }
+    }
+
+    private func appendMessageLog(_ entry: MessageLogEntry, for account: SIPAccount) {
+        messageLog.insert(entry, at: 0)
+        persistMessageLog(key: "log." + historyKey(account))
+    }
+
+    private func persistMessageLog(key: String) {
+        if let data = try? JSONEncoder().encode(messageLog) {
+            UserDefaults.standard.set(data, forKey: key)
+        }
     }
 
     private func persist(for account: SIPAccount) {
@@ -499,6 +559,7 @@ final class PhoneModel: ObservableObject {
         account = nil
         uploadToken = ""
         history = []
+        messageLog = []
         sending = false
     }
 }
@@ -863,6 +924,9 @@ private struct Dashboard: View {
                             .autocorrectionDisabled()
                     }
                     Section(AppLanguage.text("本机记录")) {
+                        NavigationLink(AppLanguage.text("消息日志")) {
+                            MessageLogPage(model: model)
+                        }
                         Button(AppLanguage.text("清空聊天记录"), role: .destructive) { historyToDelete = .chats }
                             .disabled(model.sending)
                         Button(AppLanguage.text("清空通话记录"), role: .destructive) { historyToDelete = .calls }
@@ -937,6 +1001,55 @@ private struct Dashboard: View {
     private func openConversation(_ number: String) {
         conversations = [number]
         tab = .messages
+    }
+}
+
+private struct MessageLogPage: View {
+    @ObservedObject var model: PhoneModel
+    @State private var copied = false
+
+    private func fields(for entry: MessageLogEntry) -> [(String, String)] {
+        [
+            (AppLanguage.text("消息 ID"), entry.messageID),
+            (AppLanguage.text("类型"), entry.typeLabel),
+            (AppLanguage.text("时间"), entry.timeLabel),
+            (AppLanguage.text("方向"), entry.directionLabel),
+            (AppLanguage.text("发信人"), entry.sender),
+            (AppLanguage.text("收信人"), entry.receiver)
+        ]
+    }
+
+    var body: some View {
+        List(model.messageLog) { entry in
+            let fields = fields(for: entry)
+            VStack(alignment: .leading, spacing: 5) {
+                ForEach(fields.indices, id: \.self) { index in
+                    Text("\(fields[index].0): \(fields[index].1)")
+                        .font(.footnote)
+                }
+            }
+            .padding(.vertical, 4)
+            .textSelection(.enabled)
+        }
+        .overlay {
+            if model.messageLog.isEmpty {
+                ContentUnavailableView(AppLanguage.text("暂无消息日志"), systemImage: "doc.text")
+            }
+        }
+        .navigationTitle(AppLanguage.text("消息日志"))
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button(AppLanguage.text(copied ? "已复制" : "复制全部")) {
+                    UIPasteboard.general.string = model.messageLog.map { entry in
+                        fields(for: entry).map { "\($0.0): \($0.1)" }.joined(separator: "\n")
+                    }.joined(separator: "\n\n")
+                    copied = true
+                }
+                .disabled(model.messageLog.isEmpty)
+            }
+        }
+        .onChange(of: model.messageLog.count) { _, _ in copied = false }
     }
 }
 

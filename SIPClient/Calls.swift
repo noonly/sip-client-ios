@@ -84,7 +84,7 @@ final class VoiceCall: NSObject, ObservableObject {
     @Published private(set) var muted = false
     @Published private(set) var speaker = false
     @Published var error: String?
-    var onMessage: ((String, String, UUID?, String) -> Void)?
+    var onMessage: ((String, String, UUID?, String, String) -> Void)?
     var onReceipt: ((String, UUID, DeliveryState) -> Void)?
     var onTyping: ((String, Bool) -> Void)?
 
@@ -423,9 +423,9 @@ final class VoiceCall: NSObject, ObservableObject {
         rooms[sender] = room
         let id = UUID(uuidString: message.getCustomHeader(headerName: "X-SIPClient-Message-ID"))
         if let text = message.utf8Text {
-            onMessage?(sender, text, id, "text/plain")
+            onMessage?(sender, text, id, "text/plain", message.messageId)
         } else if let content = message.contents.first, let text = content.utf8Text {
-            onMessage?(sender, text, id, "\(content.type)/\(content.subtype)")
+            onMessage?(sender, text, id, "\(content.type)/\(content.subtype)", message.messageId)
         }
     }
 
