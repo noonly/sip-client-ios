@@ -30,66 +30,91 @@ struct ChatAttachment: Codable {
 
     static let prefix = "SIPCLIENT-ATTACHMENT:"
 
+    private struct Wire: Codable {
+        let id: String
+        let kind: MediaKind
+        let name: String
+    }
+
     func wireText() throws -> String {
-        Self.prefix + (try JSONEncoder().encode(self)).base64EncodedString()
+        let wire = Wire(id: url.lastPathComponent, kind: kind, name: name)
+        return Self.prefix + (try JSONEncoder().encode(wire)).base64EncodedString()
+    }
+
+    func fileAt(_ base: URL) -> URL? {
+        let id = url.lastPathComponent
+        guard Self.validID(id) else { return nil }
+        let expected = base.appendingPathComponent("files").appendingPathComponent(id)
+        return url.absoluteString == expected.absoluteString ? expected : nil
+    }
+
+    fileprivate static func validID(_ id: String) -> Bool {
+        id.range(of: #"^[a-f0-9]{48}$"#, options: .regularExpression) != nil
     }
 
     static func decode(_ text: String) -> Self? {
-        guard text.hasPrefix(prefix), let data = Data(base64Encoded: String(text.dropFirst(prefix.count))) else {
-            return nil
+        guard text.hasPrefix(prefix), text.utf8.count <= 2048,
+              let data = Data(base64Encoded: String(text.dropFirst(prefix.count))) else { return nil }
+        if let wire = try? JSONDecoder().decode(Wire.self, from: data), validID(wire.id) {
+            return Self(kind: wire.kind, name: String(wire.name.prefix(55)),
+                        url: AttachmentService.base.appendingPathComponent("files").appendingPathComponent(wire.id))
         }
         return try? JSONDecoder().decode(Self.self, from: data)
     }
 }
 
+@MainActor
 struct AttachmentService {
-    static let maxSize = 10 * 1024 * 1024
+    nonisolated static let maxSize = 10 * 1024 * 1024
+    nonisolated static let base = URL(string: "https://sip-client-attachments.joey32083.workers.dev/")!
 
-    let base: URL
-    let token: String
+    let account: SIPAccount
+    let session: AccountSession
 
-    init?(address: String, token: String) {
-        guard let url = URL(string: address), url.scheme?.lowercased() == "https",
-              url.host != nil, url.user == nil, url.password == nil,
-              url.query == nil, url.fragment == nil else { return nil }
-        self.base = url
-        self.token = token
-    }
-
-    func trusted(_ url: URL) -> Bool {
-        url.scheme?.lowercased() == "https" && url.host?.lowercased() == base.host?.lowercased() &&
-        (url.port ?? 443) == (base.port ?? 443) && url.user == nil && url.password == nil &&
-        url.path.hasPrefix(base.appendingPathComponent("files").path + "/")
-    }
-
-    func upload(_ data: Data, name: String, kind: MediaKind) async throws -> ChatAttachment {
-        guard !token.isEmpty else { throw AttachmentError.configuration }
+    func upload(_ data: Data, name: String, kind: MediaKind, recipient: String) async throws -> ChatAttachment {
+        guard SIPAccount.validUser(recipient) else { throw AttachmentError.recipient }
         guard !data.isEmpty, data.count <= Self.maxSize else { throw AttachmentError.size }
-        var request = URLRequest(url: base.appendingPathComponent("upload"), timeoutInterval: 45)
-        request.httpMethod = "POST"
-        request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
-        request.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
-        let (result, response) = try await URLSession.shared.upload(for: request, from: data,
-                                                                 delegate: RejectRedirects())
-        guard let status = (response as? HTTPURLResponse)?.statusCode, (200..<300).contains(status),
-              let id = String(data: result, encoding: .utf8),
-              id.range(of: #"^[a-f0-9]{48}$"#, options: .regularExpression) != nil else {
-            throw AttachmentError.upload
+        let (result, status) = try await session.authorized(account) { token in
+            var request = URLRequest(url: Self.base.appendingPathComponent("upload"), timeoutInterval: 45)
+            request.httpMethod = "POST"
+            request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
+            request.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
+            request.setValue(recipient, forHTTPHeaderField: "X-SIP-Recipient")
+            let (result, response) = try await URLSession.shared.upload(
+                for: request, from: data, delegate: RejectRedirects()
+            )
+            return (result, (response as? HTTPURLResponse)?.statusCode ?? 0)
         }
-        let safeName = String(URL(fileURLWithPath: name).lastPathComponent.prefix(55))
-        return ChatAttachment(kind: kind, name: safeName, url: base.appendingPathComponent("files").appendingPathComponent(id))
+        if status == 422 { throw AttachmentError.recipient }
+        if status == 413 { throw AttachmentError.size }
+        guard status == 201, let id = String(data: result, encoding: .utf8),
+              ChatAttachment.validID(id) else { throw AttachmentError.upload }
+        let safeName = String((name as NSString).lastPathComponent.prefix(55))
+        return ChatAttachment(kind: kind, name: safeName,
+                              url: Self.base.appendingPathComponent("files").appendingPathComponent(id))
     }
 
     func download(_ attachment: ChatAttachment) async throws -> URL {
-        guard trusted(attachment.url) else { throw AttachmentError.configuration }
-        let request = URLRequest(url: attachment.url, timeoutInterval: 30)
-        let (source, response) = try await URLSession.shared.download(for: request, delegate: RejectRedirects())
+        guard let url = attachment.fileAt(Self.base) else { throw AttachmentError.download }
+        let (source, status) = try await session.authorized(account) { token in
+            var request = URLRequest(url: url, timeoutInterval: 30)
+            request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
+            let (source, response) = try await URLSession.shared.download(for: request, delegate: RejectRedirects())
+            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            guard status == 200 else {
+                try? FileManager.default.removeItem(at: source)
+                if status == 401 { return (nil as URL?, status) }
+                throw AttachmentError.download
+            }
+            return (Optional(source), status)
+        }
+        guard status == 200, let source else { throw AttachmentError.download }
         let local = try FileManager.default.url(for: .cachesDirectory, in: .userDomainMask,
                                                  appropriateFor: nil, create: true)
             .appendingPathComponent("SIPAttachments").appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: source) }
         let size = try source.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
-        guard (response as? HTTPURLResponse)?.statusCode == 200, size > 0, size <= Self.maxSize else {
+        guard size > 0, size <= Self.maxSize else {
             throw AttachmentError.download
         }
         let name = (attachment.name as NSString).lastPathComponent
@@ -110,13 +135,14 @@ final class RejectRedirects: NSObject, URLSessionTaskDelegate {
 }
 
 enum AttachmentError: LocalizedError {
-    case configuration, size, upload, download, permission, recording
+    case configuration, size, upload, download, permission, recording, recipient
 
     var errorDescription: String? {
         switch self {
-        case .configuration: AppLanguage.text("请在设置里配置可信的 HTTPS 附件服务；上传还需要上传令牌。")
+        case .configuration: AppLanguage.text("当前 SIP 账号无法使用附件服务。")
+        case .recipient: AppLanguage.text("找不到可以接收附件的账号。")
         case .size: AppLanguage.text("附件不能为空，且大小不能超过 10 MB。")
-        case .upload: AppLanguage.text("附件上传失败，请检查服务地址和上传令牌。")
+        case .upload: AppLanguage.text("附件上传失败，请稍后再试。")
         case .download: AppLanguage.text("无法下载附件，链接可能已失效。")
         case .permission: AppLanguage.text("请允许麦克风权限后再录音。")
         case .recording: AppLanguage.text("无法录制语音。")

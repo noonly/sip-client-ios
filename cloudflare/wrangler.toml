@@ -4,6 +4,10 @@ compatibility_date = "2026-12-07"
 workers_dev = true
 preview_urls = false
 
+[vars]
+JWT_ISSUER = "https://auth.amazonberry.win"
+JWT_KEY_ID = "key-1"
+
 [[r2_buckets]]
 binding = "ATTACHMENTS"
 bucket_name = "sip-client-attachments"

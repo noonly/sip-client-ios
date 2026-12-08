@@ -1,6 +1,129 @@
 {
   "sourceLanguage" : "zh-Hans",
   "strings" : {
+    "附件上传失败，请稍后再试。" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Couldn't upload the attachment. Try again later."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "添付ファイルをアップロードできませんでした。後でもう一度お試しください。"
+          }
+        },
+        "my" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ပူးတွဲဖိုင် မတင်နိုင်ပါ။ နောက်မှ ထပ်စမ်းပါ။"
+          }
+        },
+        "ne" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "संलग्नक अपलोड गर्न सकिएन। पछि फेरि प्रयास गर्नुहोस्।"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Không tải được tệp đính kèm lên. Hãy thử lại sau."
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "附件上傳失敗，請稍後再試。"
+          }
+        }
+      }
+    },
+    "找不到可以接收附件的账号。" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No account can receive this attachment."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "添付ファイルを受信できるアカウントが見つかりません。"
+          }
+        },
+        "my" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ပူးတွဲဖိုင် လက်ခံနိုင်သည့် အကောင့် မတွေ့ပါ။"
+          }
+        },
+        "ne" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "संलग्नक प्राप्त गर्न सक्ने खाता फेला परेन।"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Không tìm thấy tài khoản có thể nhận tệp đính kèm."
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "找不到可以接收附件的帳號。"
+          }
+        }
+      }
+    },
+    "当前 SIP 账号无法使用附件服务。" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Attachments are unavailable for this SIP account."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "この SIP アカウントでは添付ファイルを利用できません。"
+          }
+        },
+        "my" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ဤ SIP အကောင့်ဖြင့် ပူးတွဲဖိုင် မသုံးနိုင်ပါ။"
+          }
+        },
+        "ne" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "यो SIP खातामा संलग्नक उपलब्ध छैन।"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tài khoản SIP này không hỗ trợ tệp đính kèm."
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "目前的 SIP 帳號無法使用附件服務。"
+          }
+        }
+      }
+    },
     "提交诊断日志失败，请稍后重试。" : {
       "extractionState" : "manual",
       "localizations" : {

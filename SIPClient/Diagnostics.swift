@@ -137,7 +137,7 @@ enum DiagnosticSubmissionError: Error {
 }
 
 @MainActor
-final class DiagnosticSession {
+final class AccountSession {
     private struct TokenResponse: Decodable {
         let accessToken: String
         let refreshToken: String
@@ -148,6 +148,7 @@ final class DiagnosticSession {
     private static let upload = URL(string: "https://sip-client-diagnostics.joey32083.workers.dev/diagnostics")!
     private var access: (key: String, token: String, expiry: Date)?
     private var generation = UUID()
+    private var pendingToken: Task<String, Error>?
 
     static func supports(_ account: SIPAccount) -> Bool {
         account.host.caseInsensitiveCompare("tt.amazonberry.win") == .orderedSame
@@ -159,15 +160,8 @@ final class DiagnosticSession {
 
     func submit(_ report: DiagnosticReport, account: SIPAccount) async throws -> String {
         guard Self.supports(account) else { throw DiagnosticSubmissionError.unsupportedAccount }
-        let submission = generation
-        var token = try await accessToken(for: account, generation: submission)
-        var (data, status) = try await upload(report, token: token)
-        try check(submission)
-        if status == 401 {
-            access = nil
-            token = try await accessToken(for: account, generation: submission)
-            (data, status) = try await upload(report, token: token)
-            try check(submission)
+        let (data, status) = try await authorized(account) { token in
+            try await self.upload(report, token: token)
         }
         if status == 401, let body = try? JSONDecoder().decode([String: String].self, from: data),
            let code = body["error"],
@@ -182,9 +176,25 @@ final class DiagnosticSession {
         return id
     }
 
+    func authorized<Value>(_ account: SIPAccount,
+                           request: (String) async throws -> (Value, Int)) async throws -> (Value, Int) {
+        guard Self.supports(account) else { throw DiagnosticSubmissionError.unsupportedAccount }
+        let submission = generation
+        let token = try await accessToken(for: account, generation: submission)
+        let result = try await request(token)
+        try check(submission)
+        guard result.1 == 401 else { return result }
+        if access?.token == token { access = nil }
+        let replacement = try await accessToken(for: account, generation: submission)
+        let retry = try await request(replacement)
+        try check(submission)
+        return retry
+    }
+
     func end(_ account: SIPAccount?) async {
         generation = UUID()
         access = nil
+        pendingToken = nil
         guard let account, Self.supports(account) else { return }
         let key = Self.storageKey(account)
         let refresh = SavedSIPPassword.load(for: key)
@@ -203,6 +213,14 @@ final class DiagnosticSession {
         if let access, access.key == key, access.expiry.timeIntervalSinceNow > 30 {
             return access.token
         }
+        if let pendingToken { return try await pendingToken.value }
+        let request = Task { try await self.renew(account, key: key, generation: submission) }
+        pendingToken = request
+        defer { if generation == submission { pendingToken = nil } }
+        return try await request.value
+    }
+
+    private func renew(_ account: SIPAccount, key: String, generation submission: UUID) async throws -> String {
         let result: TokenResponse
         if let refresh = SavedSIPPassword.load(for: key) {
             let (data, status) = try await authorize("refresh", fields: ["refresh_token": refresh])
@@ -313,13 +331,13 @@ struct DiagnosticUploadView: View {
                         Text(AppLanguage.text("上传内容仅限诊断字段，不包含聊天正文、附件链接或认证信息。"))
                     }
 
-                    if let account = model.account, !DiagnosticSession.supports(account) {
+                    if let account = model.account, !AccountSession.supports(account) {
                         Text(AppLanguage.text("当前 SIP 账号不支持诊断上传。")).foregroundStyle(.secondary)
                     } else if model.account == nil {
                         Text(AppLanguage.text("请先登录 SIP 账号。")).foregroundStyle(.secondary)
                     }
                     Button(AppLanguage.text("确认提交")) { Task { await submit() } }
-                        .disabled(sending || report.text.isEmpty || model.account.map { !DiagnosticSession.supports($0) } != false)
+                        .disabled(sending || report.text.isEmpty || model.account.map { !AccountSession.supports($0) } != false)
                     if sending { ProgressView() }
                     if let error { Text(error).foregroundStyle(.red).font(.footnote).textSelection(.enabled) }
                 }
@@ -341,7 +359,7 @@ struct DiagnosticUploadView: View {
         error = nil
         defer { sending = false }
         do {
-            reportID = try await model.diagnosticSession.submit(report, account: account)
+            reportID = try await model.accountSession.submit(report, account: account)
         } catch DiagnosticSubmissionError.credentialsRejected {
             error = AppLanguage.text("账号服务拒绝了当前登录凭据。")
         } catch let failure as DiagnosticSubmissionError {

@@ -224,13 +224,12 @@ final class PhoneModel: ObservableObject {
         }
     }
     @Published var error: String?
-    @Published var uploadToken = ""
-    @AppStorage("attachmentServer") var attachmentServer = ""
+    let accountSession = AccountSession()
 
     var attachmentService: AttachmentService? {
-        AttachmentService(address: attachmentServer, token: uploadToken)
+        guard let account, AccountSession.supports(account) else { return nil }
+        return AttachmentService(account: account, session: accountSession)
     }
-    let diagnosticSession = DiagnosticSession()
     let voice = VoiceCall()
     private var client: VoiceCall?
     private var receiptTask: Task<Void, Never>?
@@ -322,7 +321,7 @@ final class PhoneModel: ObservableObject {
             var attachment: ChatAttachment?
             if let media {
                 guard let service = attachmentService else { throw AttachmentError.configuration }
-                attachment = try await service.upload(media.data, name: media.name, kind: media.kind)
+                attachment = try await service.upload(media.data, name: media.name, kind: media.kind, recipient: recipient)
             }
             let body = try attachment?.wireText() ?? text
             let id = UUID()
@@ -529,9 +528,8 @@ final class PhoneModel: ObservableObject {
         self.client = nil
         let previousAccount = account
         account = nil
-        uploadToken = ""
         history = []
-        await diagnosticSession.end(previousAccount)
+        await accountSession.end(previousAccount)
         sending = false
     }
 }
@@ -889,15 +887,6 @@ private struct Dashboard: View {
                     }
                     Section {
                         LanguagePicker(language: $language)
-                    }
-                    Section(AppLanguage.text("附件服务")) {
-                        TextField(AppLanguage.text("HTTPS 服务地址"), text: $model.attachmentServer)
-                            .keyboardType(.URL)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                        SecureField(AppLanguage.text("上传令牌"), text: $model.uploadToken)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
                     }
                     Section(AppLanguage.text("本机记录")) {
                         NavigationLink(AppLanguage.text("消息日志")) {

@@ -4,31 +4,24 @@
 
 ## 语音、图片和文件
 
-这是自制客户端之间的功能。发送端通过 HTTPS 上传附件，SIP 消息携带下载地址。收件端打开附件时，才从设定的 HTTPS 服务下载。两端需在「设置 → 附件服务」填写同一个 HTTPS 地址，发送端还需输入上传令牌。上传令牌仅保存在当前登录会话。
+这是自制客户端之间的功能。用 `tt.amazonberry.win` 的 SIP 账号登录后，在聊天窗口选择图片、录音或文件。App 与诊断日志共用账号令牌，收件人可以在聊天里点开文件。每个附件最多 10 MB，服务端保留七天。
 
-可以使用项目自带的 Python 3.9+ 服务。先在运行服务的机器上设置环境变量 `SIP_ATTACHMENT_TOKEN` 为至少 24 字符的随机令牌，例如用 `openssl rand -hex 24` 生成。然后运行：
+上传端点为 `POST /upload`，请求体是文件，`X-SIP-Recipient` 是收件人的 SIP 用户名。Worker 向账号服务解析收件人的用户 ID，然后将文件和双方用户 ID 存入私有 R2。返回的附件编号为 48 个十六进制字符。SIP 消息以 `SIPCLIENT-ATTACHMENT:` 开头，随后是 Base64 编码的 UTF-8 JSON，字段为 `id`、`kind`（`image`、`voice` 或 `file`）和 `name`。下载端点是 `GET /files/{id}`，只有发送者和指定收件人可以访问。两个端点都使用 HTTPS Bearer JWT。
 
-```sh
-python3 attachment_server.py --directory ./private-attachments
-```
+## 部署附件 Worker
 
-默认监听 `127.0.0.1:8765`，由你现有的 HTTPS 反向代理提供客户端可访问的地址。也可以用 `--bind 0.0.0.0 --cert fullchain.pem --key privkey.pem` 直接提供 HTTPS。客户端要求证书受设备信任。每个附件最多 10 MB，下载链接 7 天后失效。拿到完整下载链接的人可以读到附件，请按私密链接保存。只有 SIP 已连接且系统允许应用运行时，客户端才能接收消息。
+先部署 SIP 账号服务的 `POST /auth/token/recipient`。设置 Worker 的 JWT 验签公钥，并把账号服务的 `TOKEN_DIRECTORY_SECRET` 同步到 Worker 的 `ATTACHMENT_DIRECTORY_SECRET`。
 
-## 部署在 Cloudflare
-
-`cloudflare/` 包含可以替换本机 Python 服务的 Worker 和 Wrangler 配置。保留 R2 桶为私有，只让 Worker 访问。上传使用 Worker Secret `SIP_ATTACHMENT_TOKEN`，下载使用随机私密链接。Worker 在第 7 天停止提供下载，R2 生命周期规则负责清理存储。
-
-在装有 Node.js 的机器上，进入 `cloudflare/`，登录你要使用的 Cloudflare 账号，并确保账号已启用 R2：
+在 `cloudflare/` 中运行：
 
 ```sh
 npx wrangler login
 npx wrangler r2 bucket create sip-client-attachments
 npx wrangler r2 bucket lifecycle add sip-client-attachments expire-attachments attachments/ --expire-days 7
 npx wrangler deploy
-npx wrangler secret put SIP_ATTACHMENT_TOKEN
+npx wrangler secret put JWT_PUBLIC_KEY < public.pem
+npx wrangler secret put ATTACHMENT_DIRECTORY_SECRET
 ```
-
-设置 Secret 时输入一个新生成的附件令牌，例如用 `openssl rand -hex 24` 生成。两台客户端在「设置 → 附件服务」填写部署后输出的 HTTPS 地址，发送端填写该附件令牌。可以先用 `workers.dev` 地址，无需迁移 SIP 域名，也无需修改 SIP 服务。
 
 ## 语音通话
 
