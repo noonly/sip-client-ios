@@ -2759,7 +2759,10 @@ private struct ChatPhotoForwardSheet: View {
     @State private var recipient = ""
     @State private var forwarding = false
     @State private var failure: String?
-    @State private var sentFiles = Set<URL>()
+    @State private var selected: [String] = []
+    @State private var sentRecipients: [URL: Set<String>] = [:]
+
+    private var selectionLocked: Bool { !sentRecipients.isEmpty }
 
     private var number: String { recipient.trimmingCharacters(in: .whitespacesAndNewlines) }
 
@@ -2782,25 +2785,29 @@ private struct ChatPhotoForwardSheet: View {
         NavigationStack {
             Form {
                 Section {
-                    TextField(AppLanguage.text("分机"), text: $recipient)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
+                    HStack {
+                        TextField(AppLanguage.text("分机"), text: $recipient)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .disabled(selectionLocked)
+                        Button {
+                            selected.append(number)
+                            recipient = ""
+                        } label: {
+                            Image(systemName: "plus.circle")
+                                .accessibilityLabel(AppLanguage.text("添加联系人"))
+                        }
+                        .buttonStyle(.borderless)
+                        .disabled(selectionLocked || !SIPAccount.validUser(number) ||
+                                  number == model.account?.user || selected.contains(number))
+                    }
                     if forwarding { ProgressView() }
                     if let failure { Text(failure).foregroundStyle(.red) }
                 }
-                if !recipients.isEmpty {
-                    Section(AppLanguage.text("通讯录")) {
-                        ForEach(recipients, id: \.self) { user in
-                            Button { recipient = user } label: {
-                                HStack {
-                                    let name = contacts[user]?.displayName(fallback: user) ?? user
-                                    Text(name).foregroundStyle(.primary)
-                                    if name != user { Text(user).foregroundStyle(.secondary) }
-                                    Spacer()
-                                    if number == user { Image(systemName: "checkmark") }
-                                }
-                            }
-                        }
+                let listed = recipients
+                Section(AppLanguage.text("通讯录")) {
+                    ForEach(listed + selected.filter { !listed.contains($0) }, id: \.self) { user in
+                        recipientRow(user, contact: contacts[user])
                     }
                 }
             }
@@ -2813,33 +2820,63 @@ private struct ChatPhotoForwardSheet: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(AppLanguage.text("发送")) {
-                        let destination = number
+                        let destinations = selected
                         forwarding = true
                         failure = nil
-                        Task { await forward(to: destination) }
+                        Task { await forward(to: destinations) }
                     }
                     .disabled(forwarding || model.sending || model.account == nil ||
-                              !SIPAccount.validUser(number) || number == model.account?.user)
+                              selected.isEmpty)
                 }
             }
         }
         .interactiveDismissDisabled(forwarding)
     }
 
-    private func forward(to destination: String) async {
+    private func recipientRow(_ user: String, contact: SIPContact?) -> some View {
+        let isSelected = selected.contains(user)
+        let name = contact?.displayName(fallback: user) ?? user
+        return Button {
+            if isSelected { selected.removeAll { $0 == user } }
+            else { selected.append(user) }
+        } label: {
+            HStack(spacing: 12) {
+                ContactAvatar(data: contact?.avatar, size: 36)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(name).foregroundStyle(.primary)
+                    if name != user { Text(user).font(.footnote).foregroundStyle(.secondary) }
+                }
+                Spacer()
+                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                    .foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
+                    .accessibilityHidden(true)
+            }
+            .contentShape(Rectangle())
+        }
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+        .disabled(selectionLocked)
+    }
+
+    private func forward(to destinations: [String]) async {
         defer { forwarding = false }
+        guard let identity = model.account?.identity else { return }
         do {
-            for file in files where !sentFiles.contains(file) {
+            for file in files {
+                let remaining = destinations.filter { sentRecipients[file]?.contains($0) != true }
+                guard !remaining.isEmpty else { continue }
                 let size = try file.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
                 guard (1...AttachmentService.maxSize).contains(size) else { throw AttachmentError.size }
                 let data = try Data(contentsOf: file)
                 let media = DraftMedia(name: file.lastPathComponent, kind: .image, data: data)
-                guard await model.send(to: destination, text: "", media: media) else {
-                    failure = model.error ?? AttachmentError.upload.localizedDescription
-                    model.error = nil
-                    return
+                for destination in remaining {
+                    guard model.account?.identity == identity,
+                          await model.send(to: destination, text: "", media: media) else {
+                        failure = model.error ?? AttachmentError.upload.localizedDescription
+                        model.error = nil
+                        return
+                    }
+                    sentRecipients[file, default: []].insert(destination)
                 }
-                sentFiles.insert(file)
                 sentFile(file)
             }
             sent()
