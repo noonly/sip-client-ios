@@ -1872,7 +1872,10 @@ private struct ChatPhotoPicker: View {
     @Environment(\.dismiss) private var dismiss
     @State private var assets: [PHAsset] = []
     @State private var selection: [PHAsset] = []
-    @State private var preview: PHAsset?
+    @State private var preview: URL?
+    @State private var previewTask: Task<Void, Never>?
+    @State private var loadingPreview: String?
+    @State private var previewFailed = false
     @State private var access: PHAuthorizationStatus = .notDetermined
 
     var body: some View {
@@ -1916,52 +1919,64 @@ private struct ChatPhotoPicker: View {
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
             Task { await loadLibrary() }
         }
-        .fullScreenCover(isPresented: Binding(get: { preview != nil }, set: { if !$0 { preview = nil } })) {
-            if let preview {
-                ZStack(alignment: .topTrailing) {
-                    TabView(selection: Binding(get: { previewSelection }, set: { previewSelection = $0 })) {
-                        ForEach(assets, id: \.localIdentifier) { asset in
-                            PhotoAssetImage(asset: asset, fullScreen: true) { self.preview = nil }
-                                .tag(asset.localIdentifier)
-                        }
-                    }
-                    .tabViewStyle(.page(indexDisplayMode: .never))
-                    .ignoresSafeArea()
-
-                    selectionButton(preview, prominent: false)
-                        .background(.black.opacity(0.65), in: Circle())
-                        .padding(14)
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(.black)
-                .preferredColorScheme(.dark)
+        .quickLookPreview($preview)
+        .onChange(of: preview) { previous, current in
+            if let previous, previous != current {
+                try? FileManager.default.removeItem(at: previous.deletingLastPathComponent())
             }
+        }
+        .onDisappear { previewTask?.cancel() }
+        .alert(AppLanguage.text("图片"), isPresented: $previewFailed) {
+            Button(AppLanguage.text("好"), role: .cancel) {}
+        } message: {
+            Text(AttachmentError.download.localizedDescription)
         }
     }
 
-    private var previewSelection: String {
-        get { preview?.localIdentifier ?? "" }
-        nonmutating set {
-            if let asset = assets.first(where: { $0.localIdentifier == newValue }) {
-                preview = asset
+    private func openPreview(_ asset: PHAsset) {
+        previewTask?.cancel()
+        loadingPreview = asset.localIdentifier
+        previewTask = Task {
+            defer { if !Task.isCancelled { loadingPreview = nil } }
+            guard let data = await Self.imageData(for: asset), !Task.isCancelled else {
+                if !Task.isCancelled { previewFailed = true }
+                return
+            }
+            let source = CGImageSourceCreateWithData(data as CFData, nil)
+            let type = source.flatMap { CGImageSourceGetType($0) }.map { $0 as String }
+            let suffix = type.flatMap { UTType($0)?.preferredFilenameExtension } ?? "jpg"
+            let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            do {
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                let file = directory.appendingPathComponent(AppLanguage.text("图片")).appendingPathExtension(suffix)
+                try data.write(to: file, options: [.atomic, .completeFileProtection])
+                preview = file
+            } catch {
+                try? FileManager.default.removeItem(at: directory)
+                previewFailed = true
             }
         }
     }
 
     private func photoCell(_ asset: PHAsset, side: CGFloat) -> some View {
         ZStack(alignment: .topTrailing) {
-            Button { preview = asset } label: {
-                PhotoAssetImage(asset: asset, fullScreen: false)
+            Button { openPreview(asset) } label: {
+                PhotoAssetImage(asset: asset)
                     .frame(width: side, height: side)
                     .clipped()
             }
             .buttonStyle(.plain)
             .accessibilityLabel(AppLanguage.text("图片"))
-            selectionButton(asset, prominent: true).padding(5)
+            if loadingPreview == asset.localIdentifier {
+                ProgressView().padding(6).background(.regularMaterial, in: Circle()).padding(5)
+                    .allowsHitTesting(false)
+            } else {
+                selectionButton(asset).padding(5)
+            }
         }
     }
 
-    private func selectionButton(_ asset: PHAsset, prominent: Bool) -> some View {
+    private func selectionButton(_ asset: PHAsset) -> some View {
         let index = selection.firstIndex { $0.localIdentifier == asset.localIdentifier }
         return Button {
             if let index { selection.remove(at: index) }
@@ -1972,7 +1987,7 @@ private struct ChatPhotoPicker: View {
                     Text(String(index + 1)).font(.caption.bold()).frame(width: 25, height: 25)
                         .background(Color.accentColor, in: Circle())
                 } else {
-                    Image(systemName: prominent ? "circle" : "plus.circle").font(.title3)
+                    Image(systemName: "circle").font(.title3)
                         .frame(width: 25, height: 25)
                         .background(.black.opacity(0.45), in: Circle())
                 }
@@ -2029,97 +2044,29 @@ private struct ChatPhotoPicker: View {
 
 private struct PhotoAssetImage: View {
     let asset: PHAsset
-    let fullScreen: Bool
-    var close: () -> Void = {}
     @State private var image: UIImage?
     @State private var request: PHImageRequestID?
-    @State private var finished = false
 
     var body: some View {
         Group {
-            if let image {
-                if fullScreen { ZoomableChatPhoto(image: image, close: close) }
-                else { Image(uiImage: image).resizable().scaledToFill() }
-            } else {
-                ZStack {
-                    Rectangle().fill(.secondary.opacity(0.15))
-                    if fullScreen {
-                        if finished { Image(systemName: "photo").foregroundStyle(.white) }
-                        else { ProgressView().tint(.white) }
-                    }
-                }
-                .onTapGesture { if fullScreen { close() } }
-            }
+            if let image { Image(uiImage: image).resizable().scaledToFill() }
+            else { Rectangle().fill(.secondary.opacity(0.15)) }
         }
         .onAppear {
             let options = PHImageRequestOptions()
-            options.deliveryMode = .highQualityFormat
+            options.deliveryMode = .opportunistic
             options.resizeMode = .fast
             options.isNetworkAccessAllowed = true
-            let side: CGFloat = fullScreen ? 2400 : 450
             request = PHImageManager.default().requestImage(for: asset,
-                targetSize: CGSize(width: side, height: side),
-                contentMode: fullScreen ? .aspectFit : .aspectFill, options: options
-            ) { result, info in
-                let final = (info?[PHImageResultIsDegradedKey] as? Bool) != true
-                Task { @MainActor in
-                    if let result { image = result }
-                    if final { finished = true }
-                }
+                targetSize: CGSize(width: 450, height: 450), contentMode: .aspectFill, options: options
+            ) { result, _ in
+                guard let result else { return }
+                Task { @MainActor in image = result }
             }
         }
         .onDisappear {
             if let request { PHImageManager.default().cancelImageRequest(request) }
         }
-    }
-}
-
-private struct ZoomableChatPhoto: UIViewRepresentable {
-    let image: UIImage
-    let close: () -> Void
-
-    func makeCoordinator() -> Coordinator { Coordinator(close: close) }
-
-    func makeUIView(context: Context) -> UIScrollView {
-        let scroll = UIScrollView()
-        scroll.delegate = context.coordinator
-        scroll.minimumZoomScale = 1
-        scroll.maximumZoomScale = 5
-        scroll.panGestureRecognizer.isEnabled = false
-        scroll.showsHorizontalScrollIndicator = false
-        scroll.showsVerticalScrollIndicator = false
-        scroll.contentInsetAdjustmentBehavior = .never
-        let photo = context.coordinator.photo
-        photo.contentMode = .scaleAspectFit
-        photo.translatesAutoresizingMaskIntoConstraints = false
-        scroll.addSubview(photo)
-        NSLayoutConstraint.activate([
-            photo.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor),
-            photo.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor),
-            photo.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor),
-            photo.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor),
-            photo.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor),
-            photo.heightAnchor.constraint(equalTo: scroll.frameLayoutGuide.heightAnchor)
-        ])
-        scroll.addGestureRecognizer(UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.tapped)))
-        return scroll
-    }
-
-    func updateUIView(_ scroll: UIScrollView, context: Context) {
-        context.coordinator.photo.image = image
-        context.coordinator.close = close
-    }
-
-    final class Coordinator: NSObject, UIScrollViewDelegate {
-        let photo = UIImageView()
-        var close: () -> Void
-
-        init(close: @escaping () -> Void) { self.close = close }
-        func viewForZooming(in scrollView: UIScrollView) -> UIView? { photo }
-        func scrollViewDidZoom(_ scrollView: UIScrollView) {
-            scrollView.panGestureRecognizer.isEnabled = scrollView.zoomScale > scrollView.minimumZoomScale + 0.01
-        }
-        @objc func tapped() { close() }
     }
 }
 
