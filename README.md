@@ -35,3 +35,20 @@ npx wrangler secret put SIP_ATTACHMENT_TOKEN
 在「电话」打开拨号键盘，输入分机号并点「拨号」。App 在前台且已注册时，来电会显示接听和拒接按钮。首次通话需要允许麦克风访问。接通后可以静音、切换扬声器和挂断。
 
 语音通话使用项目固定版本的 Linphone SDK 5.5.47（无视频版）。首次构建时 Xcode 会下载 SDK。通话和消息共用 Linphone SDK 的 SIP 注册。当前支持前台来电，尚未接入后台推送和系统来电界面。
+
+## 提交 SIP 诊断日志
+
+诊断服务使用独立 Worker 和私有 R2 桶。App 只提交预览中的诊断字段，包括消息编号、SIP 状态、回执与通话事件。最近日志超过 128 KiB 时，预览和上传使用能放进限制的最新记录。
+
+在 `cloudflare/diagnostics/` 配置 Worker。请给诊断服务单独生成两个 48 位小写十六进制令牌，用 `openssl rand -hex 24` 分别生成。上传令牌给 App，读取令牌留在管理端。
+
+```sh
+npx wrangler login
+npx wrangler r2 bucket create sip-client-diagnostics
+npx wrangler r2 bucket lifecycle add sip-client-diagnostics expire-reports reports/ --expire-days 3
+npx wrangler deploy
+npx wrangler secret put DIAGNOSTICS_UPLOAD_TOKEN
+npx wrangler secret put DIAGNOSTICS_READ_TOKEN
+```
+
+在「设置 → 本机记录 → 消息日志」点分享图标，输入 Worker 的 HTTPS 根地址及上传令牌，确认预览后提交。首次成功后，App 会把该服务器的上传令牌保存到钥匙串。打开同一 Worker 的根地址，在管理页输入诊断编号和读取令牌，即可查看或下载 `.txt`。报告超过 72 小时就无法通过 Worker 读取，R2 生命周期规则负责删除对象。

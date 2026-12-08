@@ -558,7 +558,7 @@ fileprivate struct RememberedSIPLogin: Codable {
     }
 }
 
-private enum SavedSIPPassword {
+enum SavedSIPPassword {
     private static let service = "local.sip.extensionclient.credentials"
 
     static func load(for account: String) -> String? {
@@ -979,6 +979,7 @@ private struct MessageLogPage: View {
     @State private var copied = false
     @State private var clearVersion = 0
     @State private var actionError: String?
+    @State private var diagnosticReport: DiagnosticReport?
 
     var body: some View {
         ScrollView([.vertical, .horizontal]) {
@@ -996,6 +997,11 @@ private struct MessageLogPage: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
+                Button(AppLanguage.text("提交诊断日志"), systemImage: "square.and.arrow.up") {
+                    diagnosticReport = DiagnosticReport(raw: content)
+                }
+                .labelStyle(.iconOnly)
+                .disabled(content.isEmpty)
                 Button(AppLanguage.text(copied ? "已复制" : "复制全部")) {
                     Task {
                         do {
@@ -1018,6 +1024,11 @@ private struct MessageLogPage: View {
                 .labelStyle(.iconOnly)
                 .disabled(content.isEmpty)
             }
+        }
+        .sheet(isPresented: Binding(
+            get: { diagnosticReport != nil }, set: { if !$0 { diagnosticReport = nil } }
+        )) {
+            if let diagnosticReport { DiagnosticUploadView(report: diagnosticReport) }
         }
         .alert(AppLanguage.text("消息日志"), isPresented: Binding(
             get: { actionError != nil }, set: { if !$0 { actionError = nil } }
