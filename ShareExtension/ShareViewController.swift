@@ -1,96 +1,186 @@
 import Foundation
 import ImageIO
+import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
 @MainActor
 final class ShareViewController: UIViewController {
-    private let message = UILabel()
-    private let save = UIButton(type: .system)
-    private let cancel = UIButton(type: .system)
-
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .systemBackground
-        preferredContentSize = CGSize(width: 320, height: 200)
-        message.text = String(localized: "Add these photos to Crocodile Call.")
-        message.numberOfLines = 0
-        message.textAlignment = .center
-        save.setTitle(String(localized: "Add Photos"), for: .normal)
-        save.addTarget(self, action: #selector(importPhotos), for: .touchUpInside)
-        cancel.setTitle(String(localized: "Cancel"), for: .normal)
-        cancel.addTarget(self, action: #selector(close), for: .touchUpInside)
-        let controls = UIStackView(arrangedSubviews: [cancel, save])
-        controls.distribution = .fillEqually
-        let stack = UIStackView(arrangedSubviews: [message, controls])
-        stack.axis = .vertical
-        stack.spacing = 24
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(stack)
-        NSLayoutConstraint.activate([
-            stack.centerYAnchor.constraint(equalTo: view.safeAreaLayoutGuide.centerYAnchor),
-            stack.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 20),
-            stack.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -20)
-        ])
-    }
-
-    @objc private func close() {
-        extensionContext?.completeRequest(returningItems: nil)
-    }
-
-    @objc private func importPhotos() {
-        save.isEnabled = false
-        cancel.isEnabled = false
+        preferredContentSize = CGSize(width: 360, height: 520)
         let providers = (extensionContext?.inputItems as? [NSExtensionItem] ?? [])
             .flatMap { $0.attachments ?? [] }
             .filter { $0.hasItemConformingToTypeIdentifier(UTType.image.identifier) }
-        Task {
-            do {
-                guard !providers.isEmpty, providers.count <= 10 else { throw CocoaError(.fileReadUnsupportedScheme) }
-                try await store(providers)
-                message.text = String(localized: "Photos added. Open Crocodile Call to choose a recipient.")
-                save.isHidden = true
-                cancel.setTitle(String(localized: "Done"), for: .normal)
-            } catch {
-                message.text = String(localized: "Could not add photos. Select up to 10 photos, no larger than 10 MB each.")
-                save.isEnabled = true
-            }
-            cancel.isEnabled = true
+        let snapshot = ShareInbox.currentSession().flatMap { $0.account() == nil ? nil : $0 }
+        let content = PhotoShareForm(providers: providers, snapshot: snapshot) { [weak self] in
+            self?.extensionContext?.completeRequest(returningItems: nil)
         }
+        let host = UIHostingController(rootView: content)
+        addChild(host)
+        view.addSubview(host.view)
+        host.view.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            host.view.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            host.view.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            host.view.topAnchor.constraint(equalTo: view.topAnchor),
+            host.view.bottomAnchor.constraint(equalTo: view.bottomAnchor)
+        ])
+        host.didMove(toParent: self)
     }
+}
 
-    private func store(_ providers: [NSItemProvider]) async throws {
-        let manager = FileManager.default
-        let root = try ShareInbox.folder()
-        let batch = String(Int(Date.now.timeIntervalSince1970 * 1000)) + "-" + UUID().uuidString
-        let staging = root.appendingPathComponent("." + batch, isDirectory: true)
-        try manager.createDirectory(at: staging, withIntermediateDirectories: true)
-        defer { try? manager.removeItem(at: staging) }
-        for (index, provider) in providers.enumerated() {
-            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-                let type = provider.registeredTypeIdentifiers.first {
-                    UTType($0)?.conforms(to: .image) == true
-                } ?? UTType.image.identifier
-                provider.loadFileRepresentation(forTypeIdentifier: type) { url, error in
-                    do {
-                        let manager = FileManager.default
-                        guard let url else { throw error ?? CocoaError(.fileReadUnknown) }
-                        let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
-                        guard (1...ShareInbox.maxBytes).contains(size),
-                              let image = CGImageSourceCreateWithURL(url as CFURL, nil),
-                              let type = CGImageSourceGetType(image),
-                              let suffix = UTType(type as String)?.preferredFilenameExtension else {
-                            throw CocoaError(.fileReadCorruptFile)
+private struct PhotoShareForm: View {
+    let providers: [NSItemProvider]
+    let snapshot: ShareInbox.Session?
+    let close: () -> Void
+
+    @State private var number = ""
+    @State private var files: [URL] = []
+    @State private var sentCount = 0
+    @State private var lockedRecipient: String?
+    @State private var sending = false
+    @State private var error: String?
+
+    private var recipient: String { number.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                if let snapshot {
+                    Section {
+                        TextField("Extension Number", text: $number)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .disabled(lockedRecipient != nil)
+                        if sending { ProgressView(value: Double(sentCount), total: Double(max(1, providers.count))) }
+                        if let error { Text(error).foregroundStyle(.red) }
+                    }
+                    if !snapshot.recipients.isEmpty {
+                        Section("Contacts") {
+                            ForEach(snapshot.recipients) { user in
+                                Button { number = user.number } label: {
+                                    HStack {
+                                        Text(user.name).foregroundStyle(.primary)
+                                        if user.name != user.number {
+                                            Text(user.number).foregroundStyle(.secondary)
+                                        }
+                                        Spacer()
+                                        if recipient == user.number {
+                                            Image(systemName: "checkmark")
+                                        }
+                                    }
+                                }
+                                .disabled(lockedRecipient != nil)
+                            }
                         }
-                        let file = staging.appendingPathComponent(String(format: "%02d", index + 1))
-                            .appendingPathExtension(suffix)
-                        try manager.copyItem(at: url, to: file)
-                        try manager.setAttributes([.protectionKey: FileProtectionType.complete], ofItemAtPath: file.path)
-                        continuation.resume()
-                    } catch { continuation.resume(throwing: error) }
+                    }
+                } else {
+                    Text("Open Crocodile Call and sign in before sharing photos.")
+                }
+            }
+            .disabled(sending)
+            .navigationTitle("Share Photos")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel", action: close).disabled(sending)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Send") {
+                        let destination = recipient
+                        sending = true
+                        error = nil
+                        Task { await sendPhotos(to: destination) }
+                    }
+                    .disabled(sending || snapshot == nil ||
+                              !SIPAccount.validUser(recipient) || recipient == snapshot?.user ||
+                              !(1...10).contains(providers.count))
                 }
             }
         }
-        try manager.moveItem(at: staging, to: root.appendingPathComponent(batch, isDirectory: true))
+    }
+
+    @MainActor
+    private func sendPhotos(to destination: String) async {
+        defer { sending = false }
+        guard let snapshot, let account = snapshot.account(), AccountSession.supports(account),
+              ShareInbox.currentSession()?.key == snapshot.key else {
+            error = String(localized: "Open Crocodile Call and sign in before sharing photos.")
+            return
+        }
+
+        do {
+            if files.isEmpty { files = try await preparePhotos() }
+            let folder = try ShareInbox.sentFolder(account)
+            let session = AccountSession()
+            let attachments = AttachmentService(account: account, session: session, outgoingRoot: folder)
+            let sip = SIPClient(account: account)
+            defer { sip.close() }
+            _ = try await sip.start(registering: false)
+            for file in files.dropFirst(sentCount) {
+                guard ShareInbox.currentSession()?.key == snapshot.key else { throw CancellationError() }
+                let data = try Data(contentsOf: file)
+                let attachment = try await attachments.upload(data, name: file.lastPathComponent,
+                                                              kind: .image, recipient: destination)
+                let id = UUID()
+                let date = Date.now
+                let body = TrackedMessage(id: id, text: try attachment.wireText(sentAt: date))
+                let status = try await sip.message(to: destination, body: body.body, messageID: id)
+                lockedRecipient = destination
+                sentCount += 1
+                try ShareInbox.record(.init(id: id, recipient: destination, sentAt: date,
+                                            status: status, attachment: attachment), in: folder)
+            }
+            if let directory = files.first?.deletingLastPathComponent() {
+                try? FileManager.default.removeItem(at: directory)
+            }
+            close()
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    private func preparePhotos() async throws -> [URL] {
+        let manager = FileManager.default
+        let staging = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try manager.createDirectory(at: staging, withIntermediateDirectories: true)
+        var files: [URL] = []
+        do {
+            for (index, provider) in providers.enumerated() {
+                files.append(try await stagePhoto(provider, index: index, in: staging))
+            }
+            return files
+        } catch {
+            try? manager.removeItem(at: staging)
+            throw error
+        }
+    }
+
+    private func stagePhoto(_ provider: NSItemProvider, index: Int, in staging: URL) async throws -> URL {
+        try await withCheckedThrowingContinuation { continuation in
+            let type = provider.registeredTypeIdentifiers.first {
+                UTType($0)?.conforms(to: .image) == true
+            } ?? UTType.image.identifier
+            provider.loadFileRepresentation(forTypeIdentifier: type) { url, error in
+                do {
+                    guard let url else { throw error ?? AttachmentError.download }
+                    let resource = try url.resourceValues(forKeys: [.fileSizeKey])
+                    guard (1...ShareInbox.maxBytes).contains(resource.fileSize ?? 0) else {
+                        throw AttachmentError.size
+                    }
+                    guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+                          let imageType = CGImageSourceGetType(source),
+                          let suffix = UTType(imageType as String)?.preferredFilenameExtension else {
+                        throw AttachmentError.download
+                    }
+                    let destination = staging.appendingPathComponent(String(format: "Photo-%02d", index + 1))
+                        .appendingPathExtension(suffix)
+                    try FileManager.default.copyItem(at: url, to: destination)
+                    continuation.resume(returning: destination)
+                } catch { continuation.resume(throwing: error) }
+            }
+        }
     }
 }

@@ -1,6 +1,7 @@
 import SwiftUI
 import UIKit
 
+#if !PHOTO_SHARE_EXTENSION
 struct DiagnosticReport: Sendable {
     static let maxBytes = 1024 * 1024
     let text: String
@@ -134,6 +135,8 @@ struct DiagnosticReport: Sendable {
     }
 }
 
+#endif
+
 enum DiagnosticSubmissionError: Error {
     case unsupportedAccount, credentialsRejected, invalidTokenResponse, invalidReportID
     case http(String, Int)
@@ -162,7 +165,9 @@ final class AccountSession {
     }
 
     private static let auth = URL(string: "https://auth.amazonberry.win/auth/token/")!
+    #if !PHOTO_SHARE_EXTENSION
     private static let upload = URL(string: "https://sip-client-diagnostics.joey32083.workers.dev/diagnostics")!
+    #endif
     private var access: (key: String, token: String, expiry: Date)?
     private var generation = UUID()
     private var pendingToken: Task<String, Error>?
@@ -175,6 +180,7 @@ final class AccountSession {
         "diagnostics-session:" + account.user + "@" + account.host.lowercased()
     }
 
+    #if !PHOTO_SHARE_EXTENSION
     func submit(_ report: DiagnosticReport, account: SIPAccount) async throws -> String {
         guard Self.supports(account) else { throw DiagnosticSubmissionError.unsupportedAccount }
         let (data, status) = try await authorized(account) { token in
@@ -192,6 +198,8 @@ final class AccountSession {
         }
         return id
     }
+
+    #endif
 
     func authorized<Value>(_ account: SIPAccount,
                            request: (String) async throws -> (Value, Int)) async throws -> (Value, Int) {
@@ -290,6 +298,7 @@ final class AccountSession {
         return try await send(request, body: JSONEncoder().encode(fields), stage: "AUTH_" + action.uppercased())
     }
 
+    #if !PHOTO_SHARE_EXTENSION
     private func upload(_ report: DiagnosticReport, token: String) async throws -> (Data, Int) {
         var request = URLRequest(url: Self.upload, timeoutInterval: 30)
         request.httpMethod = "POST"
@@ -297,6 +306,8 @@ final class AccountSession {
         request.setValue("text/plain; charset=utf-8", forHTTPHeaderField: "Content-Type")
         return try await send(request, body: Data(report.text.utf8), stage: "UPLOAD")
     }
+
+    #endif
 
     private func send(_ request: URLRequest, body: Data, stage: String) async throws -> (Data, Int) {
         do {
@@ -313,6 +324,7 @@ final class AccountSession {
     }
 }
 
+#if !PHOTO_SHARE_EXTENSION
 struct DiagnosticUploadView: View {
     let report: DiagnosticReport
     @ObservedObject var model: PhoneModel
@@ -401,3 +413,5 @@ struct DiagnosticUploadView: View {
         }
     }
 }
+
+#endif

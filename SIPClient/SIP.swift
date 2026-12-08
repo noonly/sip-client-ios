@@ -63,7 +63,7 @@ final class SIPClient {
                                   port: NWEndpoint.Port(rawValue: account.port)!, using: .udp)
     }
 
-    func start() async throws -> Int {
+    func start(registering: Bool = true) async throws -> Int {
         try await withCheckedThrowingContinuation { (ready: CheckedContinuation<Void, Error>) in
             var completion: CheckedContinuation<Void, Error>? = ready
             Task { @MainActor in
@@ -96,7 +96,7 @@ final class SIPClient {
             }
             connection.start(queue: .main)
         }
-        return try await register(expires: 600)
+        return registering ? try await register(expires: 600) : 0
     }
 
     func register(expires: Int) async throws -> Int {

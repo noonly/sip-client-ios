@@ -80,6 +80,7 @@ struct AttachmentService {
 
     let account: SIPAccount
     let session: AccountSession
+    var outgoingRoot: URL? = nil
 
     func upload(_ data: Data, name: String, kind: MediaKind, recipient: String) async throws -> ChatAttachment {
         guard SIPAccount.validUser(recipient) else { throw AttachmentError.recipient }
@@ -119,8 +120,9 @@ struct AttachmentService {
         guard let remote = attachment.fileAt(Self.base) else { throw AttachmentError.download }
         let identity = "\(account.user)@\(account.host.lowercased()):\(account.port)"
         let accountKey = SHA256.hash(data: Data(identity.utf8)).map { String(format: "%02x", $0) }.joined()
-        let root = try FileManager.default.url(for: legacy ? .cachesDirectory : .applicationSupportDirectory,
-                                               in: .userDomainMask, appropriateFor: nil, create: true)
+        let root = try (outgoing ? outgoingRoot : nil)
+            ?? FileManager.default.url(for: legacy ? .cachesDirectory : .applicationSupportDirectory,
+                                       in: .userDomainMask, appropriateFor: nil, create: true)
         let folder = root.appendingPathComponent(outgoing || legacy ? "SIPAttachments" : "SIPReceivedAttachments").appendingPathComponent(accountKey)
             .appendingPathComponent(remote.lastPathComponent)
         let name = (attachment.name as NSString).lastPathComponent
@@ -228,6 +230,7 @@ enum AttachmentError: LocalizedError {
     }
 }
 
+#if !PHOTO_SHARE_EXTENSION
 @MainActor
 final class VoiceRecorder: ObservableObject {
     @Published private(set) var recording = false
@@ -337,3 +340,5 @@ final class ChatVoicePlayback: ObservableObject {
         }
     }
 }
+
+#endif

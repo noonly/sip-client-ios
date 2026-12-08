@@ -2,62 +2,10 @@ import AVFoundation
 import ImageIO
 import Photos
 import QuickLook
-import Security
 import SwiftUI
 import UniformTypeIdentifiers
 import UIKit
 import UserNotifications
-
-enum AppLanguage: String, CaseIterable, Identifiable {
-    case system
-    case english = "en"
-    case japanese = "ja"
-    case simplifiedChinese = "zh-Hans"
-    case traditionalChinese = "zh-Hant"
-    case vietnamese = "vi"
-    case burmese = "my"
-    case nepali = "ne"
-
-    static let storageKey = "appLanguage"
-
-    var id: Self { self }
-
-    var title: String {
-        switch self {
-        case .system: Self.text("跟随系统")
-        case .english: "English"
-        case .japanese: "日本語"
-        case .simplifiedChinese: "简体中文"
-        case .traditionalChinese: "繁體中文"
-        case .vietnamese: "Tiếng Việt"
-        case .burmese: "မြန်မာ"
-        case .nepali: "नेपाली"
-        }
-    }
-
-    private static var current: Self {
-        UserDefaults.standard.string(forKey: storageKey).flatMap(Self.init(rawValue:)) ?? .system
-    }
-
-    var locale: Locale {
-        self == .system ? .autoupdatingCurrent : Locale(identifier: rawValue)
-    }
-
-    static var formattingLocale: Locale { current.locale }
-
-    static func text(_ key: String.LocalizationValue, table: String? = nil) -> String {
-        let language = current
-        let bundle: Bundle
-        if language != .system,
-           let url = Bundle.main.url(forResource: language.rawValue, withExtension: "lproj"),
-           let localized = Bundle(url: url) {
-            bundle = localized
-        } else {
-            bundle = .main
-        }
-        return String(localized: key, table: table, bundle: bundle, locale: language.locale)
-    }
-}
 
 @main
 struct ExtensionApp: App {
@@ -87,10 +35,16 @@ struct ExtensionApp: App {
             .task(id: scenePhase) {
                 if scenePhase == .active {
                     await model.restoreLogin()
+                    model.importSharedSends()
                     showSharedPhotos()
+                } else {
+                    model.publishPhotoShareSession()
                 }
             }
-            .onChange(of: model.account?.identity) { _, _ in showSharedPhotos() }
+            .onChange(of: model.account?.identity) { _, _ in
+                model.publishPhotoShareSession()
+                showSharedPhotos()
+            }
             .sheet(isPresented: $showingImportedPhotos) {
                 ChatPhotoForwardSheet(model: model, files: importedPhotos, title: "图片", sentFile: { photo in
                     try? ShareInbox.remove(photo)
@@ -145,28 +99,6 @@ enum DeliveryState: Int, Codable, Comparable {
         case .received: AppLanguage.text("已接收")
         case .read: AppLanguage.text("已读")
         }
-    }
-}
-
-private struct TrackedMessage {
-    static let prefix = "SIPCLIENT-MESSAGE:"
-    let id: UUID
-    let text: String
-
-    var body: String { Self.prefix + id.uuidString + ":" + text }
-
-    init(id: UUID, text: String) {
-        self.id = id
-        self.text = text
-    }
-
-    init?(_ body: String) {
-        guard body.hasPrefix(Self.prefix) else { return nil }
-        let payload = body.dropFirst(Self.prefix.count)
-        let idLength = 36
-        guard payload.count > idLength, let id = UUID(uuidString: String(payload.prefix(idLength))),
-              payload.dropFirst(idLength).first == ":" else { return nil }
-        self.init(id: id, text: String(payload.dropFirst(idLength + 1)))
     }
 }
 
@@ -428,6 +360,7 @@ final class PhoneModel: ObservableObject {
     }
 
     private func applyReceipt(id: UUID, state: DeliveryState, from sender: String, account: SIPAccount) {
+        if !history.contains(where: { $0.id == id }) { importSharedSends() }
         let receipt = state == .read ? "Read" : "Delivered"
         voice.logActivity("RECEIPT Incoming id=\(id) from=\(sender) to=\(account.user) state=\(receipt)")
         if let index = history.firstIndex(where: {
@@ -518,6 +451,44 @@ final class PhoneModel: ObservableObject {
         }
     }
 
+    func publishPhotoShareSession() {
+        guard let account, AccountSession.supports(account) else { return }
+        let contacts = SIPContact.byRecipient(UserDefaults.standard.data(forKey: SIPContact.storageKey) ?? Data(),
+                                              account: account)
+        let numbers = Set(contacts.keys).union(history.map(\.recipient))
+        let recipients = numbers.filter { $0 != account.user && SIPAccount.validUser($0) }.map { number in
+            ShareInbox.Recipient(number: number, name: contacts[number]?.displayName(fallback: number) ?? number)
+        }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        ShareInbox.publish(account, recipients: recipients)
+    }
+
+    func importSharedSends() {
+        guard let account, let service = attachmentService,
+              let folder = try? ShareInbox.sentFolder(account) else { return }
+        let shared = AttachmentService(account: account, session: accountSession, outgoingRoot: folder)
+        let manager = FileManager.default
+        for (record, photo) in ShareInbox.sentPhotos(in: folder) {
+            do {
+                let source = try shared.localFile(photo.attachment, outgoing: true)
+                let destination = try service.localFile(photo.attachment, outgoing: true)
+                if !manager.fileExists(atPath: destination.path) {
+                    try manager.createDirectory(at: destination.deletingLastPathComponent(),
+                                                withIntermediateDirectories: true)
+                    try manager.copyItem(at: source, to: destination)
+                }
+                if !history.contains(where: { $0.id == photo.id }) {
+                    save(OutgoingMessage(id: photo.id, recipient: photo.recipient, text: "", sentAt: photo.sentAt,
+                                         status: photo.status, attachment: photo.attachment, delivery: .submitted), for: account)
+                    voice.logActivity("MESSAGE Sent id=\(photo.id) status=\(photo.status) from=\(account.user) to=\(photo.recipient)")
+                }
+                try manager.removeItem(at: record)
+                try? manager.removeItem(at: source.deletingLastPathComponent())
+            } catch {
+                continue
+            }
+        }
+    }
+
     private func save(_ message: OutgoingMessage, for account: SIPAccount) {
         history.insert(message, at: 0)
         persist(for: account)
@@ -545,6 +516,7 @@ final class PhoneModel: ObservableObject {
     func logout() async {
         guard signedIn, !sending, !connecting else { return }
         RememberedSIPLogin.clear()
+        ShareInbox.clearSession()
         rememberedLogin = nil
         restoreError = nil
         receiptTask?.cancel()
@@ -587,45 +559,6 @@ fileprivate struct RememberedSIPLogin: Codable {
 
     static func clear() {
         UserDefaults.standard.removeObject(forKey: storageKey)
-    }
-}
-
-enum SavedSIPPassword {
-    private static let service = "local.sip.extensionclient.credentials"
-
-    static func load(for account: String) -> String? {
-        var query = attributes(for: account)
-        query[kSecReturnData as String] = true
-        query[kSecMatchLimit as String] = kSecMatchLimitOne
-        var item: CFTypeRef?
-        guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess,
-              let data = item as? Data else { return nil }
-        return String(data: data, encoding: .utf8)
-    }
-
-    @discardableResult
-    static func save(_ password: String, for account: String) -> Bool {
-        guard !password.isEmpty else { return false }
-        let query = attributes(for: account)
-        let value = [kSecValueData as String: Data(password.utf8)]
-        let status = SecItemUpdate(query as CFDictionary, value as CFDictionary)
-        if status == errSecSuccess { return true }
-        guard status == errSecItemNotFound else { return false }
-        var item = query.merging(value) { original, _ in original }
-        item[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
-        return SecItemAdd(item as CFDictionary, nil) == errSecSuccess
-    }
-
-    static func remove(for account: String) {
-        SecItemDelete(attributes(for: account) as CFDictionary)
-    }
-
-    private static func attributes(for account: String) -> [String: Any] {
-        [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account
-        ]
     }
 }
 

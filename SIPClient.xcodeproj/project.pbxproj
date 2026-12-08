@@ -23,6 +23,11 @@
         AA0000000000000000000044 = {isa = PBXBuildFile; fileRef = AA0000000000000000000043; };
         AA0000000000000000000046 = {isa = PBXBuildFile; fileRef = AA0000000000000000000045; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
         AA0000000000000000000052 = {isa = PBXBuildFile; fileRef = AA0000000000000000000053; };
+        AA0000000000000000000056 = {isa = PBXBuildFile; fileRef = AA0000000000000000000055; };
+        AA0000000000000000000057 = {isa = PBXBuildFile; fileRef = AA0000000000000000000055; };
+        AA0000000000000000000058 = {isa = PBXBuildFile; fileRef = AA0000000000000000000013; };
+        AA0000000000000000000059 = {isa = PBXBuildFile; fileRef = AA0000000000000000000018; };
+        AA000000000000000000005A = {isa = PBXBuildFile; fileRef = AA0000000000000000000037; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -44,6 +49,7 @@
         AA000000000000000000004C = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
         AA000000000000000000004D = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = ShareInbox.entitlements; sourceTree = "<group>"; };
         AA0000000000000000000053 = {isa = PBXFileReference; lastKnownFileType = text.json.xcstrings; path = Localizable.xcstrings; sourceTree = "<group>"; };
+        AA0000000000000000000055 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SharedSIP.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -91,6 +97,7 @@
 				AA0000000000000000000037 /* Diagnostics.swift */,
                 AA0000000000000000000041 /* ShareInbox.swift */,
                 AA000000000000000000004D /* ShareInbox.entitlements */,
+                AA0000000000000000000055 /* SharedSIP.swift */,
 			);
 			path = SIPClient;
 			sourceTree = "<group>";
@@ -233,6 +240,7 @@
 				AA0000000000000000000028 /* Contacts.swift in Sources */,
 				AA0000000000000000000038 /* Diagnostics.swift in Sources */,
                 AA0000000000000000000040 /* ShareInbox.swift in Sources */,
+                AA0000000000000000000056 /* SharedSIP.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -240,7 +248,7 @@
         AA000000000000000000004A = {
             isa = PBXSourcesBuildPhase;
             buildActionMask = 2147483647;
-            files = (AA0000000000000000000042, AA0000000000000000000044, );
+            files = (AA0000000000000000000042, AA0000000000000000000044, AA0000000000000000000057, AA0000000000000000000058, AA0000000000000000000059, AA000000000000000000005A, );
             runOnlyForDeploymentPostprocessing = 0;
         };
 /* End PBXSourcesBuildPhase section */
@@ -326,6 +334,7 @@
             isa = XCBuildConfiguration;
             buildSettings = {
                 APPLICATION_EXTENSION_API_ONLY = YES;
+                SWIFT_ACTIVE_COMPILATION_CONDITIONS = PHOTO_SHARE_EXTENSION;
                 CODE_SIGN_ENTITLEMENTS = SIPClient/ShareInbox.entitlements;
                 DEVELOPMENT_TEAM = D7MTLGTJRD;
                 GENERATE_INFOPLIST_FILE = YES;
@@ -346,6 +355,7 @@
             isa = XCBuildConfiguration;
             buildSettings = {
                 APPLICATION_EXTENSION_API_ONLY = YES;
+                SWIFT_ACTIVE_COMPILATION_CONDITIONS = PHOTO_SHARE_EXTENSION;
                 CODE_SIGN_ENTITLEMENTS = SIPClient/ShareInbox.entitlements;
                 DEVELOPMENT_TEAM = D7MTLGTJRD;
                 GENERATE_INFOPLIST_FILE = YES;
