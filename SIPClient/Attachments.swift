@@ -143,11 +143,15 @@ struct AttachmentService {
                                             withIntermediateDirectories: true)
                 try manager.moveItem(at: legacy, to: destination)
             } else {
-                try await download(attachment, destination: destination)
+                do {
+                    try await download(attachment, destination: destination)
+                } catch {
+                    // Another visible view may have saved and confirmed the same attachment.
+                    guard manager.fileExists(atPath: destination.path) else { throw error }
+                }
             }
         }
-        let receipt = Task { await confirmReceipt(attachment, destination: destination) }
-        await receipt.value
+        Task { await confirmReceipt(attachment, destination: destination) }
         return destination
     }
 

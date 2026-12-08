@@ -2724,6 +2724,12 @@ private struct MessageBubble: View {
     @State private var thumbnail: UIImage?
     @State private var measuredDuration: Double?
     @State private var imageUnavailable = false
+    @State private var thumbnailRetry = 0
+
+    private struct ThumbnailRequest: Hashable {
+        let accountAndMessage: String
+        let retry: Int
+    }
 
     private static let thumbnailCache: NSCache<NSString, UIImage> = {
         let cache = NSCache<NSString, UIImage>()
@@ -2776,6 +2782,10 @@ private struct MessageBubble: View {
         }
         .frame(maxWidth: .infinity, alignment: incoming ? .leading : .trailing)
         .padding(incoming ? .trailing : .leading, 42)
+        .task(id: ThumbnailRequest(accountAndMessage: thumbnailKey as String, retry: thumbnailRetry)) {
+            guard let attachment = message.attachment, attachment.kind == .image else { return }
+            await loadImage(attachment)
+        }
     }
 
     private func imageAttachment(_ attachment: ChatAttachment) -> some View {
@@ -2791,7 +2801,7 @@ private struct MessageBubble: View {
                 .accessibilityLabel(attachment.name)
             } else if imageUnavailable {
                 Button {
-                    Task { await loadImage(attachment) }
+                    thumbnailRetry += 1
                 } label: {
                     Label(attachment.name, systemImage: "arrow.clockwise")
                 }
@@ -2800,7 +2810,6 @@ private struct MessageBubble: View {
                 ProgressView().frame(width: 150, height: 100)
             }
         }
-        .task(id: thumbnailKey) { await loadImage(attachment) }
     }
 
     private func voiceAttachment(_ attachment: ChatAttachment) -> some View {
@@ -2837,15 +2846,13 @@ private struct MessageBubble: View {
     }
 
     private func loadImage(_ attachment: ChatAttachment) async {
-        guard thumbnail == nil, !downloading, model.account != nil else { return }
+        guard thumbnail == nil, model.account != nil, !Task.isCancelled else { return }
         let key = thumbnailKey
         if let cached = Self.thumbnailCache.object(forKey: key) {
             thumbnail = cached
             return
         }
-        downloading = true
         imageUnavailable = false
-        defer { downloading = false }
         do {
             let file = try await attachmentFile(attachment)
             try Task.checkCancellation()
