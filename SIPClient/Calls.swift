@@ -7,30 +7,42 @@ import linphonesw
 
 final class SIPActivityLog: @unchecked Sendable {
     private static let queue = DispatchQueue(label: "win.amazonberry.sipclient.activity-log")
-    private let url: URL
+    private static let trackedMethods: Set<String> = [
+        "MESSAGE", "INVITE", "ACK", "CANCEL", "BYE", "PRACK", "UPDATE", "INFO"
+    ]
+    private let legacyURL: URL
+    private let directory: URL
 
     init(user: String, host: String, port: UInt16) {
         let account = "\(user)@\(host.lowercased()):\(port)"
         let name = SHA256.hash(data: Data(account.utf8)).map { String(format: "%02x", $0) }.joined()
-        url = URL.applicationSupportDirectory
-            .appendingPathComponent("SIPActivityLogs", isDirectory: true)
-            .appendingPathComponent(name + ".log")
+        let root = URL.applicationSupportDirectory.appendingPathComponent("SIPActivityLogs", isDirectory: true)
+        legacyURL = root.appendingPathComponent(name + ".log")
+        directory = root.appendingPathComponent(name, isDirectory: true)
+        Self.queue.async { _ = try? self.retainedFiles(now: .now) }
+    }
+
+    static func isRelevantSIPPacket(_ message: String) -> Bool {
+        let lines = message.split(whereSeparator: \.isNewline)
+        guard let index = lines.firstIndex(where: {
+            let words = $0.split(separator: " ")
+            return words.first == "SIP/2.0" || (words.count == 3 && words.last == "SIP/2.0")
+        }) else { return false }
+        let startLine = lines[index].split(separator: " ")
+        if startLine.first != "SIP/2.0" {
+            return startLine.first.map { trackedMethods.contains(String($0)) } ?? false
+        }
+        let cseq = lines[lines.index(after: index)...].first { $0.lowercased().hasPrefix("cseq:") }
+        return cseq?.split(whereSeparator: \.isWhitespace).last.map { trackedMethods.contains(String($0)) } ?? false
     }
 
     func append(_ raw: String) {
         guard !raw.isEmpty else { return }
-        let bytes = Data((raw.hasSuffix("\n") ? raw : raw + "\n").utf8)
-        Self.queue.async { [url] in
+        let date = Date.now
+        Self.queue.async {
             do {
-                let manager = FileManager.default
-                try manager.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-                if !manager.fileExists(atPath: url.path) {
-                    try Data().write(to: url, options: .completeFileProtectionUntilFirstUserAuthentication)
-                }
-                let handle = try FileHandle(forWritingTo: url)
-                defer { try? handle.close() }
-                try handle.seekToEnd()
-                try handle.write(contentsOf: bytes)
+                _ = try self.retainedFiles(now: date)
+                try self.write(raw, date: date)
             } catch {
                 Logger(subsystem: "win.amazonberry.sipclient", category: "SIPLog").error("Could not write SIP activity log")
             }
@@ -39,22 +51,77 @@ final class SIPActivityLog: @unchecked Sendable {
 
     func read() async throws -> String {
         try await perform {
-            guard FileManager.default.fileExists(atPath: $0.path) else { return "" }
-            return try String(contentsOf: $0, encoding: .utf8)
+            try self.retainedFiles(now: .now).map { try String(contentsOf: $0, encoding: .utf8) }.joined()
         }
     }
 
     func clear() async throws {
         try await perform {
-            if FileManager.default.fileExists(atPath: $0.path) { try FileManager.default.removeItem(at: $0) }
+            let manager = FileManager.default
+            for url in [self.legacyURL, self.directory] where manager.fileExists(atPath: url.path) {
+                try manager.removeItem(at: url)
+            }
         }
     }
 
-    private func perform<T: Sendable>(_ operation: @escaping @Sendable (URL) throws -> T) async throws -> T {
-        try await withCheckedThrowingContinuation { continuation in
-            Self.queue.async { [url] in
-                continuation.resume(with: Result { try operation(url) })
+    private static func dayKey(_ date: Date, calendar: Calendar) -> String {
+        let parts = calendar.dateComponents([.year, .month, .day], from: date)
+        return String(format: "%04d-%02d-%02d", parts.year ?? 0, parts.month ?? 0, parts.day ?? 0)
+    }
+
+    private func retainedFiles(now: Date) throws -> [URL] {
+        let manager = FileManager.default
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .autoupdatingCurrent
+        let earliest = calendar.date(byAdding: .day, value: -2, to: calendar.startOfDay(for: now)) ?? now
+        let firstDay = Self.dayKey(earliest, calendar: calendar)
+        let currentDay = Self.dayKey(now, calendar: calendar)
+        if manager.fileExists(atPath: legacyURL.path) {
+            let old = try String(contentsOf: legacyURL, encoding: .utf8)
+            let format = ISO8601DateFormatter()
+            let events = old.split(separator: "\n").compactMap { line -> (Date, String)? in
+                guard line.first == "[", let end = line.firstIndex(of: "]"),
+                      let date = format.date(from: String(line[line.index(after: line.startIndex)..<end])),
+                      date >= earliest, date <= now else { return nil }
+                let event = line[line.index(after: end)...]
+                guard [" MESSAGE ", " RECEIPT ", " CALL ", " REGISTER "].contains(where: { event.hasPrefix($0) }) else { return nil }
+                return (date, String(line))
             }
+            for (date, line) in events { try write(line, date: date) }
+            try manager.removeItem(at: legacyURL)
+        }
+        guard manager.fileExists(atPath: directory.path) else { return [] }
+        var files: [URL] = []
+        for file in try manager.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+        where file.pathExtension == "log" {
+            let day = file.deletingPathExtension().lastPathComponent
+            if day < firstDay || day > currentDay {
+                try manager.removeItem(at: file)
+            } else {
+                files.append(file)
+            }
+        }
+        return files.sorted { $0.lastPathComponent < $1.lastPathComponent }
+    }
+
+    private func write(_ raw: String, date: Date) throws {
+        let manager = FileManager.default
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .autoupdatingCurrent
+        let url = directory.appendingPathComponent(Self.dayKey(date, calendar: calendar) + ".log")
+        try manager.createDirectory(at: directory, withIntermediateDirectories: true)
+        if !manager.fileExists(atPath: url.path) {
+            try Data().write(to: url, options: .completeFileProtectionUntilFirstUserAuthentication)
+        }
+        let handle = try FileHandle(forWritingTo: url)
+        defer { try? handle.close() }
+        try handle.seekToEnd()
+        try handle.write(contentsOf: Data((raw.hasSuffix("\n") ? raw : raw + "\n").utf8))
+    }
+
+    private func perform<T: Sendable>(_ operation: @escaping @Sendable () throws -> T) async throws -> T {
+        try await withCheckedThrowingContinuation { continuation in
+            Self.queue.async { continuation.resume(with: Result { try operation() }) }
         }
     }
 }
@@ -207,7 +274,9 @@ final class VoiceCall: NSObject, ObservableObject {
         configuration = account
         if let activityLog {
             let service = LoggingService.Instance
-            let listener = LoggingServiceDelegateStub { _, _, _, message in activityLog.append(message) }
+            let listener = LoggingServiceDelegateStub { _, _, _, message in
+                if SIPActivityLog.isRelevantSIPPacket(message) { activityLog.append(message) }
+            }
             previousLogMask = service.logLevelMask
             service.addDelegate(delegate: listener)
             service.logLevel = .Message
@@ -256,6 +325,9 @@ final class VoiceCall: NSObject, ObservableObject {
                 let reason = registeredAccount.errorInfo?.reason
                 Task { @MainActor in
                     guard let self, self.core === callbackCore else { return }
+                    if state == .Ok || state == .Failed || state == .Cleared {
+                        self.logActivity("REGISTER state=\(state) code=\(code) reason=\(String(describing: reason))")
+                    }
                     if state == .Ok { self.finishRegistration(.success(())) }
                     if state == .Failed {
                         let error: SIPError
@@ -707,10 +779,15 @@ final class VoiceCall: NSObject, ObservableObject {
     }
 
     private func update(_ eventCall: Call, state: Call.State) {
-        let callID = eventCall.callLog?.callId ?? "unknown"
-        let from = eventCall.callLog?.fromAddress?.asStringUriOnly() ?? "unknown"
-        let to = eventCall.callLog?.toAddress?.asStringUriOnly() ?? "unknown"
-        logActivity("CALL state=\(state) id=\(callID) from=\(from) to=\(to) reason=\(eventCall.reason)")
+        switch state {
+        case .IncomingReceived, .OutgoingInit, .OutgoingRinging, .Connected, .Error, .End:
+            let callID = eventCall.callLog?.callId ?? "unknown"
+            let from = eventCall.callLog?.fromAddress?.asStringUriOnly() ?? "unknown"
+            let to = eventCall.callLog?.toAddress?.asStringUriOnly() ?? "unknown"
+            logActivity("CALL state=\(state) id=\(callID) from=\(from) to=\(to) reason=\(eventCall.reason)")
+        default:
+            break
+        }
         if state == .IncomingReceived {
             if phase.active || systemCallID != nil {
                 try? eventCall.decline(reason: .Busy)
