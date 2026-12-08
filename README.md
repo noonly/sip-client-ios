@@ -6,11 +6,11 @@
 
 这是自制客户端之间的功能。用 `tt.amazonberry.win` 的 SIP 账号登录后，在聊天窗口选择图片、录音或文件。App 与诊断日志共用账号令牌，收件人可以在聊天里点开文件。每个附件最多 10 MB，服务端保留七天。
 
-上传端点为 `POST /upload`，请求体是文件，`X-SIP-Recipient` 是收件人的 SIP 用户名。Worker 向账号服务解析收件人的用户 ID，然后将文件和双方用户 ID 存入私有 R2。返回的附件编号为 48 个十六进制字符。SIP 消息以 `SIPCLIENT-ATTACHMENT:` 开头，随后是 Base64 编码的 UTF-8 JSON，字段为 `id`、`kind`（`image`、`voice` 或 `file`）和 `name`。下载端点是 `GET /files/{id}`，只有发送者和指定收件人可以访问。两个端点都使用 HTTPS Bearer JWT。
+上传端点为 `POST /upload`，请求体是文件，`X-SIP-Recipient` 是收件人的 SIP 用户名。Worker 从 JWT 的 `sip_address` 确认发送者，并把发送者与收件人的完整 SIP 地址随文件存入私有 R2。返回的附件编号为 48 个十六进制字符。SIP 消息以 `SIPCLIENT-ATTACHMENT:` 开头，随后是 Base64 编码的 UTF-8 JSON，字段为 `id`、`kind`（`image`、`voice` 或 `file`）和 `name`。下载端点是 `GET /files/{id}`，只有发送者和指定收件人可以访问。两个端点都使用 HTTPS Bearer JWT。
 
 ## 部署附件 Worker
 
-先部署 SIP 账号服务的 `POST /auth/token/recipient`。设置 Worker 的 JWT 验签公钥，并把账号服务的 `TOKEN_DIRECTORY_SECRET` 同步到 Worker 的 `ATTACHMENT_DIRECTORY_SECRET`。
+先更新 SIP 账号服务，让它在登录和续期签发的 JWT 中携带 `sip_address`。Worker 只需要 JWT 验签公钥。附件保留七天，期间应避免把同一 SIP 地址重新分配给其他人。
 
 在 `cloudflare/` 中运行：
 
@@ -20,7 +20,6 @@ npx wrangler r2 bucket create sip-client-attachments
 npx wrangler r2 bucket lifecycle add sip-client-attachments expire-attachments attachments/ --expire-days 7
 npx wrangler deploy
 npx wrangler secret put JWT_PUBLIC_KEY < public.pem
-npx wrangler secret put ATTACHMENT_DIRECTORY_SECRET
 ```
 
 ## 语音通话

@@ -59,7 +59,7 @@ export async function authorizeJWT(request, env, scope) {
     if (typeof claims.scope !== "string" || !claims.scope.split(" ").includes(scope)) {
       return { status: 403 };
     }
-    return { status: 200, userId: claims.sub };
+    return { status: 200, userId: claims.sub, sipAddress: claims.sip_address };
   } catch {
     return tokenRejected("JWT_FORMAT");
   }
