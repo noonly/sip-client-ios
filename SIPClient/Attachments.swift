@@ -112,12 +112,16 @@ struct AttachmentService {
     }
 
     func localFile(_ attachment: ChatAttachment, outgoing: Bool) throws -> URL {
+        try localFile(attachment, outgoing: outgoing, legacy: false)
+    }
+
+    private func localFile(_ attachment: ChatAttachment, outgoing: Bool, legacy: Bool) throws -> URL {
         guard let remote = attachment.fileAt(Self.base) else { throw AttachmentError.download }
         let identity = "\(account.user)@\(account.host.lowercased()):\(account.port)"
         let accountKey = SHA256.hash(data: Data(identity.utf8)).map { String(format: "%02x", $0) }.joined()
-        let root = try FileManager.default.url(for: outgoing ? .applicationSupportDirectory : .cachesDirectory,
+        let root = try FileManager.default.url(for: legacy ? .cachesDirectory : .applicationSupportDirectory,
                                                in: .userDomainMask, appropriateFor: nil, create: true)
-        let folder = root.appendingPathComponent("SIPAttachments").appendingPathComponent(accountKey)
+        let folder = root.appendingPathComponent(outgoing || legacy ? "SIPAttachments" : "SIPReceivedAttachments").appendingPathComponent(accountKey)
             .appendingPathComponent(remote.lastPathComponent)
         let name = (attachment.name as NSString).lastPathComponent
         let safeName = name.isEmpty || name == "." || name == ".." || name.utf8.count > 240 ? "attachment" : name
@@ -126,12 +130,48 @@ struct AttachmentService {
 
     func file(_ attachment: ChatAttachment, outgoing: Bool) async throws -> URL {
         let destination = try localFile(attachment, outgoing: outgoing)
-        if FileManager.default.fileExists(atPath: destination.path) { return destination }
-        guard !outgoing || attachment.kind == .file else { throw AttachmentError.download }
-        return try await download(attachment, destination: destination)
+        let manager = FileManager.default
+        if outgoing {
+            guard manager.fileExists(atPath: destination.path) else { throw AttachmentError.download }
+            return destination
+        }
+
+        if !manager.fileExists(atPath: destination.path) {
+            let legacy = try localFile(attachment, outgoing: false, legacy: true)
+            if manager.fileExists(atPath: legacy.path) {
+                try manager.createDirectory(at: destination.deletingLastPathComponent(),
+                                            withIntermediateDirectories: true)
+                try manager.moveItem(at: legacy, to: destination)
+            } else {
+                try await download(attachment, destination: destination)
+            }
+        }
+        let receipt = Task { await confirmReceipt(attachment, destination: destination) }
+        await receipt.value
+        return destination
     }
 
-    private func download(_ attachment: ChatAttachment, destination: URL) async throws -> URL {
+    private func confirmReceipt(_ attachment: ChatAttachment, destination: URL) async {
+        guard let url = attachment.fileAt(Self.base) else { return }
+        let folder = destination.deletingLastPathComponent().deletingLastPathComponent()
+        let marker = folder.appendingPathComponent(".received-" + url.lastPathComponent)
+        guard !FileManager.default.fileExists(atPath: marker.path) else { return }
+
+        do {
+            let (_, status) = try await session.authorized(account) { token in
+                var request = URLRequest(url: url.appendingPathComponent("received"), timeoutInterval: 10)
+                request.httpMethod = "POST"
+                request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
+                let (data, response) = try await URLSession.shared.data(for: request, delegate: RejectRedirects())
+                return (data, (response as? HTTPURLResponse)?.statusCode ?? 0)
+            }
+            if status == 204 { try Data().write(to: marker, options: .atomic) }
+        } catch {
+            // The local copy remains usable. The next open retries confirmation.
+        }
+    }
+
+    private func download(_ attachment: ChatAttachment, destination: URL) async throws {
         guard let url = attachment.fileAt(Self.base) else { throw AttachmentError.download }
         let (source, status) = try await session.authorized(account) { token in
             var request = URLRequest(url: url, timeoutInterval: 30)
@@ -153,7 +193,6 @@ struct AttachmentService {
         if !FileManager.default.fileExists(atPath: destination.path) {
             try FileManager.default.moveItem(at: source, to: destination)
         }
-        return destination
     }
 }
 

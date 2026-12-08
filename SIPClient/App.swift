@@ -2394,6 +2394,10 @@ private struct ChatImageGallery: View {
         guard !Task.isCancelled else { return }
         guard files[selection.id] != nil else { failed = true; return }
         items = previewItems(files)
+        if let selected = selection.photos.first(where: { $0.id == selection.id }),
+           selected.incoming == true, let attachment = selected.attachment {
+            _ = try? await attachmentService.file(attachment, outgoing: false)
+        }
 
         // The initial preview uses cached files. Add other available photos in one batch.
         for photo in selection.photos where files[photo.id] == nil && photo.incoming == true {
@@ -2880,9 +2884,11 @@ private struct MessageBubble: View {
         let id = message.remoteID ?? message.id
         do {
             let local = try service.localFile(attachment, outgoing: !incoming)
-            if FileManager.default.fileExists(atPath: local.path) { return local }
+            let hadLocalFile = FileManager.default.fileExists(atPath: local.path)
             let file = try await service.file(attachment, outgoing: !incoming)
-            model.voice.logActivity("ATTACHMENT Download id=\(id) type=\(attachment.kind.rawValue) status=200")
+            if !hadLocalFile {
+                model.voice.logActivity("ATTACHMENT Download id=\(id) type=\(attachment.kind.rawValue) status=200")
+            }
             return file
         } catch is CancellationError {
             throw CancellationError()
