@@ -1,6 +1,6 @@
 import { authorizeJWT } from "../jwt.mjs";
 
-const MAX_BYTES = 128 * 1024;
+const MAX_BYTES = 1024 * 1024;
 const MAX_AGE_MS = 3 * 24 * 60 * 60 * 1000;
 const ID = /^[a-f0-9]{32}$/;
 const PREFIX = "reports/";
@@ -9,6 +9,7 @@ const TIME = "\\[[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z\\]";
 const ID_FIELD = "[A-Za-z0-9_.+~@%-]{1,128}";
 const USER = "[A-Za-z0-9_.+~-]{1,64}";
 const reportLine = new RegExp([
+  `^DAY [0-9]{4}-[0-9]{2}-[0-9]{2}$`,
   `^${TIME} MESSAGE Outgoing id=${ID_FIELD} type=(?:text|voice|image|file) from=${USER} to=${USER}$`,
   `^${TIME} MESSAGE Sent id=${ID_FIELD} status=[1-6][0-9]{2} from=${USER} to=${USER}$`,
   `^${TIME} MESSAGE Incoming id=${ID_FIELD} type=(?:text|voice|image|file) from=${USER} to=${USER} state=(?:Read|Delivered)$`,

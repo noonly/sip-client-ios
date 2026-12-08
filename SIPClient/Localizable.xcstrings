@@ -1,6 +1,88 @@
 {
   "sourceLanguage" : "zh-Hans",
   "strings" : {
+    "报告超过大小限制，已保留每个所选日期的最新记录。" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The report exceeded the size limit. It includes the most recent entries from each selected day."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "サイズ上限を超えたため、選択した各日の最新の記録を含めています。"
+          }
+        },
+        "my" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "အရွယ်အစား ကန့်သတ်ချက်ကြောင့် ရွေးထားသည့် နေ့တိုင်း၏ နောက်ဆုံးမှတ်တမ်းများကိုသာ ထည့်ထားသည်။"
+          }
+        },
+        "ne" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "आकार सीमा नाघेकाले छानिएका प्रत्येक दिनका पछिल्ला अभिलेख समावेश छन्।"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Báo cáo vượt giới hạn kích thước và giữ các mục gần nhất của mỗi ngày đã chọn."
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "報告超過大小限制，已保留每個所選日期的最新紀錄。"
+          }
+        }
+      }
+    },
+    "选择" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Select"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "選択"
+          }
+        },
+        "my" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ရွေးချယ်ရန်"
+          }
+        },
+        "ne" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "छान्नुहोस्"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Chọn"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "選取"
+          }
+        }
+      }
+    },
     "已发送" : {
       "extractionState" : "manual",
       "localizations" : {

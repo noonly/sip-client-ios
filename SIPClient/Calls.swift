@@ -10,8 +10,15 @@ final class SIPActivityLog: @unchecked Sendable {
     private static let trackedMethods: Set<String> = [
         "MESSAGE", "INVITE", "ACK", "CANCEL", "BYE", "PRACK", "UPDATE", "INFO"
     ]
+    struct DayLog: Sendable {
+        let day: String
+        let text: String
+    }
+
+    private static let retentionDays = 30
     private let legacyURL: URL
     private let directory: URL
+    private var lastPrunedDay: String?
 
     init(user: String, host: String, port: UInt16) {
         let account = "\(user)@\(host.lowercased()):\(port)"
@@ -19,7 +26,7 @@ final class SIPActivityLog: @unchecked Sendable {
         let root = URL.applicationSupportDirectory.appendingPathComponent("SIPActivityLogs", isDirectory: true)
         legacyURL = root.appendingPathComponent(name + ".log")
         directory = root.appendingPathComponent(name, isDirectory: true)
-        Self.queue.async { _ = try? self.retainedFiles(now: .now) }
+        Self.queue.async { try? self.pruneIfNeeded(now: .now) }
     }
 
     static func isRelevantSIPPacket(_ message: String) -> Bool {
@@ -41,7 +48,7 @@ final class SIPActivityLog: @unchecked Sendable {
         let date = Date.now
         Self.queue.async {
             do {
-                _ = try self.retainedFiles(now: date)
+                try self.pruneIfNeeded(now: date)
                 try self.write(raw, date: date)
             } catch {
                 Logger(subsystem: "win.amazonberry.sipclient", category: "SIPLog").error("Could not write SIP activity log")
@@ -49,9 +56,19 @@ final class SIPActivityLog: @unchecked Sendable {
         }
     }
 
-    func read() async throws -> String {
+    func days() async throws -> [String] {
         try await perform {
-            try self.retainedFiles(now: .now).map { try String(contentsOf: $0, encoding: .utf8) }.joined()
+            try self.retainedFiles(now: .now).reversed().map { $0.deletingPathExtension().lastPathComponent }
+        }
+    }
+
+    func read(days: Set<String>? = nil) async throws -> [DayLog] {
+        try await perform {
+            try self.retainedFiles(now: .now).compactMap { file in
+                let day = file.deletingPathExtension().lastPathComponent
+                guard days?.contains(day) != false else { return nil }
+                return DayLog(day: day, text: try String(contentsOf: file, encoding: .utf8))
+            }
         }
     }
 
@@ -61,7 +78,17 @@ final class SIPActivityLog: @unchecked Sendable {
             for url in [self.legacyURL, self.directory] where manager.fileExists(atPath: url.path) {
                 try manager.removeItem(at: url)
             }
+            self.lastPrunedDay = nil
         }
+    }
+
+    private func pruneIfNeeded(now: Date) throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .autoupdatingCurrent
+        let day = Self.dayKey(now, calendar: calendar)
+        guard lastPrunedDay != day else { return }
+        _ = try retainedFiles(now: now)
+        lastPrunedDay = day
     }
 
     private static func dayKey(_ date: Date, calendar: Calendar) -> String {
@@ -73,7 +100,7 @@ final class SIPActivityLog: @unchecked Sendable {
         let manager = FileManager.default
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = .autoupdatingCurrent
-        let earliest = calendar.date(byAdding: .day, value: -2, to: calendar.startOfDay(for: now)) ?? now
+        let earliest = calendar.date(byAdding: .day, value: -(Self.retentionDays - 1), to: calendar.startOfDay(for: now)) ?? now
         let firstDay = Self.dayKey(earliest, calendar: calendar)
         let currentDay = Self.dayKey(now, calendar: calendar)
         if manager.fileExists(atPath: legacyURL.path) {

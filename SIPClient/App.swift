@@ -984,21 +984,40 @@ private struct Dashboard: View {
 
 private struct MessageLogPage: View {
     @ObservedObject var model: PhoneModel
-    @State private var content = ""
+    @State private var days: [String] = []
+    @State private var selection = Set<String>()
+    @State private var selecting = false
+    @State private var preparing = false
     @State private var copied = false
-    @State private var clearVersion = 0
     @State private var actionError: String?
     @State private var diagnosticReport: DiagnosticReport?
 
     var body: some View {
-        ScrollView([.vertical, .horizontal]) {
-            Text(verbatim: content)
-                .font(.system(.footnote, design: .monospaced))
-                .textSelection(.enabled)
-                .padding()
+        List(days, id: \.self) { day in
+            if selecting {
+                Button {
+                    if !selection.insert(day).inserted { selection.remove(day) }
+                } label: {
+                    HStack {
+                        Image(systemName: selection.contains(day) ? "checkmark.circle.fill" : "circle")
+                            .foregroundStyle(selection.contains(day) ? Color.accentColor : .secondary)
+                        Text(day).foregroundStyle(.primary)
+                        Spacer()
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(selection.contains(day) ? [.isSelected] : [])
+            } else if let log = model.voice.activityLog {
+                NavigationLink {
+                    MessageLogDayPage(day: day, log: log)
+                } label: {
+                    Text(day)
+                }
+            }
         }
         .overlay {
-            if content.isEmpty {
+            if days.isEmpty {
                 ContentUnavailableView(AppLanguage.text("暂无消息日志"), systemImage: "doc.text")
             }
         }
@@ -1006,32 +1025,53 @@ private struct MessageLogPage: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
-                Button(AppLanguage.text("提交诊断日志"), systemImage: "square.and.arrow.up") {
-                    diagnosticReport = DiagnosticReport(raw: content)
+                Button(AppLanguage.text(selecting ? "取消" : "选择")) {
+                    selecting.toggle()
+                    selection = []
                 }
-                .labelStyle(.iconOnly)
-                .disabled(content.isEmpty)
-                Button(AppLanguage.text(copied ? "已复制" : "复制全部")) {
-                    Task {
-                        do {
-                            UIPasteboard.general.string = try await model.voice.activityLog?.read() ?? ""
-                            copied = true
-                        } catch { actionError = error.localizedDescription }
+                .disabled(days.isEmpty || preparing)
+
+                if !selecting {
+                    Menu {
+                        Button(AppLanguage.text(copied ? "已复制" : "复制全部"), systemImage: "doc.on.doc") {
+                            Task {
+                                do {
+                                    let entries = try await model.voice.activityLog?.read() ?? []
+                                    UIPasteboard.general.string = entries.map(\.text).joined()
+                                    copied = true
+                                } catch { actionError = error.localizedDescription }
+                            }
+                        }
+                        Button(AppLanguage.text("清空全部"), systemImage: "trash", role: .destructive) {
+                            Task {
+                                do {
+                                    try await model.clearActivityLog()
+                                    days = []
+                                    selection = []
+                                    copied = false
+                                } catch { actionError = error.localizedDescription }
+                            }
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis.circle")
                     }
+                    .disabled(days.isEmpty)
                 }
-                .disabled(content.isEmpty)
-                Button(AppLanguage.text("清空全部"), systemImage: "trash", role: .destructive) {
-                    Task {
-                        do {
-                            try await model.clearActivityLog()
-                            content = ""
-                            copied = false
-                            clearVersion += 1
-                        } catch { actionError = error.localizedDescription }
+            }
+        }
+        .safeAreaInset(edge: .bottom) {
+            if selecting {
+                HStack {
+                    Spacer()
+                    if preparing { ProgressView() }
+                    Button(AppLanguage.text("提交诊断日志")) {
+                        Task { await prepareReport() }
                     }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(selection.isEmpty || preparing)
                 }
-                .labelStyle(.iconOnly)
-                .disabled(content.isEmpty)
+                .padding()
+                .background(.bar)
             }
         }
         .sheet(isPresented: Binding(
@@ -1046,13 +1086,68 @@ private struct MessageLogPage: View {
         } message: {
             Text(actionError ?? "")
         }
-        .task(id: clearVersion) {
+        .task(id: model.account?.identity) {
+            days = []
+            selection = []
+            selecting = false
             while !Task.isCancelled {
-                if let text = try? await model.voice.activityLog?.read(), !Task.isCancelled {
-                    content = text
+                if let available = try? await model.voice.activityLog?.days(), !Task.isCancelled,
+                   available != days {
+                    days = available
+                    selection.formIntersection(available)
+                    if available.isEmpty { selecting = false }
                 }
-                try? await Task.sleep(for: .seconds(1))
+                try? await Task.sleep(for: .seconds(5))
             }
+        }
+    }
+
+    private func prepareReport() async {
+        guard !preparing, !selection.isEmpty, let log = model.voice.activityLog else { return }
+        let selected = selection
+        preparing = true
+        defer { preparing = false }
+        do {
+            let entries = try await log.read(days: selected)
+            let report = await Task.detached(priority: .userInitiated) { DiagnosticReport(days: entries) }.value
+            diagnosticReport = report
+        } catch { actionError = error.localizedDescription }
+    }
+}
+
+private struct MessageLogDayPage: View {
+    let day: String
+    let log: SIPActivityLog
+    @State private var content = ""
+    @State private var failed = false
+    @State private var copied = false
+
+    var body: some View {
+        ScrollView([.vertical, .horizontal]) {
+            Text(verbatim: content)
+                .font(.system(.footnote, design: .monospaced))
+                .textSelection(.enabled)
+                .padding()
+        }
+        .overlay {
+            if failed { ContentUnavailableView(AppLanguage.text("暂无消息日志"), systemImage: "doc.text") }
+        }
+        .navigationTitle(day)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button(AppLanguage.text(copied ? "已复制" : "复制全部")) {
+                    UIPasteboard.general.string = content
+                    copied = true
+                }
+                .disabled(content.isEmpty)
+            }
+        }
+        .task {
+            do {
+                content = try await log.read(days: [day]).first?.text ?? ""
+                failed = content.isEmpty
+            } catch { failed = true }
         }
     }
 }

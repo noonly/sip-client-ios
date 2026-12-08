@@ -1,9 +1,10 @@
 import SwiftUI
 import UIKit
 
-struct DiagnosticReport {
-    static let maxBytes = 128 * 1024
+struct DiagnosticReport: Sendable {
+    static let maxBytes = 1024 * 1024
     let text: String
+    let truncated: Bool
 
     private static let date = #"\[[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z\]"#
     private static let id = #"[A-Za-z0-9_.+~@%\-]{1,128}"#
@@ -21,7 +22,27 @@ struct DiagnosticReport {
     ].joined(separator: "|"))
     private static let packetID = try! NSRegularExpression(pattern: "^" + id + "$")
 
-    init(raw: String) {
+    init(days: [SIPActivityLog.DayLog]) {
+        let sections = days.sorted { $0.day < $1.day }.map { day in
+            (header: "DAY " + day.day, entries: Self.project(day.text))
+        }
+        let totalBytes = sections.reduce(0) { count, section in
+            count + section.header.utf8.count + 1 + section.entries.reduce(0) { $0 + $1.utf8.count + 1 }
+        }
+        truncated = totalBytes > Self.maxBytes
+        let perDay = truncated ? Self.maxBytes / max(1, sections.count) : Self.maxBytes
+        guard sections.contains(where: { !$0.entries.isEmpty }) else { text = ""; return }
+        text = sections.map { section in
+            var size = section.header.utf8.count + 1
+            let recent = section.entries.reversed().prefix { line in
+                size += line.utf8.count + 1
+                return size <= perDay
+            }
+            return ([section.header] + recent.reversed()).joined(separator: "\n")
+        }.joined(separator: "\n")
+    }
+
+    private static func project(_ raw: String) -> [String] {
         var entries: [String] = []
         let lines = raw.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")
         var index = 0
@@ -57,12 +78,7 @@ struct DiagnosticReport {
                 if Self.isEvent(event) { entries.append(event) }
             }
         }
-        var size = 0
-        let recent = entries.reversed().prefix { entry in
-            size += entry.utf8.count + 1
-            return size <= Self.maxBytes
-        }
-        text = recent.reversed().joined(separator: "\n")
+        return entries
     }
 
     private static func normalized(_ line: String) -> String {
@@ -323,13 +339,28 @@ struct DiagnosticUploadView: View {
                         if report.text.isEmpty {
                             Text(AppLanguage.text("没有可提交的诊断记录")).foregroundStyle(.secondary)
                         } else {
-                            Text(verbatim: report.text).font(.system(.footnote, design: .monospaced))
+                            ScrollView {
+                                LazyVStack(alignment: .leading, spacing: 4) {
+                                    let lines = report.text.split(separator: "\n")
+                                    ForEach(lines.indices, id: \.self) { index in
+                                        Text(verbatim: String(lines[index]))
+                                            .frame(maxWidth: .infinity, alignment: .leading)
+                                    }
+                                }
+                                .font(.system(.footnote, design: .monospaced))
                                 .textSelection(.enabled)
+                            }
+                            .frame(height: 340)
                         }
                     } header: {
                         Text(AppLanguage.text("上传预览"))
                     } footer: {
-                        Text(AppLanguage.text("上传内容仅限诊断字段，不包含聊天正文、附件链接或认证信息。"))
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(AppLanguage.text("上传内容仅限诊断字段，不包含聊天正文、附件链接或认证信息。"))
+                            if report.truncated {
+                                Text(AppLanguage.text("报告超过大小限制，已保留每个所选日期的最新记录。"))
+                            }
+                        }
                     }
 
                     if let account = model.account, !AccountSession.supports(account) {

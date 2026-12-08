@@ -30,7 +30,7 @@ npx wrangler secret put JWT_PUBLIC_KEY < public.pem
 
 ## 提交 SIP 诊断日志
 
-诊断服务使用独立 Worker 和私有 R2 桶。App 只提交预览中的诊断字段，包括消息编号、SIP 状态、回执与通话事件。最近日志超过 128 KiB 时，预览和上传使用能放进限制的最新记录。
+诊断服务使用独立 Worker 和私有 R2 桶。App 只提交预览中的诊断字段，包括消息编号、SIP 状态、回执与通话事件。设备按本地日期保留最近 30 天，可多选日期合并上传。报告超过 1 MiB 时按日保留最新记录。
 
 在 `cloudflare/diagnostics/` 配置 Worker。上传端点 `POST /diagnostics` 使用账号服务签发的 RS256 JWT，验证签发方、密钥 ID、用途、有效期和 `diagnostics:submit` 权限。报告提交者使用 JWT 的 `sub`，存入 R2 对象元数据。
 
