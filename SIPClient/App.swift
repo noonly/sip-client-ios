@@ -205,7 +205,11 @@ struct OutgoingMessage: Codable, Identifiable {
         return requested > (acknowledged ?? .submitted) ? requested : nil
     }
 
-    var summary: String { attachment.map { "[\($0.kind.label)] \($0.name)" } ?? text }
+    var summary: String {
+        guard let attachment else { return text }
+        let label = "[\(attachment.kind.label)]"
+        return attachment.kind == .voice ? label : label + " " + attachment.name
+    }
 }
 
 @MainActor
@@ -1499,6 +1503,7 @@ struct Conversation: View {
     @State private var importingFile = false
     @State private var choosingPhoto = false
     @State private var selectedPhotos: [PhotosPickerItem] = []
+    @State private var photoInPreview: PhotosPickerItem?
     @State private var pendingMedia: DraftMedia?
     @State private var attachmentPreview: URL?
     @StateObject private var voicePlayback = ChatVoicePlayback()
@@ -1750,14 +1755,33 @@ struct Conversation: View {
         } message: {
             Text(AppLanguage.text("只有确认对方客户端支持 CPIM 时才启用。否则对方可能看到消息封装内容。"))
         }
-        .sheet(isPresented: $choosingPhoto) {
+        .sheet(isPresented: $choosingPhoto, onDismiss: { photoInPreview = nil }) {
             NavigationStack {
-                PhotosPicker(selection: $selectedPhotos, selectionBehavior: .continuousAndOrdered,
-                             matching: .images) {
-                    EmptyView()
+                VStack(spacing: 0) {
+                    PhotosPicker(selection: $selectedPhotos, selectionBehavior: .continuousAndOrdered,
+                                 matching: .images) {
+                        EmptyView()
+                    }
+                    .photosPickerStyle(.inline)
+                    .photosPickerAccessoryVisibility(.hidden, edges: .bottom)
+                    if !selectedPhotos.isEmpty {
+                        ScrollView(.horizontal) {
+                            HStack(spacing: 8) {
+                                ForEach(selectedPhotos, id: \.self) { photo in
+                                    Button { photoInPreview = photo } label: {
+                                        PickerPhotoPreview(photo: photo, maxPixels: 180)
+                                            .frame(width: 60, height: 60)
+                                            .clipShape(.rect(cornerRadius: 8))
+                                    }
+                                    .buttonStyle(.plain)
+                                    .accessibilityLabel(AppLanguage.text("图片"))
+                                }
+                            }
+                            .padding(10)
+                        }
+                        .background(.bar)
+                    }
                 }
-                .photosPickerStyle(.inline)
-                .photosPickerAccessoryVisibility(.hidden, edges: .bottom)
                 .navigationTitle(AppLanguage.text("图片"))
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
@@ -1765,13 +1789,27 @@ struct Conversation: View {
                         Button(AppLanguage.text("取消")) { choosingPhoto = false }
                     }
                     ToolbarItem(placement: .confirmationAction) {
-                        Button(AppLanguage.text("发送")) {
-                            let photos = selectedPhotos
-                            choosingPhoto = false
-                            sendPhotos(photos)
-                        }
-                        .disabled(selectedPhotos.isEmpty || model.sending || loadingPhoto)
+                        confirmSelectedPhotos
                     }
+                }
+                .navigationDestination(item: $photoInPreview) { photo in
+                    PickerPhotoPreview(photo: photo, maxPixels: 2400)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .background(.black)
+                        .navigationTitle(AppLanguage.text("图片"))
+                        .navigationBarTitleDisplayMode(.inline)
+                        .toolbar {
+                            ToolbarItemGroup(placement: .confirmationAction) {
+                                Button {
+                                    selectedPhotos.removeAll { $0 == photo }
+                                    photoInPreview = nil
+                                } label: {
+                                    Image(systemName: "minus.circle")
+                                }
+                                .accessibilityLabel(AppLanguage.text("移除附件"))
+                                confirmSelectedPhotos
+                            }
+                        }
                 }
             }
         }
@@ -1805,6 +1843,18 @@ struct Conversation: View {
             recordingTask?.cancel()
             if let recording = recorder.stop() { try? FileManager.default.removeItem(at: recording) }
         }
+    }
+
+    private var confirmSelectedPhotos: some View {
+        Button {
+            let photos = selectedPhotos
+            choosingPhoto = false
+            sendPhotos(photos)
+        } label: {
+            Image(systemName: "checkmark")
+        }
+        .accessibilityLabel(AppLanguage.text("发送"))
+        .disabled(selectedPhotos.isEmpty || model.sending || loadingPhoto)
     }
 
     private func sendPhotos(_ photos: [PhotosPickerItem]) {
@@ -1853,21 +1903,22 @@ struct Conversation: View {
         guard let url = recorder.stop() else { return }
         defer { try? FileManager.default.removeItem(at: url) }
         do {
-            try stageFile(url, kind: .voice, name: AppLanguage.text("语音消息.m4a"))
-            send()
+            let media = try readMedia(url, kind: .voice, name: AppLanguage.text("语音消息.m4a"))
+            Task { _ = await model.send(to: recipient, text: "", media: media) }
         } catch { model.error = error.localizedDescription }
     }
 
     private func stageFile(_ url: URL, kind: MediaKind, name: String) throws {
+        pendingMedia = try readMedia(url, kind: kind, name: name)
+    }
+
+    private func readMedia(_ url: URL, kind: MediaKind, name: String) throws -> DraftMedia {
         let metadata = try url.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey])
         guard metadata.isRegularFile == true, let size = metadata.fileSize,
               size > 0, size <= AttachmentService.maxSize else { throw AttachmentError.size }
-        try stage(Data(contentsOf: url), name: name, kind: kind)
-    }
-
-    private func stage(_ data: Data, name: String, kind: MediaKind) throws {
+        let data = try Data(contentsOf: url)
         guard !data.isEmpty, data.count <= AttachmentService.maxSize else { throw AttachmentError.size }
-        pendingMedia = DraftMedia(name: name, kind: kind, data: data)
+        return DraftMedia(name: name, kind: kind, data: data)
     }
 
     private func send() {
@@ -1879,6 +1930,42 @@ struct Conversation: View {
             if await model.send(to: recipient, text: body, media: media, useCPIM: standardReceipts) {
                 if media != nil { pendingMedia = nil }
                 else if draft == original { draft = "" }
+            }
+        }
+    }
+}
+
+private struct PickerPhotoPreview: View {
+    let photo: PhotosPickerItem
+    let maxPixels: Int
+    @State private var image: UIImage?
+    @State private var failed = false
+
+    var body: some View {
+        Group {
+            if let image {
+                Image(uiImage: image).resizable().scaledToFit()
+            } else if failed {
+                Image(systemName: "photo").foregroundStyle(.secondary)
+            } else {
+                ProgressView()
+            }
+        }
+        .task(id: photo) {
+            do {
+                guard let bytes = try await photo.loadTransferable(type: Data.self),
+                      let source = CGImageSourceCreateWithData(bytes as CFData, nil),
+                      let thumbnail = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                        kCGImageSourceCreateThumbnailFromImageAlways: true,
+                        kCGImageSourceCreateThumbnailWithTransform: true,
+                        kCGImageSourceThumbnailMaxPixelSize: maxPixels
+                      ] as CFDictionary) else {
+                    failed = true
+                    return
+                }
+                image = UIImage(cgImage: thumbnail)
+            } catch {
+                if !Task.isCancelled { failed = true }
             }
         }
     }
