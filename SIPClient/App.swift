@@ -1724,6 +1724,11 @@ struct Conversation: View {
                         }
                 }
                 .padding()
+                .background {
+                    ChatBottomPin(enabled: followingLatest && messages.last?.attachment?.kind == .image,
+                                  imageHeight: latestImageHeight)
+                        .allowsHitTesting(false)
+                }
             }
             .defaultScrollAnchor(.bottom)
             .scrollDismissesKeyboard(.interactively)
@@ -2061,6 +2066,78 @@ struct Conversation: View {
                 if media != nil { pendingMedia = nil }
                 else if draft == original { draft = "" }
             }
+        }
+    }
+}
+
+private struct ChatBottomPin: UIViewRepresentable {
+    let enabled: Bool
+    let imageHeight: CGFloat
+
+    func makeUIView(context: Context) -> PinView { PinView() }
+
+    func updateUIView(_ view: PinView, context: Context) {
+        view.update(enabled: enabled, imageHeight: imageHeight)
+    }
+
+    final class PinView: UIView {
+        private weak var scroll: UIScrollView?
+        private var sizeObservation: NSKeyValueObservation?
+        private var enabled = false
+        private var imageHeight: CGFloat = 0
+        private var pending: DispatchWorkItem?
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            if window == nil {
+                pending?.cancel()
+                sizeObservation = nil
+                scroll = nil
+            } else {
+                connect()
+            }
+        }
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            if scroll == nil { connect() }
+        }
+
+        func update(enabled: Bool, imageHeight: CGFloat) {
+            let changed = self.enabled != enabled || self.imageHeight != imageHeight
+            self.enabled = enabled
+            self.imageHeight = imageHeight
+            if !enabled { pending?.cancel() }
+            else if changed { schedule() }
+        }
+
+        private func connect() {
+            var ancestor = superview
+            while let current = ancestor, !(current is UIScrollView) { ancestor = current.superview }
+            guard let scroll = ancestor as? UIScrollView else { return }
+            self.scroll = scroll
+            sizeObservation = scroll.observe(\.contentSize, options: [.new]) { [weak self] _, _ in
+                DispatchQueue.main.async { self?.schedule() }
+            }
+            schedule()
+        }
+
+        private func schedule() {
+            pending?.cancel()
+            guard enabled, window != nil else { return }
+            let work = DispatchWorkItem { [weak self] in self?.alignBottom() }
+            pending = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(35), execute: work)
+        }
+
+        private func alignBottom() {
+            guard enabled, let scroll, scroll.window != nil,
+                  !scroll.isTracking, !scroll.isDragging, !scroll.isDecelerating else { return }
+            scroll.layoutIfNeeded()
+            let inset = scroll.adjustedContentInset
+            let bottom = max(-inset.top, scroll.contentSize.height - scroll.bounds.height + inset.bottom)
+            guard abs(scroll.contentOffset.y - bottom) > 1 else { return }
+            scroll.setContentOffset(CGPoint(x: scroll.contentOffset.x, y: bottom), animated: false)
         }
     }
 }
