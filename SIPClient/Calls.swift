@@ -268,6 +268,7 @@ final class VoiceCall: NSObject, ObservableObject {
     @Published private(set) var endedConnectedSeconds: Int64?
     @Published private(set) var recentCalls: [RecentCall] = []
     @Published private(set) var unreadMissedCalls = 0
+    @Published private(set) var isRegistered = false
     @Published private(set) var incoming = false
     @Published private(set) var number = ""
     @Published private(set) var muted = false
@@ -395,6 +396,7 @@ final class VoiceCall: NSObject, ObservableObject {
                     if state == .Ok || state == .Failed || state == .Cleared {
                         self.logActivity("REGISTER state=\(state) code=\(code) reason=\(String(describing: reason))")
                     }
+                    if self.isRegistered != (state == .Ok) { self.isRegistered = state == .Ok }
                     if state == .Ok { self.finishRegistration(.success(())) }
                     if state == .Failed {
                         let error: SIPError
@@ -562,6 +564,7 @@ final class VoiceCall: NSObject, ObservableObject {
         previousLogMask = nil
         core = nil
         sdkAccount = nil
+        isRegistered = false
         configuration = nil
         hangUpsByCallID.removeAll()
         hasLoadedRecentCalls = false

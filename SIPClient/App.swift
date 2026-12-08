@@ -37,6 +37,7 @@ struct ExtensionApp: App {
                     await model.restoreLogin()
                     model.importSharedSends()
                     showSharedPhotos()
+                    await model.processSharedPhotoQueue()
                 } else {
                     model.publishPhotoShareSession()
                 }
@@ -44,11 +45,15 @@ struct ExtensionApp: App {
             .onChange(of: model.account?.identity) { _, _ in
                 model.publishPhotoShareSession()
                 showSharedPhotos()
+                if scenePhase == .active { Task { await model.processSharedPhotoQueue() } }
             }
             .sheet(isPresented: $showingImportedPhotos) {
                 ChatPhotoForwardSheet(model: model, files: importedPhotos, title: "图片", sentFile: { photo in
                     try? ShareInbox.remove(photo)
                 }) { showingImportedPhotos = false }
+            }
+            .onReceive(model.voice.$isRegistered) { registered in
+                if registered, scenePhase == .active { Task { await model.processSharedPhotoQueue() } }
             }
             .onReceive(model.voice.$unreadMissedCalls) { unreadMissedCalls = $0 }
             .task(id: badge) { await badge.apply() }
@@ -168,6 +173,7 @@ final class PhoneModel: ObservableObject {
     @Published fileprivate private(set) var rememberedLogin = RememberedSIPLogin.load()
     @Published private(set) var restoreError: String?
     @Published private(set) var sending = false
+    private var processingSharedPhotos = false
     @Published private(set) var connecting = false
     @Published private(set) var history: [OutgoingMessage] = []
     @Published private(set) var typingPeers = Set<String>()
@@ -276,7 +282,7 @@ final class PhoneModel: ObservableObject {
     }
 
     func send(to recipient: String, text: String, media: DraftMedia? = nil,
-              useCPIM: Bool = false) async -> Bool {
+              useCPIM: Bool = false, messageID id: UUID = UUID()) async -> Bool {
         guard let client, let account, !sending else { return false }
         sending = true
         defer { sending = false }
@@ -286,7 +292,6 @@ final class PhoneModel: ObservableObject {
                 guard let service = attachmentService else { throw AttachmentError.configuration }
                 attachment = try await service.upload(media.data, name: media.name, kind: media.kind, recipient: recipient)
             }
-            let id = UUID()
             let sentAt = Date.now
             let body = try attachment?.wireText(sentAt: sentAt) ?? text
             let type = attachment?.kind.rawValue ?? "text"
@@ -454,14 +459,58 @@ final class PhoneModel: ObservableObject {
     }
 
     func publishPhotoShareSession(for restored: SIPAccount? = nil) {
-        guard let account = restored ?? account, AccountSession.supports(account) else { return }
+        let remembered = rememberedLogin.map {
+            SIPAccount(host: $0.host, port: $0.port, user: $0.user, password: "")
+        }
+        guard let account = restored ?? account ?? remembered, AccountSession.supports(account) else {
+            ShareInbox.clearSession()
+            return
+        }
         let contacts = SIPContact.byRecipient(UserDefaults.standard.data(forKey: SIPContact.storageKey) ?? Data(),
                                               account: account)
         let numbers = Set(contacts.keys).union(history.map(\.recipient))
-        let recipients = numbers.filter { $0 != account.user && SIPAccount.validUser($0) }.map { number in
-            ShareInbox.Recipient(number: number, name: contacts[number]?.displayName(fallback: number) ?? number)
+        let recipients: [ShareInbox.Recipient] = numbers.filter { $0 != account.user && SIPAccount.validUser($0) }.map { number -> ShareInbox.Recipient in
+            let contact = contacts[number]
+            return ShareInbox.Recipient(number: number, name: contact?.displayName(fallback: number) ?? number,
+                                        avatar: contact?.avatar)
         }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
         ShareInbox.publish(account, recipients: recipients)
+    }
+
+    func processSharedPhotoQueue() async {
+        guard let account, AccountSession.supports(account), voice.isRegistered, !processingSharedPhotos else { return }
+        let identity = account.identity
+        let key = ShareInbox.Session(host: account.host, port: account.port,
+                                     user: account.user, recipients: []).key
+        processingSharedPhotos = true
+        defer { processingSharedPhotos = false }
+
+        do {
+            for (folder, pending) in ShareInbox.jobs(for: key) {
+                var job = pending
+                while job.nextIndex < job.messageIDs.count {
+                    guard !Task.isCancelled, voice.isRegistered, self.account?.identity == identity else { return }
+                    let index = job.nextIndex
+                    let id = job.messageIDs[index]
+                    if !history.contains(where: { $0.id == id }) {
+                        let recipient = job.recipients[index / job.photos.count]
+                        let name = job.photos[index % job.photos.count]
+                        guard name != ".", name != "..", !name.isEmpty,
+                              name == (name as NSString).lastPathComponent else { throw AttachmentError.download }
+                        let file = folder.appendingPathComponent(name)
+                        let data = try Data(contentsOf: file)
+                        guard (1...ShareInbox.maxBytes).contains(data.count) else { throw AttachmentError.size }
+                        let media = DraftMedia(name: name, kind: .image, data: data)
+                        guard await send(to: recipient, text: "", media: media, messageID: id) else { return }
+                    }
+                    job.nextIndex += 1
+                    try ShareInbox.saveJob(job, in: folder)
+                }
+                try FileManager.default.removeItem(at: folder)
+            }
+        } catch {
+            self.error = error.localizedDescription
+        }
     }
 
     func importSharedSends() {

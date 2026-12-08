@@ -9,6 +9,7 @@ enum ShareInbox {
         var id: String { number }
         let number: String
         let name: String
+        var avatar: Data? = nil
     }
 
     struct Session: Codable {
@@ -19,11 +20,55 @@ enum ShareInbox {
 
         var key: String { "photo-share:" + user + "@" + host.lowercased() + ":" + String(port) }
 
-        func account() -> SIPAccount? {
-            guard let group = ShareInbox.keychainGroup,
-                  let password = SavedSIPPassword.load(for: key, accessGroup: group) else { return nil }
-            return SIPAccount(host: host, port: port, user: user, password: password)
-        }
+    }
+
+    struct SendJob: Codable {
+        let accountKey: String
+        let recipients: [String]
+        let photos: [String]
+        let messageIDs: [UUID]
+        let createdAt: Date
+        var nextIndex = 0
+    }
+
+    private static func queueFolder() throws -> URL {
+        try folder().deletingLastPathComponent().appendingPathComponent("ShareSendQueue", isDirectory: true)
+    }
+
+    static func stageJob() throws -> URL {
+        let staging = try queueFolder().appendingPathComponent("." + UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true)
+        return staging
+    }
+
+    static func commitJob(in staging: URL, accountKey: String, recipients: [String], photos: [String]) throws {
+        let ids = (0..<(recipients.count * photos.count)).map { _ in UUID() }
+        try saveJob(.init(accountKey: accountKey, recipients: recipients, photos: photos,
+                          messageIDs: ids, createdAt: .now), in: staging)
+        let ready = staging.deletingLastPathComponent()
+            .appendingPathComponent(String(staging.lastPathComponent.dropFirst()), isDirectory: true)
+        try FileManager.default.moveItem(at: staging, to: ready)
+    }
+
+    static func saveJob(_ job: SendJob, in folder: URL) throws {
+        try JSONEncoder().encode(job).write(to: folder.appendingPathComponent("job.json"),
+                                           options: [.atomic, .completeFileProtection])
+    }
+
+    static func jobs(for accountKey: String) -> [(URL, SendJob)] {
+        guard let root = try? queueFolder(),
+              let folders = try? FileManager.default.contentsOfDirectory(
+                at: root, includingPropertiesForKeys: nil, options: .skipsHiddenFiles
+              ) else { return [] }
+        return folders.compactMap { folder -> (URL, SendJob)? in
+            guard let data = try? Data(contentsOf: folder.appendingPathComponent("job.json")),
+                  let job = try? JSONDecoder().decode(SendJob.self, from: data),
+                  job.accountKey == accountKey,
+                  (1...10).contains(job.photos.count), !job.recipients.isEmpty,
+                  job.messageIDs.count == job.photos.count * job.recipients.count,
+                  (0...job.messageIDs.count).contains(job.nextIndex) else { return nil }
+            return (folder, job)
+        }.sorted { $0.1.createdAt < $1.1.createdAt }
     }
 
     struct SentPhoto: Codable {
@@ -48,10 +93,10 @@ enum ShareInbox {
     }
 
     static func publish(_ account: SIPAccount, recipients: [Recipient]) {
-        guard let group = keychainGroup, let url = try? sessionURL() else { return }
+        guard let url = try? sessionURL() else { return }
         let snapshot = Session(host: account.host, port: account.port, user: account.user, recipients: recipients)
         if let previous = currentSession(), previous.key != snapshot.key { clearSession() }
-        guard SavedSIPPassword.save(account.password, for: snapshot.key, accessGroup: group) else { return }
+        if let group = keychainGroup { SavedSIPPassword.remove(for: snapshot.key, accessGroup: group) }
         if let data = try? JSONEncoder().encode(snapshot) {
             try? data.write(to: url, options: [.atomic, .completeFileProtection])
         }

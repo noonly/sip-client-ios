@@ -13,7 +13,7 @@ final class ShareViewController: UIViewController {
         let providers = (extensionContext?.inputItems as? [NSExtensionItem] ?? [])
             .flatMap { $0.attachments ?? [] }
             .filter { $0.hasItemConformingToTypeIdentifier(UTType.image.identifier) }
-        let snapshot = ShareInbox.currentSession().flatMap { $0.account() == nil ? nil : $0 }
+        let snapshot = ShareInbox.currentSession()
         let content = PhotoShareForm(providers: providers, snapshot: snapshot) { [weak self] in
             self?.extensionContext?.completeRequest(returningItems: nil)
         }
@@ -37,43 +37,45 @@ private struct PhotoShareForm: View {
     let close: () -> Void
 
     @State private var number = ""
-    @State private var files: [URL] = []
-    @State private var sentCount = 0
-    @State private var lockedRecipient: String?
+    @State private var selected: [String] = []
     @State private var sending = false
+    @State private var queued = false
     @State private var error: String?
 
-    private var recipient: String { number.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var typedNumber: String { number.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     var body: some View {
         NavigationStack {
             Form {
-                if let snapshot {
+                if queued {
+                    Text("Photos queued. Open Crocodile Call to finish sending.")
+                } else if let snapshot {
                     Section {
-                        TextField("Extension Number", text: $number)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                            .disabled(lockedRecipient != nil)
-                        if sending { ProgressView(value: Double(sentCount), total: Double(max(1, providers.count))) }
+                        HStack {
+                            TextField("Extension Number", text: $number)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                            Button {
+                                selected.append(typedNumber)
+                                number = ""
+                            } label: {
+                                Image(systemName: "plus.circle")
+                                    .accessibilityLabel(Text("Add Recipient"))
+                            }
+                            .buttonStyle(.borderless)
+                            .disabled(!SIPAccount.validUser(typedNumber) || typedNumber == snapshot.user ||
+                                      selected.contains(typedNumber))
+                        }
+                        if sending { ProgressView() }
                         if let error { Text(error).foregroundStyle(.red) }
                     }
-                    if !snapshot.recipients.isEmpty {
-                        Section("Contacts") {
-                            ForEach(snapshot.recipients) { user in
-                                Button { number = user.number } label: {
-                                    HStack {
-                                        Text(user.name).foregroundStyle(.primary)
-                                        if user.name != user.number {
-                                            Text(user.number).foregroundStyle(.secondary)
-                                        }
-                                        Spacer()
-                                        if recipient == user.number {
-                                            Image(systemName: "checkmark")
-                                        }
-                                    }
-                                }
-                                .disabled(lockedRecipient != nil)
-                            }
+                    Section("Contacts") {
+                        ForEach(snapshot.recipients) { user in
+                            recipientRow(user)
+                        }
+                        ForEach(selected.filter { number in !snapshot.recipients.contains { $0.number == number } },
+                                id: \.self) { number in
+                            recipientRow(.init(number: number, name: number))
                         }
                     }
                 } else {
@@ -84,77 +86,82 @@ private struct PhotoShareForm: View {
             .navigationTitle("Share Photos")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel", action: close).disabled(sending)
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Send") {
-                        let destination = recipient
-                        sending = true
-                        error = nil
-                        Task { await sendPhotos(to: destination) }
+                if queued {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Done", action: close)
                     }
-                    .disabled(sending || snapshot == nil ||
-                              !SIPAccount.validUser(recipient) || recipient == snapshot?.user ||
-                              !(1...10).contains(providers.count))
+                } else {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Cancel", action: close).disabled(sending)
+                    }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Send") {
+                            sending = true
+                            error = nil
+                            let recipients = selected
+                            Task { await queuePhotos(for: recipients) }
+                        }
+                        .disabled(sending || snapshot == nil || selected.isEmpty ||
+                                  !(1...10).contains(providers.count))
+                    }
                 }
             }
         }
+    }
+
+    private func recipientRow(_ user: ShareInbox.Recipient) -> some View {
+        let isSelected = selected.contains(user.number)
+        return Button {
+            if isSelected { selected.removeAll { $0 == user.number } }
+            else { selected.append(user.number) }
+        } label: {
+            HStack(spacing: 12) {
+                Group {
+                    if let data = user.avatar, let avatar = UIImage(data: data) {
+                        Image(uiImage: avatar).resizable().scaledToFill()
+                    } else {
+                        Image(systemName: "person.crop.circle.fill")
+                            .resizable().scaledToFit().foregroundStyle(.secondary)
+                    }
+                }
+                .frame(width: 36, height: 36)
+                .clipShape(Circle())
+                .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(user.name).foregroundStyle(.primary)
+                    if user.name != user.number {
+                        Text(user.number).font(.footnote).foregroundStyle(.secondary)
+                    }
+                }
+                Spacer()
+                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                    .foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
+                    .accessibilityHidden(true)
+            }
+            .contentShape(Rectangle())
+        }
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
     @MainActor
-    private func sendPhotos(to destination: String) async {
+    private func queuePhotos(for recipients: [String]) async {
         defer { sending = false }
-        guard let snapshot, let account = snapshot.account(), AccountSession.supports(account),
-              ShareInbox.currentSession()?.key == snapshot.key else {
+        guard let snapshot, ShareInbox.currentSession()?.key == snapshot.key else {
             error = String(localized: "Open Crocodile Call and sign in before sharing photos.")
             return
         }
-
         do {
-            if files.isEmpty { files = try await preparePhotos() }
-            let folder = try ShareInbox.sentFolder(account)
-            let session = AccountSession()
-            let attachments = AttachmentService(account: account, session: session, outgoingRoot: folder)
-            let sip = SIPClient(account: account)
-            defer { sip.close() }
-            _ = try await sip.start(registering: false)
-            for file in files.dropFirst(sentCount) {
-                guard ShareInbox.currentSession()?.key == snapshot.key else { throw CancellationError() }
-                let data = try Data(contentsOf: file)
-                let attachment = try await attachments.upload(data, name: file.lastPathComponent,
-                                                              kind: .image, recipient: destination)
-                let id = UUID()
-                let date = Date.now
-                let body = TrackedMessage(id: id, text: try attachment.wireText(sentAt: date))
-                let status = try await sip.message(to: destination, body: body.body, messageID: id)
-                lockedRecipient = destination
-                sentCount += 1
-                try ShareInbox.record(.init(id: id, recipient: destination, sentAt: date,
-                                            status: status, attachment: attachment), in: folder)
+            let staging = try ShareInbox.stageJob()
+            defer { try? FileManager.default.removeItem(at: staging) }
+            var photos: [String] = []
+            for (index, provider) in providers.enumerated() {
+                photos.append(try await stagePhoto(provider, index: index, in: staging).lastPathComponent)
             }
-            if let directory = files.first?.deletingLastPathComponent() {
-                try? FileManager.default.removeItem(at: directory)
-            }
-            close()
+            guard ShareInbox.currentSession()?.key == snapshot.key else { throw CancellationError() }
+            try ShareInbox.commitJob(in: staging, accountKey: snapshot.key, recipients: recipients, photos: photos)
+            queued = true
         } catch {
             self.error = error.localizedDescription
-        }
-    }
-
-    private func preparePhotos() async throws -> [URL] {
-        let manager = FileManager.default
-        let staging = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        try manager.createDirectory(at: staging, withIntermediateDirectories: true)
-        var files: [URL] = []
-        do {
-            for (index, provider) in providers.enumerated() {
-                files.append(try await stagePhoto(provider, index: index, in: staging))
-            }
-            return files
-        } catch {
-            try? manager.removeItem(at: staging)
-            throw error
         }
     }
 
@@ -178,6 +185,8 @@ private struct PhotoShareForm: View {
                     let destination = staging.appendingPathComponent(String(format: "Photo-%02d", index + 1))
                         .appendingPathExtension(suffix)
                     try FileManager.default.copyItem(at: url, to: destination)
+                    try FileManager.default.setAttributes([.protectionKey: FileProtectionType.complete],
+                                                          ofItemAtPath: destination.path)
                     continuation.resume(returning: destination)
                 } catch { continuation.resume(throwing: error) }
             }
