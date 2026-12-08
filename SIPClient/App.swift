@@ -773,7 +773,8 @@ private struct Dashboard: View {
                     }
                 }
                 .navigationDestination(for: String.self) { destination in
-                    Conversation(model: model, recipient: destination, contact: contacts[destination])
+                    Conversation(model: model, recipient: destination, contact: contacts[destination],
+                                 dial: dialContact, openMessages: openConversation)
                 }
                 .sheet(isPresented: $composing) {
                     NavigationStack {
@@ -1320,6 +1321,9 @@ struct Conversation: View {
     @ObservedObject var model: PhoneModel
     let recipient: String
     let contact: SIPContact?
+    let dial: (String) -> Void
+    let openMessages: (String) -> Void
+    @State private var showingContactDetails = false
     @Environment(\.scenePhase) private var scenePhase
     @State private var draft = ""
     @State private var showingEmoji = false
@@ -1469,13 +1473,19 @@ struct Conversation: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.hidden, for: .tabBar)
         .toolbar {
-            if let contact {
-                ToolbarItem(placement: .principal) {
+            ToolbarItem(placement: .principal) {
+                Button {
+                    showingContactDetails = true
+                } label: {
                     HStack(spacing: 6) {
-                        ContactAvatar(data: contact.avatar, size: 26)
-                        Text(contact.displayName(fallback: recipient)).font(.headline).lineLimit(1)
+                        ContactAvatar(data: contact?.avatar, size: 26)
+                        Text(contact?.displayName(fallback: recipient) ?? recipient).font(.headline).lineLimit(1)
                     }
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
+                .accessibilityHint(AppLanguage.text("好友详情"))
             }
             ToolbarItem(placement: .topBarTrailing) {
                 Menu(AppLanguage.text("消息选项"), systemImage: "ellipsis.circle") {
@@ -1486,6 +1496,13 @@ struct Conversation: View {
                     }
                 }
             }
+        }
+        .navigationDestination(isPresented: $showingContactDetails) {
+            ContactDetails(id: contact?.id, fallbackRecipient: recipient, account: model.account, dial: dial) { number in
+                showingContactDetails = false
+                if number != recipient { openMessages(number) }
+            }
+            .toolbar(.hidden, for: .tabBar)
         }
         .confirmationDialog(AppLanguage.text("启用标准回执？"), isPresented: $confirmCPIM, titleVisibility: .visible) {
             Button(AppLanguage.text("启用")) { setCPIM(true) }

@@ -25,6 +25,16 @@ struct SIPContact: Codable, Identifiable, Hashable {
         (try? JSONDecoder().decode([Self].self, from: data)) ?? []
     }
 
+    static func saving(_ contact: Self, in data: Data) -> Data? {
+        var updated = load(data)
+        if let index = updated.firstIndex(where: { $0.id == contact.id }) {
+            updated[index] = contact
+        } else {
+            updated.append(contact)
+        }
+        return try? JSONEncoder().encode(updated)
+    }
+
     static func byRecipient(_ data: Data, account: SIPAccount?) -> [String: Self] {
         load(data).reversed().reduce(into: [:]) { contacts, contact in
             guard let recipient = ContactAddress(contact.address)?.recipient(for: account) else { return }
@@ -138,7 +148,7 @@ struct ContactsPage: View {
         }
         .navigationTitle(AppLanguage.text("通讯录"))
         .navigationDestination(item: $selectedContact) { id in
-            ContactDetails(id: id, account: account, dial: dial, openMessages: openMessages, save: save)
+            ContactDetails(id: id, account: account, dial: dial, openMessages: openMessages)
         }
         .navigationDestination(item: $editing) { contact in
             let existing = contacts.contains { $0.id == contact.id }
@@ -148,13 +158,7 @@ struct ContactsPage: View {
     }
 
     private func save(_ contact: SIPContact) -> Bool {
-        var updated = contacts
-        if let index = updated.firstIndex(where: { $0.id == contact.id }) {
-            updated[index] = contact
-        } else {
-            updated.append(contact)
-        }
-        guard let data = try? JSONEncoder().encode(updated) else { return false }
+        guard let data = SIPContact.saving(contact, in: savedContacts) else { return false }
         savedContacts = data
         return true
     }
@@ -197,23 +201,24 @@ struct ContactAvatar: View {
     }
 }
 
-private struct ContactDetails: View {
-    let id: UUID
+struct ContactDetails: View {
+    let id: UUID?
+    var fallbackRecipient: String? = nil
     let account: SIPAccount?
     let dial: (String) -> Void
     let openMessages: (String) -> Void
-    let save: (SIPContact) -> Bool
 
     @AppStorage(SIPContact.storageKey) private var savedContacts = Data()
     @State private var editing = false
 
     private var contact: SIPContact? {
-        SIPContact.load(savedContacts).first { $0.id == id }
+        guard let id else { return nil }
+        return SIPContact.load(savedContacts).first { $0.id == id }
     }
 
     var body: some View {
         Group {
-            if let contact {
+            if let contact = contact ?? fallbackRecipient.map({ SIPContact(address: $0) }) {
                 let recipient = ContactAddress(contact.address)?.recipient(for: account)
                 List {
                     Section {
@@ -261,12 +266,20 @@ private struct ContactDetails: View {
         .navigationTitle(AppLanguage.text("好友详情"))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                Button(AppLanguage.text("编辑")) { editing = true }.disabled(contact == nil)
+            if contact != nil {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button(AppLanguage.text("编辑")) { editing = true }
+                }
             }
         }
         .navigationDestination(isPresented: $editing) {
-            if let contact { ContactEditor(draft: contact, existing: true, save: save) }
+            if let contact {
+                ContactEditor(draft: contact, existing: true) { updated in
+                    guard let data = SIPContact.saving(updated, in: savedContacts) else { return false }
+                    savedContacts = data
+                    return true
+                }
+            }
         }
     }
 
