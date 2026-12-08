@@ -117,25 +117,146 @@ struct DiagnosticReport {
     }
 }
 
+enum DiagnosticSubmissionError: Error {
+    case unsupportedAccount, credentialsRejected, serviceRejected
+}
+
+@MainActor
+final class DiagnosticSession {
+    private struct TokenResponse: Decodable {
+        let accessToken: String
+        let refreshToken: String
+        let expiresIn: Int
+    }
+
+    private static let auth = URL(string: "https://auth.amazonberry.win/auth/token/")!
+    private static let upload = URL(string: "https://sip-client-diagnostics.joey32083.workers.dev/diagnostics")!
+    private var access: (key: String, token: String, expiry: Date)?
+    private var generation = UUID()
+
+    static func supports(_ account: SIPAccount) -> Bool {
+        account.host.caseInsensitiveCompare("tt.amazonberry.win") == .orderedSame
+    }
+
+    private static func storageKey(_ account: SIPAccount) -> String {
+        "diagnostics-session:" + account.user + "@" + account.host.lowercased()
+    }
+
+    func submit(_ report: DiagnosticReport, account: SIPAccount) async throws -> String {
+        guard Self.supports(account) else { throw DiagnosticSubmissionError.unsupportedAccount }
+        let submission = generation
+        var token = try await accessToken(for: account, generation: submission)
+        var (data, status) = try await upload(report, token: token)
+        try check(submission)
+        if status == 401 {
+            access = nil
+            token = try await accessToken(for: account, generation: submission)
+            (data, status) = try await upload(report, token: token)
+            try check(submission)
+        }
+        guard status == 201, let id = String(data: data, encoding: .utf8),
+              id.range(of: #"^[a-f0-9]{32}$"#, options: .regularExpression) != nil else {
+            throw DiagnosticSubmissionError.serviceRejected
+        }
+        return id
+    }
+
+    func end(_ account: SIPAccount?) async {
+        generation = UUID()
+        access = nil
+        guard let account, Self.supports(account) else { return }
+        let key = Self.storageKey(account)
+        let refresh = SavedSIPPassword.load(for: key)
+        SavedSIPPassword.remove(for: key)
+        if let refresh {
+            _ = try? await authorize("revoke", fields: ["refresh_token": refresh])
+        }
+    }
+
+    private func check(_ submission: UUID) throws {
+        guard submission == generation else { throw CancellationError() }
+    }
+
+    private func accessToken(for account: SIPAccount, generation submission: UUID) async throws -> String {
+        let key = Self.storageKey(account)
+        if let access, access.key == key, access.expiry.timeIntervalSinceNow > 30 {
+            return access.token
+        }
+        let result: TokenResponse
+        if let refresh = SavedSIPPassword.load(for: key) {
+            let (data, status) = try await authorize("refresh", fields: ["refresh_token": refresh])
+            try check(submission)
+            if status == 401 {
+                SavedSIPPassword.remove(for: key)
+                result = try await login(account)
+            } else {
+                result = try decode(data, status: status)
+            }
+        } else {
+            result = try await login(account)
+        }
+        do {
+            try check(submission)
+        } catch {
+            _ = try? await authorize("revoke", fields: ["refresh_token": result.refreshToken])
+            throw error
+        }
+        _ = SavedSIPPassword.save(result.refreshToken, for: key)
+        access = (key, result.accessToken, Date().addingTimeInterval(Double(result.expiresIn)))
+        return result.accessToken
+    }
+
+    private func login(_ account: SIPAccount) async throws -> TokenResponse {
+        let (data, status) = try await authorize("login", fields: [
+            "username": account.user, "password": account.password
+        ])
+        return try decode(data, status: status)
+    }
+
+    private func decode(_ data: Data, status: Int) throws -> TokenResponse {
+        if status == 401 { throw DiagnosticSubmissionError.credentialsRejected }
+        guard status == 200 else { throw DiagnosticSubmissionError.serviceRejected }
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let result = try decoder.decode(TokenResponse.self, from: data)
+        guard result.expiresIn > 0, result.expiresIn <= 900,
+              result.accessToken.range(of: #"^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$"#, options: .regularExpression) != nil,
+              result.refreshToken.range(of: #"^[A-Za-z0-9_-]{43}$"#, options: .regularExpression) != nil else {
+            throw DiagnosticSubmissionError.serviceRejected
+        }
+        return result
+    }
+
+    private func authorize(_ action: String, fields: [String: String]) async throws -> (Data, Int) {
+        var request = URLRequest(url: Self.auth.appendingPathComponent(action), timeoutInterval: 15)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        return try await send(request, body: JSONEncoder().encode(fields))
+    }
+
+    private func upload(_ report: DiagnosticReport, token: String) async throws -> (Data, Int) {
+        var request = URLRequest(url: Self.upload, timeoutInterval: 30)
+        request.httpMethod = "POST"
+        request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
+        request.setValue("text/plain; charset=utf-8", forHTTPHeaderField: "Content-Type")
+        return try await send(request, body: Data(report.text.utf8))
+    }
+
+    private func send(_ request: URLRequest, body: Data) async throws -> (Data, Int) {
+        let (data, response) = try await URLSession.shared.upload(for: request, from: body, delegate: RejectRedirects())
+        guard let response = response as? HTTPURLResponse else { throw DiagnosticSubmissionError.serviceRejected }
+        return (data, response.statusCode)
+    }
+}
+
 struct DiagnosticUploadView: View {
     let report: DiagnosticReport
-    @AppStorage("diagnosticServerURL") private var address = ""
-    @State private var token = ""
+    @ObservedObject var model: PhoneModel
     @State private var sending = false
     @State private var reportID: String?
+    @State private var copied = false
     @State private var error: String?
     @Environment(\.dismiss) private var dismiss
-
-    private var base: URL? {
-        guard let url = URL(string: address.trimmingCharacters(in: .whitespacesAndNewlines)),
-              url.scheme?.lowercased() == "https", url.host != nil, url.user == nil,
-              url.password == nil, url.query == nil, url.fragment == nil else { return nil }
-        return url
-    }
-
-    private var credentialKey: String? {
-        base.map { "diagnostic-upload:" + $0.absoluteString }
-    }
 
     var body: some View {
         NavigationStack {
@@ -143,21 +264,13 @@ struct DiagnosticUploadView: View {
                 if let reportID {
                     Section(AppLanguage.text("诊断编号")) {
                         Text(reportID).monospaced().textSelection(.enabled)
-                        Button(AppLanguage.text("复制编号"), systemImage: "doc.on.doc") {
+                        Button(AppLanguage.text(copied ? "已复制" : "复制编号"), systemImage: "doc.on.doc") {
                             UIPasteboard.general.string = reportID
+                            copied = true
                         }
+                        ShareLink(item: reportID)
                     }
                 } else {
-                    Section(AppLanguage.text("诊断服务器")) {
-                        TextField(AppLanguage.text("HTTPS 服务地址"), text: $address)
-                            .keyboardType(.URL)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                        SecureField(AppLanguage.text("诊断上传令牌"), text: $token)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                    }
-                    .disabled(sending)
                     Section {
                         if report.text.isEmpty {
                             Text(AppLanguage.text("没有可提交的诊断记录")).foregroundStyle(.secondary)
@@ -170,8 +283,14 @@ struct DiagnosticUploadView: View {
                     } footer: {
                         Text(AppLanguage.text("上传内容仅限诊断字段，不包含聊天正文、附件链接或认证信息。"))
                     }
+
+                    if let account = model.account, !DiagnosticSession.supports(account) {
+                        Text(AppLanguage.text("当前 SIP 账号不支持诊断上传。")).foregroundStyle(.secondary)
+                    } else if model.account == nil {
+                        Text(AppLanguage.text("请先登录 SIP 账号。")).foregroundStyle(.secondary)
+                    }
                     Button(AppLanguage.text("确认提交")) { Task { await submit() } }
-                        .disabled(sending || base == nil || !validToken || report.text.isEmpty)
+                        .disabled(sending || report.text.isEmpty || model.account.map { !DiagnosticSession.supports($0) } != false)
                     if sending { ProgressView() }
                     if let error { Text(error).foregroundStyle(.red).font(.footnote) }
                 }
@@ -183,40 +302,21 @@ struct DiagnosticUploadView: View {
                     Button(AppLanguage.text("关闭")) { dismiss() }.disabled(sending)
                 }
             }
-            .task(id: credentialKey) {
-                token = credentialKey.flatMap { SavedSIPPassword.load(for: $0) } ?? ""
-            }
             .interactiveDismissDisabled(sending)
         }
     }
 
-    private var validToken: Bool {
-        token.range(of: #"^[a-f0-9]{48}$"#, options: .regularExpression) != nil
-    }
-
     private func submit() async {
-        guard !sending, let base, let credentialKey, validToken, !report.text.isEmpty else { return }
+        guard !sending, !report.text.isEmpty, let account = model.account else { return }
         sending = true
         error = nil
         defer { sending = false }
         do {
-            var request = URLRequest(url: base.appendingPathComponent("diagnostics"), timeoutInterval: 30)
-            request.httpMethod = "POST"
-            request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
-            request.setValue("text/plain; charset=utf-8", forHTTPHeaderField: "Content-Type")
-            let (data, response) = try await URLSession.shared.upload(
-                for: request, from: Data(report.text.utf8), delegate: RejectRedirects()
-            )
-            guard (response as? HTTPURLResponse)?.statusCode == 201,
-                  let id = String(data: data, encoding: .utf8),
-                  id.range(of: #"^[a-f0-9]{32}$"#, options: .regularExpression) != nil else {
-                error = AppLanguage.text("提交失败，请检查诊断服务地址和上传令牌。")
-                return
-            }
-            _ = SavedSIPPassword.save(token, for: credentialKey)
-            reportID = id
+            reportID = try await model.diagnosticSession.submit(report, account: account)
+        } catch DiagnosticSubmissionError.credentialsRejected {
+            error = AppLanguage.text("账号服务拒绝了当前登录凭据。")
         } catch {
-            self.error = AppLanguage.text("提交失败，请检查诊断服务地址和上传令牌。")
+            self.error = AppLanguage.text("提交诊断日志失败，请稍后重试。")
         }
     }
 }

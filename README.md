@@ -52,4 +52,4 @@ npx wrangler secret put JWT_PUBLIC_KEY < public.pem
 npx wrangler secret put DIAGNOSTICS_READ_TOKEN
 ```
 
-管理页使用诊断编号和读取令牌查看提交者 ID 与报告，也可下载 `.txt`。报告超过 72 小时就无法通过 Worker 读取，R2 生命周期规则负责删除对象。iOS 的共享上传令牌界面需要接入账号服务签发的访问令牌后，才可向该版本 Worker 提交。
+管理页使用诊断编号和读取令牌查看提交者 ID 与报告，也可下载 `.txt`。报告超过 72 小时就无法通过 Worker 读取，R2 生命周期规则负责删除对象。iOS 用户用 tt.amazonberry.win 的 SIP 账号正常登录后，在「设置 → 本机记录 → 消息日志」预览并提交。App 按需获取和续期访问令牌，成功后可复制或分享诊断编号。

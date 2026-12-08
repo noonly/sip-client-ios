@@ -1,6 +1,170 @@
 {
   "sourceLanguage" : "zh-Hans",
   "strings" : {
+    "提交诊断日志失败，请稍后重试。" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Couldn't submit diagnostics. Try again later."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "診断ログを送信できませんでした。後でもう一度お試しください。"
+          }
+        },
+        "my" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "မှတ်တမ်း မပို့နိုင်ပါ။ နောက်မှ ထပ်စမ်းပါ။"
+          }
+        },
+        "ne" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "निदान लग पठाउन सकिएन। पछि फेरि प्रयास गर्नुहोस्।"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Không gửi được nhật ký chẩn đoán. Hãy thử lại sau."
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "無法提交診斷日誌，請稍後再試。"
+          }
+        }
+      }
+    },
+    "账号服务拒绝了当前登录凭据。" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The account service rejected your credentials."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "アカウントサービスがログイン情報を拒否しました。"
+          }
+        },
+        "my" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "အကောင့်ဝန်ဆောင်မှုက ဝင်ရောက်မှုအချက်အလက်ကို လက်မခံပါ။"
+          }
+        },
+        "ne" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "खाता सेवाले लगइन विवरण अस्वीकार गर्‍यो।"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dịch vụ tài khoản đã từ chối thông tin đăng nhập."
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "帳號服務拒絕了目前的登入憑證。"
+          }
+        }
+      }
+    },
+    "请先登录 SIP 账号。" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sign in to your SIP account first."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "先に SIP アカウントにログインしてください。"
+          }
+        },
+        "my" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "SIP အကောင့်သို့ ဦးစွာ ဝင်ရောက်ပါ။"
+          }
+        },
+        "ne" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "पहिले SIP खातामा साइन इन गर्नुहोस्।"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hãy đăng nhập vào tài khoản SIP trước."
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "請先登入 SIP 帳號。"
+          }
+        }
+      }
+    },
+    "当前 SIP 账号不支持诊断上传。" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Diagnostics upload is unavailable for this SIP account."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "この SIP アカウントでは診断ログを送信できません。"
+          }
+        },
+        "my" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ဤ SIP အကောင့်ဖြင့် ရောဂါရှာဖွေမှုမှတ်တမ်း မပို့နိုင်ပါ။"
+          }
+        },
+        "ne" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "यो SIP खाताबाट निदान लग पठाउन मिल्दैन।"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tài khoản SIP này không hỗ trợ gửi nhật ký chẩn đoán."
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "目前的 SIP 帳號不支援提交診斷日誌。"
+          }
+        }
+      }
+    },
     "提交诊断日志" : {
       "extractionState" : "manual",
       "localizations" : {

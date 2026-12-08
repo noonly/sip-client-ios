@@ -230,6 +230,7 @@ final class PhoneModel: ObservableObject {
     var attachmentService: AttachmentService? {
         AttachmentService(address: attachmentServer, token: uploadToken)
     }
+    let diagnosticSession = DiagnosticSession()
     let voice = VoiceCall()
     private var client: VoiceCall?
     private var receiptTask: Task<Void, Never>?
@@ -526,9 +527,11 @@ final class PhoneModel: ObservableObject {
         sending = true
         client?.stop()
         self.client = nil
+        let previousAccount = account
         account = nil
         uploadToken = ""
         history = []
+        await diagnosticSession.end(previousAccount)
         sending = false
     }
 }
@@ -582,6 +585,10 @@ enum SavedSIPPassword {
         var item = query.merging(value) { original, _ in original }
         item[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
         return SecItemAdd(item as CFDictionary, nil) == errSecSuccess
+    }
+
+    static func remove(for account: String) {
+        SecItemDelete(attributes(for: account) as CFDictionary)
     }
 
     private static func attributes(for account: String) -> [String: Any] {
@@ -1028,7 +1035,7 @@ private struct MessageLogPage: View {
         .sheet(isPresented: Binding(
             get: { diagnosticReport != nil }, set: { if !$0 { diagnosticReport = nil } }
         )) {
-            if let diagnosticReport { DiagnosticUploadView(report: diagnosticReport) }
+            if let diagnosticReport { DiagnosticUploadView(report: diagnosticReport, model: model) }
         }
         .alert(AppLanguage.text("消息日志"), isPresented: Binding(
             get: { actionError != nil }, set: { if !$0 { actionError = nil } }
