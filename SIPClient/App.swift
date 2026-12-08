@@ -1886,6 +1886,7 @@ private struct ChatPhotoPicker: View {
     @State private var assets: [PHAsset] = []
     @State private var selection: [PHAsset] = []
     @State private var previewID: String?
+    @State private var sendingSelection = false
     @State private var access: PHAuthorizationStatus = .notDetermined
 
     var body: some View {
@@ -1981,6 +1982,19 @@ private struct ChatPhotoPicker: View {
                 }
                 .scrollIndicators(.hidden)
             }
+            HStack {
+                Spacer()
+                Button(action: sendSelection) {
+                    Text(AppLanguage.text("发送"))
+                        .fontWeight(.semibold)
+                        .padding(.horizontal, 14)
+                        .frame(minHeight: 44)
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(selection.isEmpty || sendingSelection)
+            }
+            .padding(.horizontal, 14)
+            .padding(.bottom, 8)
         }
         .foregroundStyle(.white)
         .background(Color.black.ignoresSafeArea())
@@ -2032,14 +2046,18 @@ private struct ChatPhotoPicker: View {
     }
 
     private var sendButton: some View {
-        Button {
-            previewID = nil
-            send(selection)
-        } label: {
+        Button(action: sendSelection) {
             Image(systemName: "checkmark")
         }
         .accessibilityLabel(AppLanguage.text("发送"))
-        .disabled(selection.isEmpty)
+        .disabled(selection.isEmpty || sendingSelection)
+    }
+
+    private func sendSelection() {
+        guard !selection.isEmpty, !sendingSelection else { return }
+        sendingSelection = true
+        previewID = nil
+        send(selection)
     }
 
     private func loadLibrary() async {
