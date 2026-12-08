@@ -2213,15 +2213,10 @@ private struct NativeChatPhotoGallery: UIViewControllerRepresentable {
         )
         let navigation = GalleryNavigationController(rootViewController: preview)
         let tap = UITapGestureRecognizer(target: coordinator, action: #selector(Coordinator.tappedPhoto))
-        tap.cancelsTouchesInView = false
+        tap.delaysTouchesBegan = true
+        tap.cancelsTouchesInView = true
         tap.delegate = coordinator
-        let doubleTap = UITapGestureRecognizer(target: coordinator, action: #selector(Coordinator.keepOpen))
-        doubleTap.numberOfTapsRequired = 2
-        doubleTap.cancelsTouchesInView = false
-        doubleTap.delegate = coordinator
-        tap.require(toFail: doubleTap)
         preview.view.addGestureRecognizer(tap)
-        preview.view.addGestureRecognizer(doubleTap)
         coordinator.monitor(preview)
         navigation.setNavigationBarHidden(false, animated: false)
         navigation.setToolbarHidden(false, animated: false)
@@ -2328,18 +2323,18 @@ private struct NativeChatPhotoGallery: UIViewControllerRepresentable {
         }
 
         func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
-                               shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+                               shouldBeRequiredToFailBy otherGestureRecognizer: UIGestureRecognizer) -> Bool {
             otherGestureRecognizer is UITapGestureRecognizer
         }
 
-        @objc func keepOpen() {}
-
         @objc func tappedPhoto() {
-            guard displayedPreview?.presentedViewController == nil else { return }
             close()
         }
 
         func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+            guard let preview = displayedPreview, preview.presentedViewController == nil,
+                  preview.navigationController?.topViewController === preview,
+                  preview.navigationController?.presentedViewController == nil else { return false }
             var view = touch.view
             while let current = view {
                 if current is UIControl || current is UIToolbar || current is UINavigationBar { return false }
