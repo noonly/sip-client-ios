@@ -1,3 +1,4 @@
+import AVFoundation
 import ImageIO
 import PhotosUI
 import QuickLook
@@ -1500,6 +1501,7 @@ struct Conversation: View {
     @State private var selectedPhoto: PhotosPickerItem?
     @State private var pendingMedia: DraftMedia?
     @State private var attachmentPreview: URL?
+    @StateObject private var voicePlayback = ChatVoicePlayback()
     @State private var loadingPhoto = false
     @State private var recordingTask: Task<Void, Never>?
     @State private var startingRecorder = false
@@ -1538,7 +1540,7 @@ struct Conversation: View {
                 }
                 LazyVStack(alignment: .trailing, spacing: 10) {
                     ForEach(messages) { message in
-                        MessageBubble(model: model, message: message, preview: $attachmentPreview)
+                        MessageBubble(model: model, message: message, playback: voicePlayback, preview: $attachmentPreview)
                     }
                     Color.clear.frame(height: 1).id(ScrollTarget.latest)
                 }
@@ -1575,6 +1577,9 @@ struct Conversation: View {
             }
         }
         .quickLookPreview($attachmentPreview)
+        .onReceive(model.voice.$phase) { phase in
+            if phase.active { voicePlayback.stop(deactivate: false) }
+        }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(spacing: 0) {
                 if model.typingPeers.contains(recipient) {
@@ -1736,6 +1741,7 @@ struct Conversation: View {
             else { model.hideConversation(recipient) }
         }
         .onDisappear {
+            voicePlayback.stop()
             model.hideConversation(recipient)
             recordingTask?.cancel()
             if let recording = recorder.stop() { try? FileManager.default.removeItem(at: recording) }
@@ -1761,6 +1767,7 @@ struct Conversation: View {
     }
 
     private func beginRecording() {
+        voicePlayback.stop()
         startingRecorder = true
         recordingTask = Task {
             defer { startingRecorder = false }
@@ -1816,8 +1823,12 @@ private struct DeliveryStatusIcon: View {
 private struct MessageBubble: View {
     @ObservedObject var model: PhoneModel
     let message: OutgoingMessage
+    @ObservedObject var playback: ChatVoicePlayback
     @Binding var preview: URL?
     @State private var downloading = false
+    @State private var thumbnail: UIImage?
+    @State private var measuredDuration: Double?
+    @State private var imageUnavailable = false
 
     private var incoming: Bool { message.incoming == true }
 
@@ -1825,15 +1836,19 @@ private struct MessageBubble: View {
         VStack(alignment: incoming ? .leading : .trailing, spacing: 3) {
             Group {
                 if let attachment = message.attachment {
-                    Button { open(attachment) } label: {
-                        if downloading {
-                            ProgressView()
-                        } else {
-                            Label(attachment.name, systemImage: attachment.kind.icon)
+                    switch attachment.kind {
+                    case .image:
+                        imageAttachment(attachment)
+                    case .voice:
+                        voiceAttachment(attachment)
+                    case .file:
+                        Button { openFile(attachment) } label: {
+                            if downloading { ProgressView() }
+                            else { Label(attachment.name, systemImage: attachment.kind.icon) }
                         }
+                        .buttonStyle(.plain)
+                        .disabled(downloading)
                     }
-                    .buttonStyle(.plain)
-                    .disabled(downloading)
                 } else {
                     Text(message.text).textSelection(.enabled)
                 }
@@ -1857,35 +1872,139 @@ private struct MessageBubble: View {
         .padding(incoming ? .trailing : .leading, 42)
     }
 
-    private func open(_ attachment: ChatAttachment) {
-        guard let service = model.attachmentService else {
-            model.error = AttachmentError.configuration.localizedDescription
-            return
+    private func imageAttachment(_ attachment: ChatAttachment) -> some View {
+        Group {
+            if let thumbnail {
+                Button { openFile(attachment) } label: {
+                    Image(uiImage: thumbnail)
+                        .resizable().scaledToFit()
+                        .frame(maxWidth: 230, maxHeight: 290)
+                        .clipShape(.rect(cornerRadius: 8))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(attachment.name)
+            } else if imageUnavailable {
+                Button {
+                    Task { await loadImage(attachment) }
+                } label: {
+                    Label(attachment.name, systemImage: "arrow.clockwise")
+                }
+                .buttonStyle(.plain)
+            } else {
+                ProgressView().frame(width: 150, height: 100)
+            }
         }
+        .task(id: attachment.url) { await loadImage(attachment) }
+    }
+
+    private func voiceAttachment(_ attachment: ChatAttachment) -> some View {
+        let playing = playback.activeID == message.id
+        let duration = playing ? playback.remaining : (measuredDuration ?? attachment.duration)
+        return Button {
+            if playing {
+                playback.stop()
+            } else {
+                Task {
+                    downloading = true
+                    defer { downloading = false }
+                    do {
+                        let file = try await attachmentFile(attachment)
+                        guard !model.voice.phase.active else { return }
+                        try playback.toggle(id: message.id, file: file)
+                    } catch { model.error = error.localizedDescription }
+                }
+            }
+        } label: {
+            HStack(spacing: 10) {
+                if downloading { ProgressView().controlSize(.small) }
+                else { Image(systemName: playing ? "stop.fill" : "play.fill").frame(width: 18) }
+                Image(systemName: "waveform")
+                    .font(.title3)
+                    .symbolEffect(.variableColor.iterative.reversing, options: .repeating, isActive: playing)
+                Text(duration.map(Self.durationText) ?? "–:––")
+                    .monospacedDigit()
+            }
+        }
+        .buttonStyle(.plain)
+        .disabled(downloading || model.voice.phase.active)
+        .accessibilityLabel(attachment.kind.label)
+        .accessibilityValue(duration.map(Self.durationText) ?? "")
+        .task(id: attachment.url) {
+            guard attachment.duration == nil, measuredDuration == nil, !downloading else { return }
+            downloading = true
+            defer { downloading = false }
+            guard let file = try? await attachmentFile(attachment),
+                  let duration = try? await AVURLAsset(url: file).load(.duration).seconds,
+                  duration.isFinite, duration > 0 else { return }
+            measuredDuration = duration
+        }
+    }
+
+    private static func durationText(_ duration: Double) -> String {
+        guard duration.isFinite, duration >= 0, duration < Double(Int.max) else { return "–:––" }
+        let seconds = Int(duration.rounded(.up))
+        return String(format: "%d:%02d", seconds / 60, seconds % 60)
+    }
+
+    private func loadImage(_ attachment: ChatAttachment) async {
+        guard thumbnail == nil, !downloading else { return }
+        downloading = true
+        imageUnavailable = false
+        defer { downloading = false }
+        do {
+            let file = try await attachmentFile(attachment)
+            let source = CGImageSourceCreateWithURL(file as CFURL, nil)
+            let options = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: 840
+            ] as CFDictionary
+            guard let source, let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options) else {
+                throw AttachmentError.download
+            }
+            thumbnail = UIImage(cgImage: image)
+        } catch is CancellationError {
+        } catch {
+            if !Task.isCancelled { imageUnavailable = true }
+        }
+    }
+
+    private func openFile(_ attachment: ChatAttachment) {
         downloading = true
         Task {
             defer { downloading = false }
-            let id = message.remoteID ?? message.id
-            do {
-                preview = try await service.download(attachment)
-                model.voice.logActivity("ATTACHMENT Download id=\(id) type=\(attachment.kind.rawValue) status=200")
-            } catch {
-                model.error = error.localizedDescription
-                let status: String
-                switch error {
-                case AttachmentError.downloadHTTP(let code):
-                    status = (100...599).contains(code) ? String(code) : "Network"
-                case is URLError:
-                    status = "Network"
-                case is DiagnosticSubmissionError:
-                    status = "Auth"
-                case AttachmentError.download:
-                    status = "InvalidFile"
-                default:
-                    status = "LocalFile"
-                }
-                model.voice.logActivity("ATTACHMENT Download id=\(id) type=\(attachment.kind.rawValue) status=\(status)")
+            do { preview = try await attachmentFile(attachment) }
+            catch { model.error = error.localizedDescription }
+        }
+    }
+
+    private func attachmentFile(_ attachment: ChatAttachment) async throws -> URL {
+        guard let service = model.attachmentService else { throw AttachmentError.configuration }
+        let id = message.remoteID ?? message.id
+        do {
+            let local = try service.localFile(attachment, outgoing: !incoming)
+            if FileManager.default.fileExists(atPath: local.path) { return local }
+            let file = try await service.file(attachment, outgoing: !incoming)
+            model.voice.logActivity("ATTACHMENT Download id=\(id) type=\(attachment.kind.rawValue) status=200")
+            return file
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            let status: String
+            switch error {
+            case AttachmentError.downloadHTTP(let code):
+                status = (100...599).contains(code) ? String(code) : "Network"
+            case is URLError:
+                status = "Network"
+            case is DiagnosticSubmissionError:
+                status = "Auth"
+            case AttachmentError.download:
+                status = "InvalidFile"
+            default:
+                status = "LocalFile"
             }
+            model.voice.logActivity("ATTACHMENT Download id=\(id) type=\(attachment.kind.rawValue) status=\(status)")
+            throw error
         }
     }
 }

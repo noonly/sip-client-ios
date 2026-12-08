@@ -1,4 +1,5 @@
 import AVFoundation
+import CryptoKit
 import PhotosUI
 import SwiftUI
 import UniformTypeIdentifiers
@@ -27,6 +28,7 @@ struct ChatAttachment: Codable {
     let kind: MediaKind
     let name: String
     let url: URL
+    var duration: Double? = nil
 
     static let prefix = "SIPCLIENT-ATTACHMENT:"
 
@@ -34,10 +36,11 @@ struct ChatAttachment: Codable {
         let id: String
         let kind: MediaKind
         let name: String
+        var duration: Double? = nil
     }
 
     func wireText() throws -> String {
-        let wire = Wire(id: url.lastPathComponent, kind: kind, name: name)
+        let wire = Wire(id: url.lastPathComponent, kind: kind, name: name, duration: duration)
         return Self.prefix + (try JSONEncoder().encode(wire)).base64EncodedString()
     }
 
@@ -57,7 +60,8 @@ struct ChatAttachment: Codable {
               let data = Data(base64Encoded: String(text.dropFirst(prefix.count))) else { return nil }
         if let wire = try? JSONDecoder().decode(Wire.self, from: data), validID(wire.id) {
             return Self(kind: wire.kind, name: String(wire.name.prefix(55)),
-                        url: AttachmentService.base.appendingPathComponent("files").appendingPathComponent(wire.id))
+                        url: AttachmentService.base.appendingPathComponent("files").appendingPathComponent(wire.id),
+                        duration: wire.duration.flatMap { $0.isFinite && $0 > 0 && $0 <= 86400 ? $0 : nil })
         }
         return try? JSONDecoder().decode(Self.self, from: data)
     }
@@ -90,11 +94,38 @@ struct AttachmentService {
         guard status == 201, let id = String(data: result, encoding: .utf8),
               ChatAttachment.validID(id) else { throw AttachmentError.upload }
         let safeName = String((name as NSString).lastPathComponent.prefix(55))
-        return ChatAttachment(kind: kind, name: safeName,
-                              url: Self.base.appendingPathComponent("files").appendingPathComponent(id))
+        let duration = kind == .voice ? try? AVAudioPlayer(data: data).duration : nil
+        let attachment = ChatAttachment(kind: kind, name: safeName,
+                                        url: Self.base.appendingPathComponent("files").appendingPathComponent(id),
+                                        duration: duration)
+        let destination = try localFile(attachment, outgoing: true)
+        try FileManager.default.createDirectory(at: destination.deletingLastPathComponent(),
+                                                withIntermediateDirectories: true)
+        try data.write(to: destination, options: [.atomic, .completeFileProtection])
+        return attachment
     }
 
-    func download(_ attachment: ChatAttachment) async throws -> URL {
+    func localFile(_ attachment: ChatAttachment, outgoing: Bool) throws -> URL {
+        guard let remote = attachment.fileAt(Self.base) else { throw AttachmentError.download }
+        let identity = "\(account.user)@\(account.host.lowercased()):\(account.port)"
+        let accountKey = SHA256.hash(data: Data(identity.utf8)).map { String(format: "%02x", $0) }.joined()
+        let root = try FileManager.default.url(for: outgoing ? .applicationSupportDirectory : .cachesDirectory,
+                                               in: .userDomainMask, appropriateFor: nil, create: true)
+        let folder = root.appendingPathComponent("SIPAttachments").appendingPathComponent(accountKey)
+            .appendingPathComponent(remote.lastPathComponent)
+        let name = (attachment.name as NSString).lastPathComponent
+        let safeName = name.isEmpty || name == "." || name == ".." || name.utf8.count > 240 ? "attachment" : name
+        return folder.appendingPathComponent(safeName)
+    }
+
+    func file(_ attachment: ChatAttachment, outgoing: Bool) async throws -> URL {
+        let destination = try localFile(attachment, outgoing: outgoing)
+        if FileManager.default.fileExists(atPath: destination.path) { return destination }
+        guard !outgoing || attachment.kind == .file else { throw AttachmentError.download }
+        return try await download(attachment, destination: destination)
+    }
+
+    private func download(_ attachment: ChatAttachment, destination: URL) async throws -> URL {
         guard let url = attachment.fileAt(Self.base) else { throw AttachmentError.download }
         let (source, status) = try await session.authorized(account) { token in
             var request = URLRequest(url: url, timeoutInterval: 30)
@@ -108,19 +139,14 @@ struct AttachmentService {
             return (Optional(source), status)
         }
         guard status == 200, let source else { throw AttachmentError.downloadHTTP(status) }
-        let local = try FileManager.default.url(for: .cachesDirectory, in: .userDomainMask,
-                                                 appropriateFor: nil, create: true)
-            .appendingPathComponent("SIPAttachments").appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: source) }
         let size = try source.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
-        guard size > 0, size <= Self.maxSize else {
-            throw AttachmentError.download
+        guard size > 0, size <= Self.maxSize else { throw AttachmentError.download }
+        try FileManager.default.createDirectory(at: destination.deletingLastPathComponent(),
+                                                withIntermediateDirectories: true)
+        if !FileManager.default.fileExists(atPath: destination.path) {
+            try FileManager.default.moveItem(at: source, to: destination)
         }
-        let name = (attachment.name as NSString).lastPathComponent
-        let safeName = name.isEmpty || name == "." || name == ".." ? "attachment" : name
-        try FileManager.default.createDirectory(at: local, withIntermediateDirectories: true)
-        let destination = local.appendingPathComponent(safeName)
-        try FileManager.default.moveItem(at: source, to: destination)
         return destination
     }
 }
@@ -191,5 +217,54 @@ final class VoiceRecorder: ObservableObject {
         recording = false
         try? AVAudioSession.sharedInstance().setActive(false)
         return url
+    }
+}
+
+
+@MainActor
+final class ChatVoicePlayback: ObservableObject {
+    @Published private(set) var activeID: UUID?
+    @Published private(set) var remaining: Double = 0
+    private var player: AVAudioPlayer?
+    private var timer: Task<Void, Never>?
+
+    func toggle(id: UUID, file: URL) throws {
+        if activeID == id {
+            stop()
+            return
+        }
+        stop()
+        let audio = try AVAudioPlayer(contentsOf: file)
+        let session = AVAudioSession.sharedInstance()
+        try session.setCategory(.playback, mode: .default)
+        try session.setActive(true)
+        guard audio.play() else {
+            try? session.setActive(false)
+            throw AttachmentError.download
+        }
+        player = audio
+        activeID = id
+        remaining = audio.duration
+        timer = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(100))
+                guard !Task.isCancelled, let self, let player = self.player else { return }
+                guard player.isPlaying else { self.stop(); return }
+                self.remaining = max(0, player.duration - player.currentTime)
+            }
+        }
+    }
+
+    func stop(deactivate: Bool = true) {
+        timer?.cancel()
+        timer = nil
+        guard let player else { return }
+        player.stop()
+        self.player = nil
+        activeID = nil
+        remaining = 0
+        if deactivate {
+            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        }
     }
 }
