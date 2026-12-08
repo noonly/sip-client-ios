@@ -118,7 +118,20 @@ struct DiagnosticReport {
 }
 
 enum DiagnosticSubmissionError: Error {
-    case unsupportedAccount, credentialsRejected, serviceRejected
+    case unsupportedAccount, credentialsRejected, invalidTokenResponse, invalidReportID
+    case http(String, Int)
+    case network(String, Int)
+
+    var diagnosticCode: String {
+        switch self {
+        case .unsupportedAccount: return "SIP_ACCOUNT"
+        case .credentialsRejected: return "AUTH_LOGIN · HTTP 401"
+        case .invalidTokenResponse: return "AUTH_RESPONSE"
+        case .invalidReportID: return "REPORT_ID"
+        case let .http(stage, status): return "\(stage) · HTTP \(status)"
+        case let .network(stage, code): return "\(stage) · URL \(code)"
+        }
+    }
 }
 
 @MainActor
@@ -154,9 +167,10 @@ final class DiagnosticSession {
             (data, status) = try await upload(report, token: token)
             try check(submission)
         }
-        guard status == 201, let id = String(data: data, encoding: .utf8),
+        guard status == 201 else { throw DiagnosticSubmissionError.http("UPLOAD", status) }
+        guard let id = String(data: data, encoding: .utf8),
               id.range(of: #"^[a-f0-9]{32}$"#, options: .regularExpression) != nil else {
-            throw DiagnosticSubmissionError.serviceRejected
+            throw DiagnosticSubmissionError.invalidReportID
         }
         return id
     }
@@ -190,7 +204,7 @@ final class DiagnosticSession {
                 SavedSIPPassword.remove(for: key)
                 result = try await login(account)
             } else {
-                result = try decode(data, status: status)
+                result = try decode(data, status: status, stage: "AUTH_REFRESH")
             }
         } else {
             result = try await login(account)
@@ -210,19 +224,19 @@ final class DiagnosticSession {
         let (data, status) = try await authorize("login", fields: [
             "username": account.user, "password": account.password
         ])
-        return try decode(data, status: status)
+        return try decode(data, status: status, stage: "AUTH_LOGIN")
     }
 
-    private func decode(_ data: Data, status: Int) throws -> TokenResponse {
+    private func decode(_ data: Data, status: Int, stage: String) throws -> TokenResponse {
         if status == 401 { throw DiagnosticSubmissionError.credentialsRejected }
-        guard status == 200 else { throw DiagnosticSubmissionError.serviceRejected }
+        guard status == 200 else { throw DiagnosticSubmissionError.http(stage, status) }
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
-        let result = try decoder.decode(TokenResponse.self, from: data)
-        guard result.expiresIn > 0, result.expiresIn <= 900,
+        guard let result = try? decoder.decode(TokenResponse.self, from: data),
+              result.expiresIn > 0, result.expiresIn <= 900,
               result.accessToken.range(of: #"^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$"#, options: .regularExpression) != nil,
               result.refreshToken.range(of: #"^[A-Za-z0-9_-]{43}$"#, options: .regularExpression) != nil else {
-            throw DiagnosticSubmissionError.serviceRejected
+            throw DiagnosticSubmissionError.invalidTokenResponse
         }
         return result
     }
@@ -231,7 +245,7 @@ final class DiagnosticSession {
         var request = URLRequest(url: Self.auth.appendingPathComponent(action), timeoutInterval: 15)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        return try await send(request, body: JSONEncoder().encode(fields))
+        return try await send(request, body: JSONEncoder().encode(fields), stage: "AUTH_" + action.uppercased())
     }
 
     private func upload(_ report: DiagnosticReport, token: String) async throws -> (Data, Int) {
@@ -239,13 +253,21 @@ final class DiagnosticSession {
         request.httpMethod = "POST"
         request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
         request.setValue("text/plain; charset=utf-8", forHTTPHeaderField: "Content-Type")
-        return try await send(request, body: Data(report.text.utf8))
+        return try await send(request, body: Data(report.text.utf8), stage: "UPLOAD")
     }
 
-    private func send(_ request: URLRequest, body: Data) async throws -> (Data, Int) {
-        let (data, response) = try await URLSession.shared.upload(for: request, from: body, delegate: RejectRedirects())
-        guard let response = response as? HTTPURLResponse else { throw DiagnosticSubmissionError.serviceRejected }
-        return (data, response.statusCode)
+    private func send(_ request: URLRequest, body: Data, stage: String) async throws -> (Data, Int) {
+        do {
+            let (data, response) = try await URLSession.shared.upload(
+                for: request, from: body, delegate: RejectRedirects()
+            )
+            guard let response = response as? HTTPURLResponse else {
+                throw DiagnosticSubmissionError.network(stage, URLError.badServerResponse.rawValue)
+            }
+            return (data, response.statusCode)
+        } catch let error as URLError {
+            throw DiagnosticSubmissionError.network(stage, error.code.rawValue)
+        }
     }
 }
 
@@ -292,7 +314,7 @@ struct DiagnosticUploadView: View {
                     Button(AppLanguage.text("确认提交")) { Task { await submit() } }
                         .disabled(sending || report.text.isEmpty || model.account.map { !DiagnosticSession.supports($0) } != false)
                     if sending { ProgressView() }
-                    if let error { Text(error).foregroundStyle(.red).font(.footnote) }
+                    if let error { Text(error).foregroundStyle(.red).font(.footnote).textSelection(.enabled) }
                 }
             }
             .navigationTitle(AppLanguage.text("提交诊断日志"))
@@ -315,6 +337,8 @@ struct DiagnosticUploadView: View {
             reportID = try await model.diagnosticSession.submit(report, account: account)
         } catch DiagnosticSubmissionError.credentialsRejected {
             error = AppLanguage.text("账号服务拒绝了当前登录凭据。")
+        } catch let failure as DiagnosticSubmissionError {
+            error = AppLanguage.text("提交诊断日志失败，请稍后重试。") + "\n" + failure.diagnosticCode
         } catch {
             self.error = AppLanguage.text("提交诊断日志失败，请稍后重试。")
         }
