@@ -15,6 +15,13 @@ final class SIPActivityLog: @unchecked Sendable {
         let text: String
     }
 
+    struct Page: Sendable, Identifiable {
+        let id: UInt64
+        let lines: [String]
+
+        var previousOffset: UInt64? { id == 0 ? nil : id }
+    }
+
     private static let retentionDays = 30
     private let legacyURL: URL
     private let directory: URL
@@ -69,6 +76,39 @@ final class SIPActivityLog: @unchecked Sendable {
                 guard days?.contains(day) != false else { return nil }
                 return DayLog(day: day, text: try String(contentsOf: file, encoding: .utf8))
             }
+        }
+    }
+
+    func page(day: String, before offset: UInt64? = nil) async throws -> Page? {
+        try await perform {
+            guard let file = try self.retainedFiles(now: .now).first(where: {
+                $0.deletingPathExtension().lastPathComponent == day
+            }) else { return nil }
+            let handle = try FileHandle(forReadingFrom: file)
+            defer { try? handle.close() }
+            let fileSize = try handle.seekToEnd()
+            let end = min(offset ?? fileSize, fileSize)
+            guard end > 0 else { return nil }
+
+            let pageSize: UInt64 = 32 * 1024
+            let start = end > pageSize ? end - pageSize : 0
+            try handle.seek(toOffset: start)
+            let data = try handle.read(upToCount: Int(end - start)) ?? Data()
+            guard !data.isEmpty else { return nil }
+            var first = data.startIndex
+            if start > 0 {
+                if let newline = data.firstIndex(of: 10), newline + 1 < data.endIndex {
+                    first = newline + 1
+                } else {
+                    // A single long line can span pages. Start on a UTF-8 scalar boundary.
+                    while first < data.endIndex && data[first] & 0xc0 == 0x80 { first += 1 }
+                }
+            }
+            let text = String(decoding: data[first...], as: UTF8.self)
+                .replacingOccurrences(of: "\r\n", with: "\n")
+            var lines = text.components(separatedBy: "\n")
+            if lines.last == "" { lines.removeLast() }
+            return Page(id: start + UInt64(first - data.startIndex), lines: lines)
         }
     }
 

@@ -1118,36 +1118,89 @@ private struct MessageLogPage: View {
 private struct MessageLogDayPage: View {
     let day: String
     let log: SIPActivityLog
-    @State private var content = ""
-    @State private var failed = false
+    @State private var pages: [SIPActivityLog.Page] = []
+    @State private var loading = true
+    @State private var copying = false
     @State private var copied = false
+    @State private var error: String?
 
     var body: some View {
-        ScrollView([.vertical, .horizontal]) {
-            Text(verbatim: content)
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 3) {
+                    if let offset = pages.first?.previousOffset {
+                        Button(AppLanguage.text("加载更早记录")) {
+                            loading = true
+                            Task {
+                                await load(before: offset)
+                                if let page = pages.first { proxy.scrollTo(page.id, anchor: .top) }
+                            }
+                        }
+                        .disabled(loading)
+                    }
+                    ForEach(pages) { page in
+                        ForEach(page.lines.indices, id: \.self) { index in
+                            let line = Text(verbatim: page.lines[index])
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            if index == 0 { line.id(page.id) }
+                            else { line }
+                        }
+                    }
+                }
                 .font(.system(.footnote, design: .monospaced))
                 .textSelection(.enabled)
                 .padding()
+            }
+            .defaultScrollAnchor(.bottom)
         }
         .overlay {
-            if failed { ContentUnavailableView(AppLanguage.text("暂无消息日志"), systemImage: "doc.text") }
+            if pages.isEmpty {
+                if loading { ProgressView() }
+                else if error == nil {
+                    ContentUnavailableView(AppLanguage.text("暂无消息日志"), systemImage: "doc.text")
+                }
+            }
         }
         .navigationTitle(day)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Button(AppLanguage.text(copied ? "已复制" : "复制全部")) {
-                    UIPasteboard.general.string = content
-                    copied = true
+                    copying = true
+                    Task {
+                        defer { copying = false }
+                        do {
+                            UIPasteboard.general.string = try await log.read(days: [day]).first?.text ?? ""
+                            copied = true
+                        } catch { self.error = error.localizedDescription }
+                    }
                 }
-                .disabled(content.isEmpty)
+                .disabled(pages.isEmpty || copying)
             }
         }
+        .alert(AppLanguage.text("消息日志"), isPresented: Binding(
+            get: { error != nil }, set: { if !$0 { error = nil } }
+        )) {
+            Button(AppLanguage.text("好"), role: .cancel) {}
+        } message: {
+            Text(error ?? "")
+        }
         .task {
-            do {
-                content = try await log.read(days: [day]).first?.text ?? ""
-                failed = content.isEmpty
-            } catch { failed = true }
+            if pages.isEmpty {
+                loading = true
+                await load(before: nil)
+            }
+        }
+    }
+
+    private func load(before offset: UInt64?) async {
+        defer { loading = false }
+        do {
+            if let page = try await log.page(day: day, before: offset), !Task.isCancelled {
+                pages.insert(page, at: 0)
+            }
+        } catch {
+            if !Task.isCancelled { self.error = error.localizedDescription }
         }
     }
 }
