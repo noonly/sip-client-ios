@@ -1478,6 +1478,8 @@ struct Conversation: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var draft = ""
     @FocusState private var composerFocused: Bool
+    @State private var messageViewportReady = false
+    @State private var didAlignInitialMessages = false
     private enum ScrollTarget: Hashable { case latest }
     @State private var showingEmoji = false
     @State private var importingFile = false
@@ -1524,11 +1526,26 @@ struct Conversation: View {
                     ForEach(messages) { message in
                         MessageBubble(model: model, message: message)
                     }
-                }.padding()
-                Color.clear.frame(height: 1).id(ScrollTarget.latest)
+                    Color.clear.frame(height: 1).id(ScrollTarget.latest)
+                }
+                .padding()
             }
             .defaultScrollAnchor(.bottom)
             .scrollDismissesKeyboard(.interactively)
+            .onGeometryChange(for: Bool.self) { geometry in
+                geometry.size.height > 0
+            } action: { ready in
+                messageViewportReady = ready
+            }
+            .task(id: messageViewportReady) {
+                guard messageViewportReady, !didAlignInitialMessages else { return }
+                await Task.yield()
+                guard !Task.isCancelled else { return }
+                didAlignInitialMessages = true
+                if !messages.isEmpty {
+                    proxy.scrollTo(ScrollTarget.latest, anchor: .bottom)
+                }
+            }
             .onChange(of: messages.last?.id) { _, id in
                 if id != nil { withAnimation { proxy.scrollTo(ScrollTarget.latest, anchor: .bottom) } }
             }
