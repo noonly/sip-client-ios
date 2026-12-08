@@ -150,6 +150,7 @@
 				AA0000000000000000000024 /* Frameworks */,
 				AA0000000000000000000031 /* Resources */,
                 AA000000000000000000004B /* Embed App Extensions */,
+				AA000000000000000000005B /* Record Git Revision */,
 			);
 			buildRules = (
 			);
@@ -227,6 +228,20 @@
             runOnlyForDeploymentPostprocessing = 0;
         };
 /* End PBXResourcesBuildPhase section */
+
+/* Begin PBXShellScriptBuildPhase section */
+		AA000000000000000000005B /* Record Git Revision */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = ();
+			name = "Record Git Revision";
+			outputPaths = ("$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/GitRevision.txt", );
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "set -eu\nrevision=$(git -C \"$SRCROOT\" rev-parse --short=7 HEAD 2>/dev/null || true)\noutput=\"$SCRIPT_OUTPUT_FILE_0\"\nmkdir -p \"$(dirname \"$output\")\"\nprintf '%s\\n' \"$revision\" > \"$output\"\n";
+		};
+/* End PBXShellScriptBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
 		AA0000000000000000000011 /* Sources */ = {
