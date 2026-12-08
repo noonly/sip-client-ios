@@ -65,7 +65,7 @@ struct ExtensionApp: App {
     var body: some Scene {
         WindowGroup {
             Group {
-                if model.account != nil {
+                if model.signedIn {
                     Dashboard(model: model, tab: $tab, language: $language)
                         .id(language)
                 } else {
@@ -76,7 +76,7 @@ struct ExtensionApp: App {
             .task(id: scenePhase) {
                 if scenePhase == .active { await model.restoreLogin() }
             }
-            .onChange(of: model.account != nil) { _, signedIn in
+            .onChange(of: model.signedIn) { _, signedIn in
                 if !signedIn { tab = .messages }
             }
         }
@@ -185,6 +185,8 @@ struct OutgoingMessage: Codable, Identifiable {
 @MainActor
 final class PhoneModel: ObservableObject {
     @Published private(set) var account: SIPAccount?
+    @Published fileprivate private(set) var rememberedLogin = RememberedSIPLogin.load()
+    @Published private(set) var restoreError: String?
     @Published private(set) var sending = false
     @Published private(set) var connecting = false
     @Published private(set) var history: [OutgoingMessage] = []
@@ -208,13 +210,26 @@ final class PhoneModel: ObservableObject {
     private var visibleConversation: String?
     private var inFlight: (id: UUID, recipient: String, state: DeliveryState)?
 
+    var signedIn: Bool { account != nil || rememberedLogin != nil }
+
+    init() {
+        if let rememberedLogin {
+            history = loadHistory(key: rememberedLogin.historyKey)
+        }
+    }
+
     private func historyKey(_ account: SIPAccount) -> String {
-        "messages.\(account.user)@\(account.host):\(account.port)"
+        RememberedSIPLogin(host: account.host, port: account.port, user: account.user).historyKey
+    }
+
+    private func loadHistory(key: String) -> [OutgoingMessage] {
+        UserDefaults.standard.data(forKey: key)
+            .flatMap { try? JSONDecoder().decode([OutgoingMessage].self, from: $0) } ?? []
     }
 
     func restoreLogin() async {
         guard account == nil, !connecting,
-              let saved = RememberedSIPLogin.load(),
+              let saved = rememberedLogin,
               let password = SavedSIPPassword.load(for: saved.credentialKey) else { return }
         _ = await login(host: saved.host, port: saved.port, user: saved.user,
                         password: password, remember: false)
@@ -225,6 +240,7 @@ final class PhoneModel: ObservableObject {
         guard account == nil, !connecting else { return false }
         connecting = true
         error = nil
+        restoreError = nil
         defer { connecting = false }
         let candidate = SIPAccount(host: host, port: port, user: user, password: password)
         let transport = voice
@@ -234,15 +250,16 @@ final class PhoneModel: ObservableObject {
                 let saved = RememberedSIPLogin(host: host, port: port, user: user)
                 if SavedSIPPassword.save(password, for: saved.credentialKey) {
                     saved.store()
+                    rememberedLogin = saved
                 } else {
                     RememberedSIPLogin.clear()
+                    rememberedLogin = nil
                     error = AppLanguage.text("已登录，但无法将密码保存到钥匙串。")
                 }
             }
             client = transport
             account = candidate
-            history = UserDefaults.standard.data(forKey: historyKey(candidate))
-                .flatMap { try? JSONDecoder().decode([OutgoingMessage].self, from: $0) } ?? []
+            history = loadHistory(key: historyKey(candidate))
             transport.onMessage = { [weak self] sender, text, id, contentType in
                 self?.receive(from: sender, text: text, id: id, contentType: contentType)
             }
@@ -258,7 +275,11 @@ final class PhoneModel: ObservableObject {
             return true
         } catch {
             transport.stop()
-            self.error = error.localizedDescription
+            if remember {
+                self.error = error.localizedDescription
+            } else {
+                restoreError = error.localizedDescription
+            }
             return false
         }
     }
@@ -436,17 +457,19 @@ final class PhoneModel: ObservableObject {
     }
 
     func logout() async {
-        guard let client, !sending else { return }
+        guard signedIn, !sending, !connecting else { return }
         RememberedSIPLogin.clear()
+        rememberedLogin = nil
+        restoreError = nil
         receiptTask?.cancel()
         receiptTask = nil
         visibleConversation = nil
-        client.onMessage = nil
-        client.onReceipt = nil
-        client.onTyping = nil
+        client?.onMessage = nil
+        client?.onReceipt = nil
+        client?.onTyping = nil
         typingPeers.removeAll()
         sending = true
-        client.stop()
+        client?.stop()
         self.client = nil
         account = nil
         uploadToken = ""
@@ -455,7 +478,7 @@ final class PhoneModel: ObservableObject {
     }
 }
 
-private struct RememberedSIPLogin: Codable {
+fileprivate struct RememberedSIPLogin: Codable {
     private static let storageKey = "rememberedSIPLogin"
 
     let host: String
@@ -463,6 +486,7 @@ private struct RememberedSIPLogin: Codable {
     let user: String
 
     var credentialKey: String { "\(user)@\(host.lowercased()):\(port)" }
+    var historyKey: String { "messages.\(user)@\(host):\(port)" }
 
     static func load() -> Self? {
         guard let data = UserDefaults.standard.data(forKey: storageKey) else { return nil }
@@ -780,10 +804,22 @@ private struct Dashboard: View {
 
             NavigationStack {
                 Form {
-                    if let account = model.account {
+                    if let account = model.rememberedLogin ?? model.account.map({
+                        RememberedSIPLogin(host: $0.host, port: $0.port, user: $0.user)
+                    }) {
                         LabeledContent(AppLanguage.text("分机"), value: account.user)
                         LabeledContent(AppLanguage.text("服务器"), value: account.host)
                         LabeledContent(AppLanguage.text("传输"), value: "UDP \(account.port)")
+                    }
+                    if model.account == nil {
+                        if model.connecting {
+                            ProgressView(AppLanguage.text("正在登录…"))
+                        } else {
+                            if let error = model.restoreError {
+                                Text(error).font(.footnote).foregroundStyle(.secondary)
+                            }
+                            Button(AppLanguage.text("登录")) { Task { await model.restoreLogin() } }
+                        }
                     }
                     Section {
                         LanguagePicker(language: $language)
@@ -806,7 +842,7 @@ private struct Dashboard: View {
 
                     Button(AppLanguage.text("退出登录"), role: .destructive) {
                         Task { await model.logout() }
-                    }.disabled(model.sending)
+                    }.disabled(model.sending || model.connecting)
                 }
                 .navigationTitle(AppLanguage.text("设置"))
                 .alert(item: $historyToDelete) { deletion in
