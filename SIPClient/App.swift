@@ -1730,7 +1730,7 @@ struct Conversation: View {
                         .allowsHitTesting(false)
                 }
             }
-            .defaultScrollAnchor(.bottom)
+            .chatInitialScrollAnchor()
             .scrollDismissesKeyboard(.interactively)
             .onGeometryChange(for: Bool.self) { geometry in
                 geometry.size.height > 0
@@ -1747,7 +1747,8 @@ struct Conversation: View {
                 }
             }
             .simultaneousGesture(DragGesture(minimumDistance: 14).onChanged { drag in
-                if drag.translation.height > 14 && abs(drag.translation.height) > abs(drag.translation.width) {
+                if followingLatest, drag.translation.height > 14,
+                   abs(drag.translation.height) > abs(drag.translation.width) {
                     followingLatest = false
                 }
             })
@@ -2395,9 +2396,11 @@ private func chatPhotoImage(_ file: URL, maxPixels: Int) -> UIImage? {
     let options = [
         kCGImageSourceCreateThumbnailFromImageAlways: true,
         kCGImageSourceCreateThumbnailWithTransform: true,
+        kCGImageSourceShouldCacheImmediately: true,
         kCGImageSourceThumbnailMaxPixelSize: maxPixels
     ] as CFDictionary
-    guard let source = CGImageSourceCreateWithURL(file as CFURL, nil),
+    let sourceOptions = [kCGImageSourceShouldCache: false] as CFDictionary
+    guard let source = CGImageSourceCreateWithURL(file as CFURL, sourceOptions),
           let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options) else { return nil }
     return UIImage(cgImage: image)
 }
@@ -2902,27 +2905,28 @@ private struct MessageBubble: View {
     }
 
     private func imageAttachment(_ attachment: ChatAttachment) -> some View {
-        Group {
+        ZStack(alignment: incoming ? .leading : .trailing) {
             if let thumbnail = thumbnail ?? Self.thumbnailCache.object(forKey: thumbnailKey) {
                 Button(action: openGallery) {
                     Image(uiImage: thumbnail)
-                        .resizable().scaledToFit()
-                        .frame(maxWidth: 230, maxHeight: 290)
+                        .resizable()
+                        .scaledToFit()
                         .clipShape(.rect(cornerRadius: 8))
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(attachment.name)
             } else if imageUnavailable {
-                Button {
-                    thumbnailRetry += 1
-                } label: {
+                Button { thumbnailRetry += 1 } label: {
                     Label(attachment.name, systemImage: "arrow.clockwise")
+                        .lineLimit(2)
                 }
                 .buttonStyle(.plain)
+                .frame(maxWidth: .infinity)
             } else {
-                ProgressView().frame(width: 150, height: 100)
+                ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
+        .frame(width: 220, height: 220, alignment: incoming ? .leading : .trailing)
     }
 
     private func voiceAttachment(_ attachment: ChatAttachment) -> some View {
@@ -2969,9 +2973,9 @@ private struct MessageBubble: View {
         do {
             let file = try await attachmentFile(attachment)
             try Task.checkCancellation()
-            let decode = Task.detached(priority: .userInitiated) {
+            let decode = Task.detached(priority: .utility) {
                 guard !Task.isCancelled else { return nil as UIImage? }
-                return chatPhotoImage(file, maxPixels: 720)
+                return chatPhotoImage(file, maxPixels: 660)
             }
             let image = await withTaskCancellationHandler {
                 await decode.value
@@ -3062,6 +3066,16 @@ private struct VoiceMessageLabel: View {
 }
 
 private extension View {
+    @ViewBuilder
+    func chatInitialScrollAnchor() -> some View {
+        if #available(iOS 18.0, *) {
+            self.defaultScrollAnchor(.bottom, for: .initialOffset)
+                .defaultScrollAnchor(.bottom, for: .alignment)
+        } else {
+            self.defaultScrollAnchor(.bottom)
+        }
+    }
+
     func sipError(_ model: PhoneModel) -> some View {
         alert("SIP", isPresented: Binding(get: { model.error != nil }, set: { if !$0 { model.error = nil } })) {
             Button(AppLanguage.text("好"), role: .cancel) { model.error = nil }
