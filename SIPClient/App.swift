@@ -1268,14 +1268,10 @@ private struct CallControls: View {
                 Text(voiceCall.phase.label).foregroundStyle(.secondary)
                 if voiceCall.phase == .connected {
                     TimelineView(.periodic(from: .now, by: 1)) { _ in
-                        let seconds = voiceCall.connectedSeconds
-                        let style = Duration.TimeFormatStyle(
-                            pattern: seconds >= 3600 ? .hourMinuteSecond : .minuteSecond(padMinuteToLength: 2),
-                            locale: AppLanguage.formattingLocale
-                        )
-                        Text(Duration.seconds(seconds), format: style)
-                            .font(.title2.monospacedDigit())
+                        durationText(voiceCall.connectedSeconds)
                     }
+                } else if let seconds = voiceCall.endedConnectedSeconds {
+                    durationText(seconds)
                 }
             }
             if voiceCall.phase == .incoming {
@@ -1308,6 +1304,15 @@ private struct CallControls: View {
             if let error = voiceCall.error { Text(error).font(.footnote).foregroundStyle(.secondary) }
         }
         .padding(24)
+    }
+
+    private func durationText(_ seconds: Int64) -> some View {
+        let style = Duration.TimeFormatStyle(
+            pattern: seconds >= 3600 ? .hourMinuteSecond : .minuteSecond(padMinuteToLength: 2),
+            locale: AppLanguage.formattingLocale
+        )
+        return Text(Duration.seconds(seconds), format: style)
+            .font(.title2.monospacedDigit())
     }
 }
 

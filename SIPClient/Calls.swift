@@ -75,6 +75,7 @@ final class VoiceCall: NSObject, ObservableObject {
     }
 
     @Published private(set) var phase: Phase = .idle
+    @Published private(set) var endedConnectedSeconds: Int64?
     @Published private(set) var recentCalls: [RecentCall] = []
     @Published private(set) var incoming = false
     @Published private(set) var number = ""
@@ -578,6 +579,7 @@ final class VoiceCall: NSObject, ObservableObject {
     func reset() {
         guard !phase.active else { return }
         resetCall()
+        endedConnectedSeconds = nil
         incoming = false
         number = ""
         error = nil
@@ -590,6 +592,7 @@ final class VoiceCall: NSObject, ObservableObject {
                 try? eventCall.decline(reason: .Busy)
             } else {
                 call = eventCall
+                endedConnectedSeconds = nil
                 incoming = true
                 number = eventCall.remoteAddress?.username ?? AppLanguage.text("未知分机")
                 error = nil
@@ -638,6 +641,7 @@ final class VoiceCall: NSObject, ObservableObject {
         let unanswered = incoming && connectedAt == nil
         let defaultReason: CXCallEndedReason = phase == .failed ? .failed : unanswered ? .unanswered : .remoteEnded
         endSystemCall(reason: systemReason ?? defaultReason)
+        endedConnectedSeconds = connectedAt == nil ? nil : connectedSeconds
         resetCall()
         self.phase = phase
         self.error = error
