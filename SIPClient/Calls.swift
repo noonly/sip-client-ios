@@ -1,8 +1,63 @@
 import AVFoundation
 import CallKit
+import CryptoKit
 import OSLog
 import SwiftUI
 import linphonesw
+
+final class SIPActivityLog: @unchecked Sendable {
+    private static let queue = DispatchQueue(label: "win.amazonberry.sipclient.activity-log")
+    private let url: URL
+
+    init(user: String, host: String, port: UInt16) {
+        let account = "\(user)@\(host.lowercased()):\(port)"
+        let name = SHA256.hash(data: Data(account.utf8)).map { String(format: "%02x", $0) }.joined()
+        url = URL.applicationSupportDirectory
+            .appendingPathComponent("SIPActivityLogs", isDirectory: true)
+            .appendingPathComponent(name + ".log")
+    }
+
+    func append(_ raw: String) {
+        guard !raw.isEmpty else { return }
+        let bytes = Data((raw.hasSuffix("\n") ? raw : raw + "\n").utf8)
+        Self.queue.async { [url] in
+            do {
+                let manager = FileManager.default
+                try manager.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+                if !manager.fileExists(atPath: url.path) {
+                    try Data().write(to: url, options: .completeFileProtectionUntilFirstUserAuthentication)
+                }
+                let handle = try FileHandle(forWritingTo: url)
+                defer { try? handle.close() }
+                try handle.seekToEnd()
+                try handle.write(contentsOf: bytes)
+            } catch {
+                Logger(subsystem: "win.amazonberry.sipclient", category: "SIPLog").error("Could not write SIP activity log")
+            }
+        }
+    }
+
+    func read() async throws -> String {
+        try await perform {
+            guard FileManager.default.fileExists(atPath: $0.path) else { return "" }
+            return try String(contentsOf: $0, encoding: .utf8)
+        }
+    }
+
+    func clear() async throws {
+        try await perform {
+            if FileManager.default.fileExists(atPath: $0.path) { try FileManager.default.removeItem(at: $0) }
+        }
+    }
+
+    private func perform<T: Sendable>(_ operation: @escaping @Sendable (URL) throws -> T) async throws -> T {
+        try await withCheckedThrowingContinuation { continuation in
+            Self.queue.async { [url] in
+                continuation.resume(with: Result { try operation(url) })
+            }
+        }
+    }
+}
 
 struct RecentCall: Identifiable {
     let id: String
@@ -112,6 +167,10 @@ final class VoiceCall: NSObject, ObservableObject {
 
     private var core: Core?
     private var delegate: CoreDelegateStub?
+    private var loggingService: LoggingService?
+    private var loggingDelegate: LoggingServiceDelegateStub?
+    private var previousLogMask: UInt?
+    private(set) var activityLog: SIPActivityLog?
     private var sdkAccount: Account?
     private var configuration: SIPAccount?
     private var registration: CheckedContinuation<Void, Error>?
@@ -132,11 +191,29 @@ final class VoiceCall: NSObject, ObservableObject {
     private var pending = [UUID: CheckedContinuation<Int, Error>]()
     private var recentMessages: [UUID] = []
 
+    func prepareActivityLog(user: String, host: String, port: UInt16) {
+        activityLog = SIPActivityLog(user: user, host: host, port: port)
+    }
+
+    func logActivity(_ event: String) {
+        activityLog?.append("[\(Date.now.formatted(.iso8601))] \(event)")
+    }
+
     func start(account: SIPAccount) async throws {
+        prepareActivityLog(user: account.user, host: account.host, port: account.port)
         let factory = Factory.Instance
         let core = try factory.createCore(configPath: nil, factoryConfigPath: nil, systemContext: nil)
         self.core = core
         configuration = account
+        if let activityLog {
+            let service = LoggingService.Instance
+            let listener = LoggingServiceDelegateStub { _, _, _, message in activityLog.append(message) }
+            previousLogMask = service.logLevelMask
+            service.addDelegate(delegate: listener)
+            service.logLevel = .Message
+            loggingService = service
+            loggingDelegate = listener
+        }
         restoreMissedCallBadge(user: account.user, host: account.host, port: account.port)
         if let key = hangUpStorageKey {
             hangUpsByCallID = UserDefaults.standard.dictionary(forKey: key) as? [String: Bool] ?? [:]
@@ -333,6 +410,13 @@ final class VoiceCall: NSObject, ObservableObject {
         phase = .idle
         reset()
         core?.stop()
+        if let loggingService, let loggingDelegate {
+            loggingService.removeDelegate(delegate: loggingDelegate)
+            if let previousLogMask { loggingService.logLevelMask = previousLogMask }
+        }
+        loggingService = nil
+        loggingDelegate = nil
+        previousLogMask = nil
         core = nil
         sdkAccount = nil
         configuration = nil
@@ -623,6 +707,10 @@ final class VoiceCall: NSObject, ObservableObject {
     }
 
     private func update(_ eventCall: Call, state: Call.State) {
+        let callID = eventCall.callLog?.callId ?? "unknown"
+        let from = eventCall.callLog?.fromAddress?.asStringUriOnly() ?? "unknown"
+        let to = eventCall.callLog?.toAddress?.asStringUriOnly() ?? "unknown"
+        logActivity("CALL state=\(state) id=\(callID) from=\(from) to=\(to) reason=\(eventCall.reason)")
         if state == .IncomingReceived {
             if phase.active || systemCallID != nil {
                 try? eventCall.decline(reason: .Busy)
