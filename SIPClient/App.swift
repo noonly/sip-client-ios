@@ -891,7 +891,9 @@ private struct Dashboard: View {
             }.tabItem { Label(AppLanguage.text("设置"), systemImage: "gearshape") }.tag(Page.settings)
         }
         .onReceive(model.voice.$phase) { phase in
-            if model.voice.shouldPresentIncomingCall(for: phase) {
+            if phase == .idle {
+                showCall = false
+            } else if model.voice.shouldPresentIncomingCall(for: phase) {
                 if tab == .phone { return }
                 showCall = true
             }
@@ -944,6 +946,7 @@ private struct PhonePage: View {
     let contacts: [String: SIPContact]
     let openMessages: (String) -> Void
     @State private var showingDialPad = false
+    @State private var openedForIncomingCall = false
     @State private var selectedNumber: String?
     @Environment(\.scenePhase) private var scenePhase
 
@@ -1033,9 +1036,15 @@ private struct PhonePage: View {
             if isHistoryVisible { voiceCall.markMissedCallsSeen(in: calls) }
         }
         .onReceive(voiceCall.$phase) { phase in
-            if isSelected && voiceCall.shouldPresentIncomingCall(for: phase) { showingDialPad = true }
+            if phase == .idle && openedForIncomingCall {
+                openedForIncomingCall = false
+                showingDialPad = false
+            } else if isSelected && !showingDialPad && voiceCall.shouldPresentIncomingCall(for: phase) {
+                openedForIncomingCall = true
+                showingDialPad = true
+            }
         }
-        .sheet(isPresented: $showingDialPad) {
+        .sheet(isPresented: $showingDialPad, onDismiss: { openedForIncomingCall = false }) {
             NavigationStack { DialPad(voiceCall: voiceCall, contacts: contacts) }
         }
     }

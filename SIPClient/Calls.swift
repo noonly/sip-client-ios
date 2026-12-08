@@ -619,7 +619,7 @@ final class VoiceCall: NSObject, ObservableObject {
         incoming = false
         number = ""
         error = nil
-        phase = .idle
+        if phase != .idle { phase = .idle }
     }
 
     private func update(_ eventCall: Call, state: Call.State) {
@@ -675,12 +675,20 @@ final class VoiceCall: NSObject, ObservableObject {
 
     private func finish(_ phase: Phase, error: String? = nil, systemReason: CXCallEndedReason? = nil) {
         let unanswered = incoming && connectedAt == nil
+        let dismissUnansweredIncoming = unanswered && (self.phase == .incoming || phase == .ended)
         let defaultReason: CXCallEndedReason = phase == .failed ? .failed : unanswered ? .unanswered : .remoteEnded
         endSystemCall(reason: systemReason ?? defaultReason)
         endedConnectedSeconds = connectedAt == nil ? nil : connectedSeconds
         resetCall()
-        self.phase = phase
-        self.error = error
+        if dismissUnansweredIncoming {
+            incoming = false
+            number = ""
+            self.error = nil
+            self.phase = .idle
+        } else {
+            self.error = error
+            self.phase = phase
+        }
     }
 
     private func resetCall() {
