@@ -182,7 +182,10 @@ enum AttachmentError: LocalizedError {
 @MainActor
 final class VoiceRecorder: ObservableObject {
     @Published private(set) var recording = false
+    @Published private(set) var elapsed: TimeInterval = 0
+    @Published private(set) var levels = Array(repeating: CGFloat.zero, count: 22)
     private var recorder: AVAudioRecorder?
+    private var meter: Task<Void, Never>?
 
     func start() async throws {
         let allowed = await withCheckedContinuation { continuation in
@@ -199,9 +202,23 @@ final class VoiceRecorder: ObservableObject {
                 AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: 24000,
                 AVNumberOfChannelsKey: 1, AVEncoderBitRateKey: 48000
             ])
+            recorder.isMeteringEnabled = true
             guard recorder.record() else { throw AttachmentError.recording }
             self.recorder = recorder
+            elapsed = 0
+            levels = Array(repeating: 0, count: levels.count)
             recording = true
+            meter = Task { [weak self] in
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: .milliseconds(70))
+                    guard !Task.isCancelled, let self, let recorder = self.recorder else { return }
+                    guard recorder.isRecording else { return }
+                    recorder.updateMeters()
+                    self.elapsed = recorder.currentTime
+                    let level = max(0, min(1, (recorder.averagePower(forChannel: 0) + 50) / 50))
+                    self.levels = Array(self.levels.dropFirst()) + [CGFloat(level)]
+                }
+            }
         } catch {
             try? session.setActive(false)
             try? FileManager.default.removeItem(at: url)
@@ -209,13 +226,15 @@ final class VoiceRecorder: ObservableObject {
         }
     }
 
-    func stop() -> URL? {
+    func stop(deactivate: Bool = true) -> URL? {
         guard let recorder else { return nil }
         let url = recorder.url
+        meter?.cancel()
+        meter = nil
         recorder.stop()
         self.recorder = nil
         recording = false
-        try? AVAudioSession.sharedInstance().setActive(false)
+        if deactivate { try? AVAudioSession.sharedInstance().setActive(false) }
         return url
     }
 }

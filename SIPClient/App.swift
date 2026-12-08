@@ -1498,7 +1498,7 @@ struct Conversation: View {
     @State private var showingEmoji = false
     @State private var importingFile = false
     @State private var choosingPhoto = false
-    @State private var selectedPhoto: PhotosPickerItem?
+    @State private var selectedPhotos: [PhotosPickerItem] = []
     @State private var pendingMedia: DraftMedia?
     @State private var attachmentPreview: URL?
     @StateObject private var voicePlayback = ChatVoicePlayback()
@@ -1578,7 +1578,11 @@ struct Conversation: View {
         }
         .quickLookPreview($attachmentPreview)
         .onReceive(model.voice.$phase) { phase in
-            if phase.active { voicePlayback.stop(deactivate: false) }
+            if phase.active {
+                voicePlayback.stop(deactivate: false)
+                recordingTask?.cancel()
+                if let file = recorder.stop(deactivate: false) { try? FileManager.default.removeItem(at: file) }
+            }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(spacing: 0) {
@@ -1624,16 +1628,42 @@ struct Conversation: View {
                 }
                 HStack(alignment: .bottom, spacing: 4) {
                     if recorder.recording {
-                        Button(AppLanguage.text("完成录音"), systemImage: "stop.circle.fill") { finishRecording() }
-                            .tint(.red)
-                            .padding(.horizontal, 8)
-                            .frame(height: 44)
-                        Spacer()
+                        Button(role: .cancel) {
+                            if let url = recorder.stop() { try? FileManager.default.removeItem(at: url) }
+                        } label: {
+                            Image(systemName: "xmark.circle.fill").font(.title2).frame(width: 44, height: 44)
+                        }
+                        .accessibilityLabel(AppLanguage.text("取消"))
+                        HStack(spacing: 8) {
+                            Circle().fill(.red).frame(width: 8, height: 8)
+                            HStack(spacing: 3) {
+                                ForEach(recorder.levels.indices, id: \.self) { index in
+                                    Capsule()
+                                        .fill(Color.accentColor)
+                                        .frame(width: 3, height: 3 + recorder.levels[index] * 19)
+                                }
+                            }
+                            .frame(maxWidth: .infinity)
+                            .animation(.linear(duration: 0.07), value: recorder.levels)
+                            let seconds = Int(recorder.elapsed)
+                            Text(String(format: "%d:%02d", seconds / 60, seconds % 60))
+                                .monospacedDigit()
+                        }
+                        .padding(.horizontal, 8)
+                        .frame(height: 44)
+                        Button(action: finishRecording) {
+                            Image(systemName: "arrow.up.circle.fill")
+                                .font(.system(size: 30)).frame(width: 44, height: 44)
+                        }
+                        .accessibilityLabel(AppLanguage.text("发送"))
+                        .disabled(model.sending)
                     } else {
                         Menu {
-                            Button(AppLanguage.text("图片"), systemImage: "photo") { choosingPhoto = true }
+                            Button(AppLanguage.text("图片"), systemImage: "photo") {
+                                selectedPhotos = []
+                                choosingPhoto = true
+                            }
                             Button(AppLanguage.text("文件"), systemImage: "doc") { importingFile = true }
-                            Button(AppLanguage.text("录制语音"), systemImage: "mic") { beginRecording() }
                         } label: {
                             Image(systemName: "plus.circle").font(.title2).frame(width: 44, height: 44)
                         }
@@ -1654,6 +1684,15 @@ struct Conversation: View {
                             .lineLimit(1...5)
                             .textFieldStyle(.roundedBorder)
                             .padding(.vertical, 6)
+
+                        Button(action: beginRecording) {
+                            Image(systemName: "mic")
+                                .font(.title3)
+                                .frame(width: 36, height: 44)
+                        }
+                        .accessibilityLabel(AppLanguage.text("录制语音"))
+                        .disabled(model.sending || loadingPhoto || startingRecorder ||
+                                  pendingMedia != nil || model.voice.phase.active)
 
                         Button(action: send) {
                             Image(systemName: "arrow.up.circle.fill")
@@ -1711,10 +1750,30 @@ struct Conversation: View {
         } message: {
             Text(AppLanguage.text("只有确认对方客户端支持 CPIM 时才启用。否则对方可能看到消息封装内容。"))
         }
-        .photosPicker(isPresented: $choosingPhoto, selection: $selectedPhoto, matching: .images)
-        .onChange(of: selectedPhoto) { _, photo in
-            guard let photo else { return }
-            loadPhoto(photo)
+        .sheet(isPresented: $choosingPhoto) {
+            NavigationStack {
+                PhotosPicker(selection: $selectedPhotos, selectionBehavior: .continuousAndOrdered,
+                             matching: .images) {
+                    EmptyView()
+                }
+                .photosPickerStyle(.inline)
+                .photosPickerAccessoryVisibility(.hidden, edges: .bottom)
+                .navigationTitle(AppLanguage.text("图片"))
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button(AppLanguage.text("取消")) { choosingPhoto = false }
+                    }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button(AppLanguage.text("发送")) {
+                            let photos = selectedPhotos
+                            choosingPhoto = false
+                            sendPhotos(photos)
+                        }
+                        .disabled(selectedPhotos.isEmpty || model.sending || loadingPhoto)
+                    }
+                }
+            }
         }
         .fileImporter(isPresented: $importingFile, allowedContentTypes: [.item]) { result in
             do {
@@ -1748,26 +1807,39 @@ struct Conversation: View {
         }
     }
 
-    private func loadPhoto(_ photo: PhotosPickerItem) {
+    private func sendPhotos(_ photos: [PhotosPickerItem]) {
+        guard !loadingPhoto else { return }
         loadingPhoto = true
         Task {
             defer {
-                selectedPhoto = nil
+                selectedPhotos = []
                 loadingPhoto = false
             }
-            do {
-                guard let data = try await photo.loadTransferable(type: Data.self) else { throw AttachmentError.size }
-                let source = CGImageSourceCreateWithData(data as CFData, nil)
-                let detectedType = source.flatMap { CGImageSourceGetType($0) }.map { $0 as String }
-                let suffix = detectedType.flatMap { UTType($0)?.preferredFilenameExtension }
-                    ?? photo.supportedContentTypes.first?.preferredFilenameExtension ?? "jpg"
-                try stage(data, name: AppLanguage.text("图片") + "." + suffix, kind: .image)
-            } catch { model.error = error.localizedDescription }
+            var failure: String?
+            for photo in photos {
+                do {
+                    guard let data = try await photo.loadTransferable(type: Data.self),
+                          !data.isEmpty, data.count <= AttachmentService.maxSize else {
+                        throw AttachmentError.size
+                    }
+                    let source = CGImageSourceCreateWithData(data as CFData, nil)
+                    let detectedType = source.flatMap { CGImageSourceGetType($0) }.map { $0 as String }
+                    let suffix = detectedType.flatMap { UTType($0)?.preferredFilenameExtension }
+                        ?? photo.supportedContentTypes.first?.preferredFilenameExtension ?? "jpg"
+                    let media = DraftMedia(name: AppLanguage.text("图片") + "." + suffix, kind: .image, data: data)
+                    guard await model.send(to: recipient, text: "", media: media) else { break }
+                } catch {
+                    if failure == nil { failure = error.localizedDescription }
+                }
+            }
+            if model.error == nil, let failure { model.error = failure }
         }
     }
 
     private func beginRecording() {
         voicePlayback.stop()
+        composerFocused = false
+        showingEmoji = false
         startingRecorder = true
         recordingTask = Task {
             defer { startingRecorder = false }
@@ -1780,8 +1852,10 @@ struct Conversation: View {
     private func finishRecording() {
         guard let url = recorder.stop() else { return }
         defer { try? FileManager.default.removeItem(at: url) }
-        do { try stageFile(url, kind: .voice, name: AppLanguage.text("语音消息.m4a")) }
-        catch { model.error = error.localizedDescription }
+        do {
+            try stageFile(url, kind: .voice, name: AppLanguage.text("语音消息.m4a"))
+            send()
+        } catch { model.error = error.localizedDescription }
     }
 
     private func stageFile(_ url: URL, kind: MediaKind, name: String) throws {
@@ -1853,10 +1927,11 @@ private struct MessageBubble: View {
                     Text(message.text).textSelection(.enabled)
                 }
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 9)
-            .foregroundStyle(incoming ? Color.primary : .white)
-            .background(incoming ? Color(uiColor: .secondarySystemBackground) : .accentColor,
+            .padding(.horizontal, message.attachment?.kind == .image ? 0 : 14)
+            .padding(.vertical, message.attachment?.kind == .image ? 0 : 9)
+            .foregroundStyle(incoming || message.attachment?.kind == .image ? Color.primary : .white)
+            .background(message.attachment?.kind == .image ? Color.clear :
+                        (incoming ? Color(uiColor: .secondarySystemBackground) : .accentColor),
                         in: RoundedRectangle(cornerRadius: 18))
             HStack(spacing: 5) {
                 Text(message.sentAt.shortCommunicationTime)
