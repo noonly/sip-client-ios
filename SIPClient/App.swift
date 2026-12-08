@@ -90,9 +90,8 @@ enum DeliveryState: Int, Codable, Comparable {
 
     var symbol: String {
         switch self {
-        case .submitted: "checkmark"
-        case .received: "checkmark.circle"
-        case .read: "checkmark.circle.fill"
+        case .submitted, .received: "envelope"
+        case .read: "envelope.open"
         }
     }
 
@@ -1593,7 +1592,7 @@ private struct DeliveryStatusIcon: View {
 
     var body: some View {
         Image(systemName: state.symbol)
-            .foregroundStyle(state == .read ? Color.accentColor : .secondary)
+            .foregroundStyle(state == .submitted ? Color.gray : .green)
             .accessibilityLabel(Text(state.label))
     }
 }
