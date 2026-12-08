@@ -3703,6 +3703,47 @@
         }
       }
     },
+    "未打通" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Call did not connect"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "発信先につながりませんでした"
+          }
+        },
+        "my" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "အထွက်ခေါ်ဆိုမှု မချိတ်ဆက်ခဲ့ပါ"
+          }
+        },
+        "ne" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "गरेको कल जडान भएन"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cuộc gọi đi không kết nối"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未打通"
+          }
+        }
+      }
+    },
     "未接通" : {
       "extractionState" : "stale",
       "localizations" : {

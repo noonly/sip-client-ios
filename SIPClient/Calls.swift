@@ -20,6 +20,11 @@ struct RecentCall: Identifiable {
     var connected: Bool { status == .Success || status == .AcceptedElsewhere }
     var direction: String { incoming ? AppLanguage.text("来电") : AppLanguage.text("去电") }
 
+    var connectionStatusLabel: String {
+        if connected { return AppLanguage.text("已接通") }
+        return incoming ? AppLanguage.text("未接通") : AppLanguage.text("未打通")
+    }
+
     var historyArrow: HistoryArrow {
         if connected { return incoming ? .incoming : .outgoing }
         if incoming && status == .Missed { return .missed }
@@ -558,14 +563,19 @@ final class VoiceCall: NSObject, ObservableObject {
             }
             finish(.failed, error: message)
         case .End, .Released:
-            finish(.ended)
+            if !incoming && connectedAt == nil && phase != .ending {
+                finish(.failed, systemReason: .unanswered)
+            } else {
+                finish(.ended)
+            }
         default: break
         }
     }
 
-    private func finish(_ phase: Phase, error: String? = nil) {
+    private func finish(_ phase: Phase, error: String? = nil, systemReason: CXCallEndedReason? = nil) {
         let unanswered = incoming && connectedAt == nil
-        endSystemCall(reason: phase == .failed ? .failed : unanswered ? .unanswered : .remoteEnded)
+        let defaultReason: CXCallEndedReason = phase == .failed ? .failed : unanswered ? .unanswered : .remoteEnded
+        endSystemCall(reason: systemReason ?? defaultReason)
         resetCall()
         self.phase = phase
         self.error = error

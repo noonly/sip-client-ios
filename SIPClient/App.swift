@@ -1062,7 +1062,7 @@ private struct CallTimeLabel: View {
         }
         .font(.caption)
         .accessibilityElement(children: .combine)
-        .accessibilityValue(call.connected ? AppLanguage.text("已接通") : AppLanguage.text("未接通"))
+        .accessibilityValue(call.connectionStatusLabel)
     }
 }
 
@@ -1132,7 +1132,7 @@ private struct CallDetails: View {
                                 .font(.subheadline)
                                 .foregroundStyle(.secondary)
                         } else {
-                            Text(AppLanguage.text("未接通"))
+                            Text(call.connectionStatusLabel)
                                 .font(.caption)
                                 .foregroundStyle(.red)
                                 .multilineTextAlignment(.trailing)
