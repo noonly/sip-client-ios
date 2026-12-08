@@ -34,6 +34,7 @@ struct ExtensionApp: App {
             .environment(\.locale, language.locale)
             .task(id: scenePhase) {
                 if scenePhase == .active {
+                    model.publishPhotoShareSession()
                     await model.restoreLogin()
                     model.importSharedSends()
                     showSharedPhotos()
@@ -226,8 +227,6 @@ final class PhoneModel: ObservableObject {
         guard account == nil, !connecting,
               let saved = rememberedLogin,
               let password = SavedSIPPassword.load(for: saved.credentialKey) else { return }
-        let restored = SIPAccount(host: saved.host, port: saved.port, user: saved.user, password: password)
-        publishPhotoShareSession(for: restored)
         _ = await login(host: saved.host, port: saved.port, user: saved.user,
                         password: password, remember: false)
     }
@@ -458,11 +457,11 @@ final class PhoneModel: ObservableObject {
         }
     }
 
-    func publishPhotoShareSession(for restored: SIPAccount? = nil) {
+    func publishPhotoShareSession() {
         let remembered = rememberedLogin.map {
             SIPAccount(host: $0.host, port: $0.port, user: $0.user, password: "")
         }
-        guard let account = restored ?? account ?? remembered, AccountSession.supports(account) else {
+        guard let account = account ?? remembered, AccountSession.supports(account) else {
             ShareInbox.clearSession()
             return
         }
