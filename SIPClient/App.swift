@@ -2341,6 +2341,11 @@ private struct ChatPhotoPicker: View {
         }
     }
 
+    private enum LibraryTab {
+        case photos, albums
+    }
+
+    @State private var libraryTab = LibraryTab.photos
     @State private var category = Category.all
     @State private var albums: [PHAssetCollection] = []
     @State private var albumID: String?
@@ -2375,53 +2380,16 @@ private struct ChatPhotoPicker: View {
                     else { send(items) }
                 }
             } else {
-                NavigationStack {
-                    VStack(spacing: 8) {
-                        HStack {
-                            Picker(AppLanguage.text("相簿"), selection: $albumID) {
-                                Text(AppLanguage.text("全部")).tag(String?.none)
-                                ForEach(albums, id: \.localIdentifier) { album in
-                                    Text(album.localizedTitle ?? AppLanguage.text("相簿"))
-                                        .tag(Optional(album.localIdentifier))
-                                }
-                            }
-                            .pickerStyle(.menu)
-                            Spacer()
-                        }
-                        Picker(AppLanguage.text("图片"), selection: $category) {
-                            ForEach(Category.allCases, id: \.self) { option in
-                                Text(option.title).tag(option)
-                            }
-                        }
-                        .pickerStyle(.segmented)
-                        .padding(.horizontal)
-
-                        GeometryReader { geometry in
-                            let side = floor((geometry.size.width - 4) / 3)
-                            ScrollView {
-                                LazyVGrid(columns: Array(repeating: GridItem(.fixed(side), spacing: 2), count: 3), spacing: 2) {
-                                    ForEach(filteredAssets, id: \.localIdentifier) { asset in
-                                        photoCell(asset, side: side)
-                                    }
-                                }
-                            }
-                            .defaultScrollAnchor(.top)
-                        }
-                    }
-                    .navigationTitle(AppLanguage.text("图片"))
-                    .navigationBarTitleDisplayMode(.inline)
-                    .toolbar {
-                        ToolbarItem(placement: .cancellationAction) {
-                            Button(AppLanguage.text("取消")) { dismiss() }
-                        }
-                        ToolbarItem(placement: .bottomBar) {
-                            Button(AppLanguage.text("系统相册"), systemImage: "photo.on.rectangle") {
-                                showingSystemPicker = true
-                            }
-                        }
-                        ToolbarItem(placement: .confirmationAction) { sendButton }
+                VStack(spacing: 0) {
+                    pickerHeader
+                    Divider()
+                    if libraryTab == .photos || albumID != nil {
+                        mediaGrid
+                    } else {
+                        albumGrid
                     }
                 }
+                .background(Color(uiColor: .systemBackground))
             }
         }
         .task { await loadLibrary() }
@@ -2433,6 +2401,113 @@ private struct ChatPhotoPicker: View {
             if let previewID {
                 photoReview(currentID: previewID)
             }
+        }
+    }
+
+    private var pickerHeader: some View {
+        HStack(spacing: 14) {
+            Button { dismiss() } label: {
+                Image(systemName: "xmark")
+                    .font(.body.weight(.semibold))
+                    .frame(width: 44, height: 44)
+                    .background(Color(uiColor: .secondarySystemBackground), in: .circle)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(AppLanguage.text("取消"))
+
+            Picker(AppLanguage.text("相簿"), selection: $libraryTab) {
+                Text(AppLanguage.text("图片")).tag(LibraryTab.photos)
+                Text(AppLanguage.text("相簿")).tag(LibraryTab.albums)
+            }
+            .pickerStyle(.segmented)
+            .onChange(of: libraryTab) { _, _ in
+                albumID = nil
+                category = .all
+            }
+
+            sendButton
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+    }
+
+    private var mediaGrid: some View {
+        VStack(spacing: 8) {
+            if let album = albums.first(where: { $0.localIdentifier == albumID }) {
+                HStack {
+                    Button { albumID = nil } label: {
+                        Label(AppLanguage.text("相簿"), systemImage: "chevron.left")
+                    }
+                    Spacer()
+                    Text(album.localizedTitle ?? AppLanguage.text("相簿")).font(.headline)
+                }
+                .padding(.horizontal, 16)
+            }
+            Picker(AppLanguage.text("全部"), selection: $category) {
+                ForEach(Category.allCases, id: \.self) { option in
+                    Text(option.title).tag(option)
+                }
+            }
+            .pickerStyle(.segmented)
+            .padding(.horizontal, 16)
+            .padding(.top, 6)
+
+            GeometryReader { geometry in
+                let side = max(1, floor((geometry.size.width - 4) / 3))
+                ScrollView {
+                    LazyVGrid(columns: Array(repeating: GridItem(.fixed(side), spacing: 2), count: 3), spacing: 2) {
+                        ForEach(filteredAssets, id: \.localIdentifier) { asset in
+                            photoCell(asset, side: side)
+                        }
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+                .id(albumID)
+                .defaultScrollAnchor(.top)
+            }
+        }
+    }
+
+    private var albumGrid: some View {
+        ScrollView {
+            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], alignment: .leading, spacing: 16) {
+                ForEach(albums, id: \.localIdentifier) { album in
+                    Button {
+                        category = .all
+                        albumID = album.localIdentifier
+                    } label: {
+                        albumTile(album)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            Button(AppLanguage.text("系统相册"), systemImage: "photo.on.rectangle") {
+                showingSystemPicker = true
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.vertical, 12)
+        }
+        .contentMargins(.horizontal, 16)
+        .contentMargins(.top, 12)
+    }
+
+    private func albumTile(_ album: PHAssetCollection) -> some View {
+        let options = PHFetchOptions()
+        options.fetchLimit = 1
+        options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
+        let cover = PHAsset.fetchAssets(in: album, options: options).firstObject
+        return VStack(alignment: .leading, spacing: 6) {
+            Color(uiColor: .secondarySystemBackground)
+                .aspectRatio(1.2, contentMode: .fit)
+                .overlay {
+                    if let cover { PhotoAssetImage(asset: cover) }
+                    else { Image(systemName: "photo.stack").foregroundStyle(.secondary) }
+                }
+                .clipped()
+                .clipShape(.rect(cornerRadius: 12))
+            Text(album.localizedTitle ?? AppLanguage.text("相簿"))
+                .font(.subheadline.weight(.semibold))
+                .lineLimit(1)
         }
     }
 
@@ -2501,7 +2576,7 @@ private struct ChatPhotoPicker: View {
     }
 
     private func photoCell(_ asset: PHAsset, side: CGFloat) -> some View {
-        ZStack(alignment: .topTrailing) {
+        ZStack(alignment: .bottomTrailing) {
             Button {
                 previewID = asset.localIdentifier
                 reviewing = true
@@ -2509,6 +2584,7 @@ private struct ChatPhotoPicker: View {
                 PhotoAssetImage(asset: asset, showsVideoDuration: true)
                     .frame(width: side, height: side)
                     .clipped()
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel(AppLanguage.text(asset.mediaType == .video ? "视频" : "图片"))
@@ -2549,8 +2625,14 @@ private struct ChatPhotoPicker: View {
     private var sendButton: some View {
         Button(action: sendSelection) {
             Image(systemName: "checkmark")
+                .font(.body.weight(.semibold))
+                .foregroundStyle(selection.isEmpty ? Color.secondary : .white)
+                .frame(width: 44, height: 44)
+                .background(selection.isEmpty ? Color(uiColor: .secondarySystemBackground) : .accentColor, in: .circle)
         }
+        .buttonStyle(.plain)
         .accessibilityLabel(AppLanguage.text("发送"))
+        .accessibilityValue(Text(selection.count.formatted()))
         .disabled(selection.isEmpty || sendingSelection)
     }
 
@@ -2574,10 +2656,6 @@ private struct ChatPhotoPicker: View {
             PHAsset.fetchAssets(with: kind, options: options).enumerateObjects { asset, _, _ in
                 media.append(asset)
             }
-        }
-        guard media.contains(where: { $0.mediaType == .video }) else {
-            showingSystemPicker = true
-            return
         }
         assets = media.sorted {
             let lhs = $0.creationDate ?? .distantPast
