@@ -185,8 +185,9 @@ private struct MediaShareForm: View {
                 do {
                     guard let url else { throw error ?? AttachmentError.download }
                     let resource = try url.resourceValues(forKeys: [.fileSizeKey])
-                    guard (1...ShareInbox.maxBytes).contains(resource.fileSize ?? 0) else {
-                        throw AttachmentError.size
+                    let limit = isImage ? ShareInbox.maxBytes : ShareInbox.maxVideoBytes
+                    guard (1...limit).contains(resource.fileSize ?? 0) else {
+                        throw isImage ? AttachmentError.size : AttachmentError.videoSize
                     }
                     let suffix: String
                     if isImage {

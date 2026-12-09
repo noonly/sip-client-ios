@@ -5,6 +5,7 @@ import UniformTypeIdentifiers
 enum ShareInbox {
     static let group = "group.win.amazonberry.sipclient"
     static let maxBytes = 10 * 1024 * 1024
+    static let maxVideoBytes = 500 * 1024 * 1024
 
     static func isVideo(named name: String) -> Bool {
         let suffix = (name as NSString).pathExtension.lowercased()

@@ -77,7 +77,7 @@ struct ChatAttachment: Codable {
 
 @MainActor
 struct AttachmentService {
-    nonisolated static let maxSize = 10 * 1024 * 1024
+    nonisolated static let maxSize = ShareInbox.maxBytes
     nonisolated static let base = URL(string: "https://sip-client-attachments.joey32083.workers.dev/")!
 
     let account: SIPAccount
@@ -102,6 +102,68 @@ struct AttachmentService {
         if status == 413 { throw AttachmentError.size }
         guard status == 201, let id = String(data: result, encoding: .utf8),
               ChatAttachment.validID(id) else { throw AttachmentError.upload }
+        return try saveOutgoing(id: id, name: name, kind: kind, data: data)
+    }
+
+    func uploadVideo(_ file: URL, name: String, recipient: String) async throws -> ChatAttachment {
+        guard SIPAccount.validUser(recipient) else { throw AttachmentError.recipient }
+        let size = try file.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+        guard (1...ShareInbox.maxVideoBytes).contains(size) else { throw AttachmentError.videoSize }
+        if size <= Self.maxSize {
+            return try await upload(Data(contentsOf: file), name: name, kind: .file, recipient: recipient)
+        }
+
+        let root = Self.base.appendingPathComponent("upload").appendingPathComponent("video")
+        let fileHandle = try FileHandle(forReadingFrom: file)
+        defer { try? fileHandle.close() }
+        let id = try await videoRequest(root, method: "POST", headers: [
+            "X-SIP-Recipient": recipient, "X-Video-Size": String(size)
+        ], expecting: 201)
+        guard ChatAttachment.validID(id) else { throw AttachmentError.upload }
+        let upload = root.appendingPathComponent(id)
+        do {
+            var etags: [String] = []
+            for offset in stride(from: 0, to: size, by: Self.maxSize) {
+                try Task.checkCancellation()
+                let length = min(Self.maxSize, size - offset)
+                guard let part = try fileHandle.read(upToCount: length), part.count == length else {
+                    throw AttachmentError.upload
+                }
+                let url = upload.appendingPathComponent(String(etags.count + 1))
+                etags.append(try await videoRequest(url, method: "PUT", body: part, expecting: 200))
+            }
+            let completed = try await videoRequest(upload, method: "POST",
+                                                   body: JSONEncoder().encode(etags), expecting: 201)
+            guard completed == id else { throw AttachmentError.upload }
+        } catch {
+            if !Task.isCancelled { _ = try? await videoRequest(upload, method: "DELETE", expecting: 204) }
+            throw error
+        }
+        return try saveOutgoing(id: id, name: name, kind: .file, file: file)
+    }
+
+    private func videoRequest(_ url: URL, method: String, headers: [String: String] = [:],
+                              body: Data? = nil, expecting expected: Int) async throws -> String {
+        let (data, status) = try await session.authorized(account) { token in
+            var request = URLRequest(url: url, timeoutInterval: 120)
+            request.httpMethod = method
+            request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
+            request.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
+            for (name, value) in headers { request.setValue(value, forHTTPHeaderField: name) }
+            request.httpBody = body
+            let (data, response) = try await URLSession.shared.data(for: request, delegate: RejectRedirects())
+            return (data, (response as? HTTPURLResponse)?.statusCode ?? 0)
+        }
+        if status == 422 { throw AttachmentError.recipient }
+        if status == 413 { throw AttachmentError.videoSize }
+        guard status == expected, let text = String(data: data, encoding: .utf8) else {
+            throw AttachmentError.upload
+        }
+        return text
+    }
+
+    private func saveOutgoing(id: String, name: String, kind: MediaKind,
+                              data: Data = Data(), file: URL? = nil) throws -> ChatAttachment {
         let safeName = String((name as NSString).lastPathComponent.prefix(55))
         let duration = kind == .voice ? try? AVAudioPlayer(data: data).duration : nil
         let attachment = ChatAttachment(kind: kind, name: safeName,
@@ -110,7 +172,13 @@ struct AttachmentService {
         let destination = try localFile(attachment, outgoing: true)
         try FileManager.default.createDirectory(at: destination.deletingLastPathComponent(),
                                                 withIntermediateDirectories: true)
-        try data.write(to: destination, options: [.atomic, .completeFileProtection])
+        if let file {
+            try FileManager.default.copyItem(at: file, to: destination)
+            try FileManager.default.setAttributes([.protectionKey: FileProtectionType.complete],
+                                                  ofItemAtPath: destination.path)
+        } else {
+            try data.write(to: destination, options: [.atomic, .completeFileProtection])
+        }
         return attachment
     }
 
@@ -182,7 +250,7 @@ struct AttachmentService {
     private func download(_ attachment: ChatAttachment, destination: URL) async throws {
         guard let url = attachment.fileAt(Self.base) else { throw AttachmentError.download }
         let (source, status) = try await session.authorized(account) { token in
-            var request = URLRequest(url: url, timeoutInterval: 30)
+            var request = URLRequest(url: url, timeoutInterval: attachment.isVideo ? 120 : 30)
             request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
             let (source, response) = try await URLSession.shared.download(for: request, delegate: RejectRedirects())
             let status = (response as? HTTPURLResponse)?.statusCode ?? 0
@@ -195,7 +263,7 @@ struct AttachmentService {
         guard status == 200, let source else { throw AttachmentError.downloadHTTP(status) }
         defer { try? FileManager.default.removeItem(at: source) }
         let size = try source.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
-        guard size > 0, size <= Self.maxSize else { throw AttachmentError.download }
+        guard size > 0, size <= (attachment.isVideo ? ShareInbox.maxVideoBytes : Self.maxSize) else { throw AttachmentError.download }
         try FileManager.default.createDirectory(at: destination.deletingLastPathComponent(),
                                                 withIntermediateDirectories: true)
         if !FileManager.default.fileExists(atPath: destination.path) {
@@ -213,7 +281,7 @@ final class RejectRedirects: NSObject, URLSessionTaskDelegate {
 }
 
 enum AttachmentError: LocalizedError {
-    case configuration, size, upload, download, permission, recording, recipient
+    case configuration, size, videoSize, upload, download, permission, recording, recipient
 
     case downloadHTTP(Int)
 
@@ -221,6 +289,7 @@ enum AttachmentError: LocalizedError {
         switch self {
         case .configuration: AppLanguage.text("当前 SIP 账号无法使用附件服务。")
         case .recipient: AppLanguage.text("找不到可以接收附件的账号。")
+        case .videoSize: AppLanguage.text("视频大小不能超过 500 MB。")
         case .size: AppLanguage.text("附件不能为空，且大小不能超过 10 MB。")
         case .upload: AppLanguage.text("附件上传失败，请稍后再试。")
         case .download: AppLanguage.text("无法下载附件，链接可能已失效。")

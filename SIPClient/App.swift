@@ -291,7 +291,11 @@ final class PhoneModel: ObservableObject {
             var attachment: ChatAttachment?
             if let media {
                 guard let service = attachmentService else { throw AttachmentError.configuration }
-                attachment = try await service.upload(media.data, name: media.name, kind: media.kind, recipient: recipient)
+                if let file = media.videoFile {
+                    attachment = try await service.uploadVideo(file.url, name: media.name, recipient: recipient)
+                } else {
+                    attachment = try await service.upload(media.data, name: media.name, kind: media.kind, recipient: recipient)
+                }
             }
             let sentAt = Date.now
             let body = try attachment?.wireText(sentAt: sentAt) ?? text
@@ -499,10 +503,8 @@ final class PhoneModel: ObservableObject {
                         guard name != ".", name != "..", !name.isEmpty,
                               name == (name as NSString).lastPathComponent else { throw AttachmentError.download }
                         let file = folder.appendingPathComponent(name)
-                        let data = try Data(contentsOf: file)
-                        guard (1...ShareInbox.maxBytes).contains(data.count) else { throw AttachmentError.size }
                         let kind: MediaKind = ShareInbox.isVideo(named: name) ? .file : .image
-                        let media = DraftMedia(name: name, kind: kind, data: data)
+                        let media = try DraftMedia.read(file, kind: kind, name: name, copyVideo: false)
                         guard await send(to: recipient, text: "", media: media, messageID: id) else { return }
                     }
                     job.nextIndex += 1
@@ -1700,13 +1702,50 @@ struct DraftMedia {
     let name: String
     let kind: MediaKind
     let data: Data
+    var videoFile: VideoFile? = nil
 
-    static func read(_ url: URL, kind: MediaKind, name: String) throws -> DraftMedia {
+    final class VideoFile {
+        let url: URL
+        private let temporaryFolder: URL?
+
+        init(_ source: URL, copy: Bool) throws {
+            if copy {
+                let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+                let destination = folder.appendingPathComponent(source.lastPathComponent)
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                do {
+                    try FileManager.default.copyItem(at: source, to: destination)
+                    try FileManager.default.setAttributes([.protectionKey: FileProtectionType.complete],
+                                                          ofItemAtPath: destination.path)
+                } catch {
+                    try? FileManager.default.removeItem(at: folder)
+                    throw error
+                }
+                temporaryFolder = folder
+                url = destination
+            } else {
+                temporaryFolder = nil
+                url = source
+            }
+        }
+
+        deinit {
+            if let temporaryFolder { try? FileManager.default.removeItem(at: temporaryFolder) }
+        }
+    }
+
+    static func read(_ url: URL, kind: MediaKind, name: String, copyVideo: Bool = true) throws -> DraftMedia {
         let metadata = try url.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey])
-        guard metadata.isRegularFile == true, let size = metadata.fileSize,
-              size > 0, size <= AttachmentService.maxSize else { throw AttachmentError.size }
+        let isVideo = kind == .file && ShareInbox.isVideo(named: name)
+        let limit = isVideo ? ShareInbox.maxVideoBytes : AttachmentService.maxSize
+        guard metadata.isRegularFile == true, let size = metadata.fileSize, (1...limit).contains(size) else {
+            throw isVideo ? AttachmentError.videoSize : AttachmentError.size
+        }
+        if isVideo {
+            return DraftMedia(name: name, kind: kind, data: Data(), videoFile: try VideoFile(url, copy: copyVideo))
+        }
         let data = try Data(contentsOf: url)
-        guard !data.isEmpty, data.count <= AttachmentService.maxSize else { throw AttachmentError.size }
+        guard !data.isEmpty, data.count <= limit else { throw AttachmentError.size }
         return DraftMedia(name: name, kind: kind, data: data)
     }
 }
@@ -3018,6 +3057,10 @@ private final class PhotoPageController: UIViewController, UIScrollViewDelegate,
     private var loading: Task<Void, Never>?
     private var player: AVPlayer?
     private var playButton: UIButton?
+    private var slider: UISlider?
+    private var timeLabel: UILabel?
+    private var playerObserver: Any?
+    private var seeking = false
     private var isVisible = false
     private var videoRequest: PHImageRequestID?
 
@@ -3093,13 +3136,37 @@ private final class PhotoPageController: UIViewController, UIScrollViewDelegate,
         button.layer.cornerRadius = 22
         button.translatesAutoresizingMaskIntoConstraints = false
         button.addTarget(self, action: #selector(toggleVideo), for: .touchUpInside)
-        surface.addSubview(button)
+        let slider = UISlider()
+        slider.isEnabled = false
+        slider.minimumTrackTintColor = .white
+        slider.accessibilityLabel = AppLanguage.text("播放进度")
+        slider.addTarget(self, action: #selector(updateScrubTime), for: .valueChanged)
+        slider.addTarget(self, action: #selector(seekVideo), for: [.touchUpInside, .touchUpOutside, .touchCancel])
+        let time = UILabel()
+        time.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
+        time.textColor = .white
+        time.text = "0:00 / –:––"
+        time.setContentHuggingPriority(.required, for: .horizontal)
+
+        let controls = UIStackView(arrangedSubviews: [button, slider, time])
+        controls.axis = .horizontal
+        controls.alignment = .center
+        controls.spacing = 10
+        controls.backgroundColor = UIColor.black.withAlphaComponent(0.75)
+        controls.layer.cornerRadius = 12
+        controls.isLayoutMarginsRelativeArrangement = true
+        controls.layoutMargins = UIEdgeInsets(top: 0, left: 6, bottom: 0, right: 10)
+        controls.translatesAutoresizingMaskIntoConstraints = false
+        surface.addSubview(controls)
         NSLayoutConstraint.activate([
-            button.centerXAnchor.constraint(equalTo: surface.centerXAnchor),
-            button.bottomAnchor.constraint(equalTo: surface.bottomAnchor, constant: -12),
+            controls.leadingAnchor.constraint(equalTo: surface.leadingAnchor, constant: 12),
+            controls.trailingAnchor.constraint(equalTo: surface.trailingAnchor, constant: -12),
+            controls.bottomAnchor.constraint(equalTo: surface.bottomAnchor, constant: -12),
             button.widthAnchor.constraint(equalToConstant: 44),
             button.heightAnchor.constraint(equalToConstant: 44)
         ])
+        self.slider = slider
+        timeLabel = time
         if case .video = item.source {
             let tap = UITapGestureRecognizer(target: self, action: #selector(closeOnTap))
             tap.delegate = self
@@ -3125,19 +3192,63 @@ private final class PhotoPageController: UIViewController, UIScrollViewDelegate,
         guard let player, visible != isVisible else { return }
         isVisible = visible
         if !visible {
+            if let playerObserver {
+                player.removeTimeObserver(playerObserver)
+                self.playerObserver = nil
+            }
             player.pause()
             updateVideoButton(playing: false)
-        } else if player.currentItem != nil {
-            player.play()
-            updateVideoButton(playing: true)
         } else {
-            requestLibraryVideo()
+            playerObserver = player.addPeriodicTimeObserver(
+                forInterval: CMTime(value: 1, timescale: 4), queue: .main
+            ) { [weak self] time in
+                MainActor.assumeIsolated { self?.updateTimeline(time.seconds) }
+            }
+            if player.currentItem != nil {
+                player.play()
+                updateVideoButton(playing: true)
+            } else {
+                requestLibraryVideo()
+            }
+        }
+    }
+
+    private func updateTimeline(_ elapsed: Double) {
+        guard let slider, let duration = player?.currentItem?.duration.seconds,
+              duration.isFinite, duration > 0, !slider.isTracking, !seeking else { return }
+        slider.maximumValue = Float(duration)
+        slider.isEnabled = true
+        slider.value = Float(elapsed.isFinite ? max(0, elapsed) : 0)
+        showTime(Double(slider.value), duration: duration)
+    }
+
+    private func showTime(_ elapsed: Double, duration: Double) {
+        let format = Duration.TimeFormatStyle.time(pattern: duration >= 3600 ? .hourMinuteSecond : .minuteSecond)
+        let position = Duration.seconds(elapsed.rounded(.down)).formatted(format)
+        let total = Duration.seconds(duration.rounded(.down)).formatted(format)
+        timeLabel?.text = position + " / " + total
+        slider?.accessibilityValue = timeLabel?.text
+    }
+
+    @objc private func updateScrubTime() {
+        guard let slider else { return }
+        showTime(Double(slider.value), duration: Double(slider.maximumValue))
+        if !slider.isTracking { seekVideo() }
+    }
+
+    @objc private func seekVideo() {
+        guard let slider, let player, slider.isEnabled else { return }
+        seeking = true
+        player.seek(to: CMTime(seconds: Double(slider.value), preferredTimescale: 600),
+                    toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
+            Task { @MainActor in self?.seeking = false }
         }
     }
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-        guard let playButton, let hit = touch.view else { return true }
-        return hit !== playButton && !hit.isDescendant(of: playButton)
+        guard let hit = touch.view else { return true }
+        return ![playButton as UIControl?, slider as UIControl?].compactMap { $0 }
+            .contains { hit === $0 || hit.isDescendant(of: $0) }
     }
 
     private func updateVideoButton(playing: Bool) {
@@ -3192,6 +3303,7 @@ private final class PhotoPageController: UIViewController, UIScrollViewDelegate,
     }
 
     deinit {
+        if let playerObserver { player?.removeTimeObserver(playerObserver) }
         loading?.cancel()
         if let videoRequest { PHImageManager.default().cancelImageRequest(videoRequest) }
     }
@@ -3326,11 +3438,8 @@ private struct ChatPhotoForwardSheet: View {
             for file in files {
                 let remaining = destinations.filter { sentRecipients[file]?.contains($0) != true }
                 guard !remaining.isEmpty else { continue }
-                let size = try file.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
-                guard (1...AttachmentService.maxSize).contains(size) else { throw AttachmentError.size }
-                let data = try Data(contentsOf: file)
                 let kind: MediaKind = ShareInbox.isVideo(named: file.lastPathComponent) ? .file : .image
-                let media = DraftMedia(name: file.lastPathComponent, kind: kind, data: data)
+                let media = try DraftMedia.read(file, kind: kind, name: file.lastPathComponent, copyVideo: false)
                 for destination in remaining {
                     guard model.account?.identity == identity,
                           await model.send(to: destination, text: "", media: media) else {
