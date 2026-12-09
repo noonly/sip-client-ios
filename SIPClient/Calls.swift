@@ -285,6 +285,7 @@ final class VoiceCall: NSObject, ObservableObject {
     var onMessage: ((String, String, UUID?, String, String) -> Void)?
     var onReceipt: ((String, UUID, DeliveryState) -> Void)?
     var onTyping: ((String, Bool) -> Void)?
+    var onUnansweredIncoming: ((String, Bool) -> Void)?
 
     private static let usesCallKit: Bool = {
         #if targetEnvironment(simulator)
@@ -843,10 +844,10 @@ final class VoiceCall: NSObject, ObservableObject {
         guard let call else { finish(.ended); return }
         let ringing = phase == .incoming
         phase = .ending
+        userHungUpBeforeAnswer = userInitiated && connectedAt == nil
         do {
             if ringing { try call.decline(reason: .Declined) }
             else { try call.terminate() }
-            userHungUpBeforeAnswer = userInitiated && connectedAt == nil
         } catch { finish(.failed, error: AppLanguage.text("通话已关闭，未收到挂断确认。")) }
     }
 
@@ -951,6 +952,8 @@ final class VoiceCall: NSObject, ObservableObject {
 
     private func finish(_ phase: Phase, error: String? = nil, systemReason: CXCallEndedReason? = nil) {
         let unanswered = incoming && connectedAt == nil
+        let replyRecipient = unanswered && call != nil ? call?.remoteAddress?.username : nil
+        let userDeclined = userHungUpBeforeAnswer
         let dismissUnansweredIncoming = unanswered && (self.phase == .incoming || phase == .ended)
         let defaultReason: CXCallEndedReason = phase == .failed ? .failed : unanswered ? .unanswered : .remoteEnded
         endSystemCall(reason: systemReason ?? defaultReason)
@@ -964,6 +967,10 @@ final class VoiceCall: NSObject, ObservableObject {
         } else {
             self.error = error
             self.phase = phase
+        }
+        if let replyRecipient, SIPAccount.validUser(replyRecipient),
+           replyRecipient != configuration?.user {
+            onUnansweredIncoming?(replyRecipient, userDeclined)
         }
     }
 

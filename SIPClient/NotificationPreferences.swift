@@ -132,3 +132,47 @@ struct NotificationSettingsPage: View {
         }
     }
 }
+
+enum AutoReplyPreferences {
+    static let enabledKey = "autoReply.enabled"
+    static let excludeDeclinedKey = "autoReply.excludeDeclined"
+    static let textKey = "autoReply.text"
+    static let limit = 1000
+
+    static func reply(userDeclined: Bool) -> String? {
+        let defaults = UserDefaults.standard
+        guard defaults.bool(forKey: enabledKey) else { return nil }
+        let excludeDeclined = defaults.object(forKey: excludeDeclinedKey) as? Bool ?? true
+        guard !userDeclined || !excludeDeclined,
+              let text = defaults.string(forKey: textKey)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !text.isEmpty, text.utf8.count <= limit else { return nil }
+        return text
+    }
+}
+
+struct AutoReplySettingsPage: View {
+    @AppStorage(AutoReplyPreferences.enabledKey) private var enabled = false
+    @AppStorage(AutoReplyPreferences.excludeDeclinedKey) private var excludeDeclined = true
+    @AppStorage(AutoReplyPreferences.textKey) private var text = ""
+
+    var body: some View {
+        Form {
+            Section {
+                Toggle(AppLanguage.text("未接来电自动回复"), isOn: $enabled)
+                Toggle(AppLanguage.text("排除我主动挂断的来电"), isOn: $excludeDeclined)
+            }
+            Section(AppLanguage.text("回复内容")) {
+                TextField(AppLanguage.text("输入自动回复内容"), text: $text, axis: .vertical)
+                    .lineLimit(3...8)
+                if text.trimmingCharacters(in: .whitespacesAndNewlines).utf8.count > AutoReplyPreferences.limit {
+                    Text(AppLanguage.text("回复内容不能超过 1000 字节。"))
+                        .font(.footnote)
+                        .foregroundStyle(.red)
+                }
+            }
+        }
+        .navigationTitle(AppLanguage.text("自动回复"))
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar(.hidden, for: .tabBar)
+    }
+}

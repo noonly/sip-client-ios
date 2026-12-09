@@ -270,6 +270,9 @@ final class PhoneModel: ObservableObject {
                 guard let self, let account = self.account else { return }
                 self.applyReceipt(id: id, state: state, from: sender, account: account)
             }
+            transport.onUnansweredIncoming = { [weak self] recipient, userDeclined in
+                self?.replyToUnansweredCall(from: recipient, userDeclined: userDeclined)
+            }
             flushReceipts()
             return true
         } catch {
@@ -280,6 +283,21 @@ final class PhoneModel: ObservableObject {
                 restoreError = error.localizedDescription
             }
             return false
+        }
+    }
+
+    private func replyToUnansweredCall(from recipient: String, userDeclined: Bool) {
+        guard let account, let reply = AutoReplyPreferences.reply(userDeclined: userDeclined) else { return }
+        Task { @MainActor [weak self] in
+            let deadline = ContinuousClock.now + .seconds(15)
+            while !Task.isCancelled, ContinuousClock.now < deadline,
+                  let self, self.account?.identity == account.identity {
+                if !self.sending, self.voice.isRegistered {
+                    _ = await self.send(to: recipient, text: reply)
+                    return
+                }
+                try? await Task.sleep(for: .milliseconds(250))
+            }
         }
     }
 
@@ -653,6 +671,7 @@ final class PhoneModel: ObservableObject {
         receiptTask = nil
         visibleConversation = nil
         client?.onMessage = nil
+        client?.onUnansweredIncoming = nil
         client?.onReceipt = nil
         client?.onTyping = nil
         typingPeers.removeAll()
@@ -1015,6 +1034,9 @@ private struct Dashboard: View {
                         LanguagePicker(language: $language)
                         NavigationLink(AppLanguage.text("通知")) {
                             NotificationSettingsPage()
+                        }
+                        NavigationLink(AppLanguage.text("自动回复")) {
+                            AutoReplySettingsPage()
                         }
                     }
                     Section(AppLanguage.text("本机记录")) {
