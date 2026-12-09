@@ -1796,6 +1796,11 @@ struct Conversation: View {
     @State private var didAlignInitialMessages = false
     @State private var followingLatest = true
     @State private var latestImageHeight: CGFloat = 0
+    @State private var messageLimit = Self.historyPageSize
+    @State private var oldestEdgeVisible = false
+    @State private var olderPageAnchor: UUID?
+
+    private static let historyPageSize = 30
     private enum ScrollTarget: Hashable { case latest }
     @State private var showingEmoji = false
     @State private var importingFile = false
@@ -1834,18 +1839,28 @@ struct Conversation: View {
         cpimEnabledConversations = entries.sorted().joined(separator: ",")
     }
 
-    private var messages: [OutgoingMessage] {
-        model.history.filter { $0.recipient == recipient }.reversed()
-    }
-
     var body: some View {
-        let messages = self.messages
+        let newest = model.history.lazy.filter { $0.recipient == recipient }
+        let window = Array(newest.prefix(messageLimit + 1))
+        let hasOlder = window.count > messageLimit
+        let messages = Array(window.prefix(messageLimit).reversed())
+        let shouldLoadOlder = oldestEdgeVisible && didAlignInitialMessages && !followingLatest && hasOlder
         return ScrollViewReader { proxy in
             ScrollView {
                 if messages.isEmpty {
                     ContentUnavailableView(AppLanguage.text("暂无聊天记录"), systemImage: "message")
                 }
                 LazyVStack(alignment: .trailing, spacing: 10) {
+                    if hasOlder {
+                        Color.clear.frame(height: 1)
+                            .accessibilityHidden(true)
+                            .onGeometryChange(for: Bool.self) { geometry in
+                                let y = geometry.frame(in: .scrollView).minY
+                                return y >= -24 && y <= 48
+                            } action: { visible in
+                                oldestEdgeVisible = visible
+                            }
+                    }
                     ForEach(messages) { message in
                         let bubble = MessageBubble(model: model, message: message, playback: voicePlayback,
                                                    preview: $attachmentPreview, forward: {
@@ -1853,9 +1868,12 @@ struct Conversation: View {
                         }, delete: {
                             messageToDelete = message
                         }) { thumbnail in
-                            setGallery(ChatImageGallery.Selection(id: message.id, media: messages.filter {
-                                $0.attachment?.kind == .image || $0.attachment?.isVideo == true
-                            }, thumbnail: thumbnail))
+                            let galleryMedia = model.history.filter {
+                                $0.recipient == recipient &&
+                                ($0.attachment?.kind == .image || $0.attachment?.isVideo == true)
+                            }.reversed()
+                            setGallery(ChatImageGallery.Selection(id: message.id, media: Array(galleryMedia),
+                                                                  thumbnail: thumbnail))
                         }
                         if message.id == messages.last?.id, message.attachment?.kind == .image {
                             bubble.onGeometryChange(for: CGFloat.self) { geometry in
@@ -1912,9 +1930,29 @@ struct Conversation: View {
                 guard !Task.isCancelled, followingLatest else { return }
                 proxy.scrollTo(ScrollTarget.latest, anchor: .bottom)
             }
-            .onChange(of: messages.last?.id) { _, id in
+            .onChange(of: shouldLoadOlder) { _, reachedOldest in
+                guard reachedOldest, olderPageAnchor == nil, let oldest = messages.first else { return }
+                olderPageAnchor = oldest.id
+                oldestEdgeVisible = false
+                messageLimit += Self.historyPageSize
+            }
+            .onChange(of: messages.first?.id) { _, _ in
+                guard let anchor = olderPageAnchor else { return }
+                var transaction = Transaction()
+                transaction.disablesAnimations = true
+                withTransaction(transaction) {
+                    proxy.scrollTo(anchor, anchor: .top)
+                    olderPageAnchor = nil
+                }
+            }
+            .onChange(of: messages.last?.id) { previous, id in
                 guard id != nil else { return }
-                if messages.last?.incoming != true { followingLatest = true }
+                if messages.last?.incoming != true {
+                    followingLatest = true
+                } else if !followingLatest, let previous,
+                          let index = messages.firstIndex(where: { $0.id == previous }) {
+                    messageLimit += messages.distance(from: index, to: messages.index(before: messages.endIndex))
+                }
                 if followingLatest {
                     withAnimation { proxy.scrollTo(ScrollTarget.latest, anchor: .bottom) }
                 }
