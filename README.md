@@ -6,7 +6,7 @@
 
 这是自制客户端之间的功能。用 `tt.amazonberry.win` 的 SIP 账号登录后，在聊天窗口选择图片、录音或文件。App 与诊断日志共用账号令牌，收件人可以在聊天里点开文件。每个附件最多 10 MB。收件端保存文件并确认后，服务端删除附件。未收取的附件最多保留七天。
 
-上传端点为 `POST /upload`，请求体是文件，`X-SIP-Recipient` 是收件人的 SIP 用户名。Worker 从 JWT 的 `sip_address` 确认发送者，并把发送者与收件人的完整 SIP 地址随文件存入私有 R2。返回的附件编号为 48 个十六进制字符。SIP 消息以 `SIPCLIENT-ATTACHMENT:` 开头，随后是 Base64 编码的 UTF-8 JSON，字段为 `id`、`kind`（`image`、`voice` 或 `file`）和 `name`。下载端点是 `GET /files/{id}`，只有指定收件人可以下载。收件端完整保存后调用 `POST /files/{id}/received`，Worker 校验收件人并删除文件。若确认中断，App 打开本地副本时会重试确认。发送者直接使用本机副本。各端点使用 HTTPS Bearer JWT。超过 10 MB 的视频通过 `/upload/video` 分片上传，每片最多 10 MiB。升级时先部署附件 Worker，再更新发送方和接收方的 App。
+上传端点为 `POST /upload`，请求体是文件，`X-SIP-Recipient` 是收件人的 SIP 用户名。Worker 从 JWT 的 `sip_address` 确认发送者，并把发送者与收件人的完整 SIP 地址随文件存入私有 R2。返回的附件编号为 48 个十六进制字符。SIP 消息以 `SIPCLIENT-ATTACHMENT:` 开头，随后是 Base64 编码的 UTF-8 JSON，字段为 `id`、`kind`（`image`、`voice` 或 `file`）和 `name`。下载端点是 `GET /files/{id}`，只有指定收件人可以下载。收件端下载后保留本机副本。R2 的生命周期规则负责清理附件，Worker 对上传满 7 天的附件停止提供下载。发送者直接使用本机副本。各端点使用 HTTPS Bearer JWT。超过 10 MB 的视频通过 `/upload/video` 分片上传，每片最多 10 MiB。升级时先更新收件端 App，再部署移除下载确认端点的附件 Worker，避免旧版 App 重复请求该端点。
 
 从 iOS「照片」打开系统分享菜单并选择「鳄鱼通话」，可以在弹窗中查看好友头像和姓名、多选收件人，照片和视频合计最多分享 10 个。视频每个最多 500 MB，其他附件每个最多 10 MB。先在主 App 登录一次。点「发送」后，分享扩展会把已确认的媒体和收件人保存到 App Group。打开主 App 后，它在 SIP 注册成功后发送。收到视频后，可在聊天中点开播放。
 

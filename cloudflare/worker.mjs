@@ -5,7 +5,7 @@ const MAX_VIDEO_BYTES = 500 * 1024 * 1024;
 const UPLOAD = /^\/upload\/video\/([a-f0-9]{48})(?:\/([1-9][0-9]?))?$/;
 const MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 const PREFIX = "attachments/";
-const FILE = /^\/files\/([a-f0-9]{48})(\/received)?$/;
+const FILE = /^\/files\/([a-f0-9]{48})$/;
 const USERNAME = /^[A-Za-z0-9_.+~-]{1,64}$/;
 const SIP_DOMAIN = "tt.amazonberry.win";
 const SIP_ADDRESS = /^[A-Za-z0-9_.+~-]{1,64}@tt\.amazonberry\.win$/;
@@ -147,20 +147,13 @@ export default {
     }
 
     const file = FILE.exec(path);
-    if (!file || request.method !== (file[2] ? "POST" : "GET")) return response(404);
+    if (!file || request.method !== "GET") return response(404);
     const auth = await authorizeJWT(request, env, "attachments:read");
     if (auth.status !== 200) return response(auth.status);
     if (typeof auth.sipAddress !== "string" || !SIP_ADDRESS.test(auth.sipAddress)) return response(401);
     const key = PREFIX + file[1];
     const canReceive = (object) => auth.sipAddress === object.customMetadata?.recipient &&
                                    auth.sipAddress !== object.customMetadata?.sender;
-    if (file[2]) {
-      const object = await env.ATTACHMENTS.head(key);
-      if (!object) return response(204);
-      if (!canReceive(object)) return response(404);
-      await env.ATTACHMENTS.delete(key);
-      return response(204);
-    }
     const object = await env.ATTACHMENTS.get(key);
     if (!object) return response(404);
     if (Date.now() - object.uploaded.getTime() >= MAX_AGE_MS || !canReceive(object)) {

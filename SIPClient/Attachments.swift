@@ -232,33 +232,12 @@ struct AttachmentService {
                 do {
                     try await download(attachment, destination: destination)
                 } catch {
-                    // Another visible view may have saved and confirmed the same attachment.
+                    // Another visible view may have saved the same attachment.
                     guard manager.fileExists(atPath: destination.path) else { throw error }
                 }
             }
         }
-        Task { await confirmReceipt(attachment, destination: destination) }
         return destination
-    }
-
-    private func confirmReceipt(_ attachment: ChatAttachment, destination: URL) async {
-        guard let url = attachment.fileAt(Self.base) else { return }
-        let folder = destination.deletingLastPathComponent().deletingLastPathComponent()
-        let marker = folder.appendingPathComponent(".received-" + url.lastPathComponent)
-        guard !FileManager.default.fileExists(atPath: marker.path) else { return }
-
-        do {
-            let (_, status) = try await session.authorized(account) { token in
-                var request = URLRequest(url: url.appendingPathComponent("received"), timeoutInterval: 10)
-                request.httpMethod = "POST"
-                request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
-                let (data, response) = try await URLSession.shared.data(for: request, delegate: RejectRedirects())
-                return (data, (response as? HTTPURLResponse)?.statusCode ?? 0)
-            }
-            if status == 204 { try Data().write(to: marker, options: .atomic) }
-        } catch {
-            // The local copy remains usable. The next open retries confirmation.
-        }
     }
 
     private func download(_ attachment: ChatAttachment, destination: URL) async throws {
