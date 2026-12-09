@@ -2801,6 +2801,30 @@ private struct SystemChatMediaPicker: UIViewControllerRepresentable {
     }
 }
 
+private struct LimitedPhotoAccessPresenter: UIViewControllerRepresentable {
+    let request: UUID?
+    let finished: () -> Void
+
+    func makeUIViewController(context: Context) -> UIViewController { UIViewController() }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func updateUIViewController(_ controller: UIViewController, context: Context) {
+        guard let request, request != context.coordinator.handledRequest else { return }
+        context.coordinator.handledRequest = request
+        Task { @MainActor in
+            if PHPhotoLibrary.authorizationStatus(for: .readWrite) == .limited, let parent = controller.parent {
+                _ = await PHPhotoLibrary.shared().presentLimitedLibraryPicker(from: parent)
+            }
+            finished()
+        }
+    }
+
+    final class Coordinator {
+        var handledRequest: UUID?
+    }
+}
+
 private struct ChatPhotoPicker: View {
     let canConfigureVideoAudio: () -> Bool
     let send: ([LibraryMediaSelection]) -> Void
@@ -2831,7 +2855,11 @@ private struct ChatPhotoPicker: View {
     @State private var previewID: String?
     @State private var preview: Preview?
     @State private var sendingSelection = false
-    @State private var showingSystemPicker = PHPhotoLibrary.authorizationStatus(for: .readWrite) != .authorized
+    @State private var libraryAccess = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+    @State private var showingSystemPicker = false
+    @State private var limitedAccessRequest: UUID?
+
+    private var canBrowseLibrary: Bool { libraryAccess == .authorized || libraryAccess == .limited }
 
     private var filteredAssets: [PHAsset] {
         let source = albumID == nil ? assets : albumAssets
@@ -2850,7 +2878,7 @@ private struct ChatPhotoPicker: View {
 
     var body: some View {
         Group {
-            if showingSystemPicker {
+            if !canBrowseLibrary {
                 SystemChatMediaPicker { items in
                     if items.isEmpty { dismiss() }
                     else { send(items) }
@@ -2896,8 +2924,15 @@ private struct ChatPhotoPicker: View {
                             Button(AppLanguage.text("取消")) { dismiss() }
                         }
                         ToolbarItem(placement: .bottomBar) {
-                            Button(AppLanguage.text("系统相册"), systemImage: "photo.on.rectangle") {
-                                showingSystemPicker = true
+                            if libraryAccess == .limited {
+                                Button(AppLanguage.text("授权更多照片"), systemImage: "plus.circle") {
+                                    limitedAccessRequest = UUID()
+                                }
+                                .disabled(limitedAccessRequest != nil)
+                            } else {
+                                Button(AppLanguage.text("系统相册"), systemImage: "photo.on.rectangle") {
+                                    showingSystemPicker = true
+                                }
                             }
                         }
                         ToolbarItem(placement: .confirmationAction) { sendButton }
@@ -2905,9 +2940,22 @@ private struct ChatPhotoPicker: View {
                 }
             }
         }
-        .task { await loadLibrary() }
+        .background {
+            LimitedPhotoAccessPresenter(request: limitedAccessRequest) {
+                loadLibrary()
+                limitedAccessRequest = nil
+            }
+            .frame(width: 0, height: 0)
+        }
+        .sheet(isPresented: $showingSystemPicker) {
+            SystemChatMediaPicker { items in
+                showingSystemPicker = false
+                if !items.isEmpty { send(items) }
+            }
+        }
+        .task { loadLibrary() }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
-            Task { await loadLibrary() }
+            loadLibrary()
         }
         .onChange(of: albumID) { _, _ in loadAlbum() }
         .fullScreenCover(item: $preview, onDismiss: { previewID = nil }) { initial in
@@ -2948,6 +2996,9 @@ private struct ChatPhotoPicker: View {
                                     .frame(width: 54, height: 54)
                                     .clipped()
                                     .clipShape(.rect(cornerRadius: 6))
+                                    .overlay(alignment: .bottomTrailing) {
+                                        if asset.mediaType == .video { PhotoVideoBadge(duration: nil) }
+                                    }
                                     .overlay {
                                         if asset.localIdentifier == currentID {
                                             RoundedRectangle(cornerRadius: 6)
@@ -2990,9 +3041,12 @@ private struct ChatPhotoPicker: View {
                 preview = Preview(id: asset.localIdentifier,
                                   thumbnail: PhotoAssetImage.cachedThumbnail(for: asset))
             } label: {
-                PhotoAssetImage(asset: asset, showsVideoDuration: true)
+                PhotoAssetImage(asset: asset)
                     .frame(width: side, height: side)
                     .clipped()
+                    .overlay(alignment: .bottomTrailing) {
+                        if asset.mediaType == .video { PhotoVideoBadge(duration: asset.duration) }
+                    }
             }
             .buttonStyle(.plain)
             .accessibilityLabel(AppLanguage.text(asset.mediaType == .video ? "视频" : "图片"))
@@ -3045,12 +3099,9 @@ private struct ChatPhotoPicker: View {
         send(selection.map { .asset($0) })
     }
 
-    private func loadLibrary() async {
-        guard !showingSystemPicker else { return }
-        guard PHPhotoLibrary.authorizationStatus(for: .readWrite) == .authorized else {
-            showingSystemPicker = true
-            return
-        }
+    private func loadLibrary() {
+        libraryAccess = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+        guard canBrowseLibrary else { return }
         let options = PHFetchOptions()
         options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
         var media: [PHAsset] = []
@@ -3058,10 +3109,6 @@ private struct ChatPhotoPicker: View {
             PHAsset.fetchAssets(with: kind, options: options).enumerateObjects { asset, _, _ in
                 media.append(asset)
             }
-        }
-        guard media.contains(where: { $0.mediaType == .video }) else {
-            showingSystemPicker = true
-            return
         }
         assets = media.sorted {
             let lhs = $0.creationDate ?? .distantPast
@@ -3139,9 +3186,30 @@ private struct ChatPhotoPicker: View {
     }
 }
 
+private struct PhotoVideoBadge: View {
+    let duration: TimeInterval?
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Image(systemName: "play.fill")
+            if let duration {
+                Text(Duration.seconds(duration.rounded(.down))
+                    .formatted(.time(pattern: duration >= 3600 ? .hourMinuteSecond : .minuteSecond)))
+                    .monospacedDigit()
+            }
+        }
+        .font(.caption.weight(.semibold))
+        .foregroundStyle(.white)
+        .padding(.horizontal, 7)
+        .padding(.vertical, 4)
+        .background(.black.opacity(0.82), in: .capsule)
+        .padding(5)
+        .accessibilityHidden(true)
+    }
+}
+
 private struct PhotoAssetImage: View {
     let asset: PHAsset
-    var showsVideoDuration = false
     @State private var image: UIImage?
     @State private var request: PHImageRequestID?
     @State private var requestToken: UUID?
@@ -3161,25 +3229,6 @@ private struct PhotoAssetImage: View {
         Group {
             if let image { Image(uiImage: image).resizable().scaledToFill() }
             else { Rectangle().fill(.secondary.opacity(0.15)) }
-        }
-        .overlay(alignment: .bottomLeading) {
-            if asset.mediaType == .video {
-                HStack(spacing: 4) {
-                    Image(systemName: "play.fill")
-                    if showsVideoDuration {
-                        Text(Duration.seconds(asset.duration.rounded(.down))
-                            .formatted(.time(pattern: asset.duration >= 3600 ? .hourMinuteSecond : .minuteSecond)))
-                            .monospacedDigit()
-                    }
-                }
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.white)
-                .padding(.horizontal, 7)
-                .padding(.vertical, 4)
-                .background(.black.opacity(0.82), in: .capsule)
-                .padding(5)
-                .accessibilityHidden(true)
-            }
         }
         .onAppear {
             let key = asset.localIdentifier as NSString

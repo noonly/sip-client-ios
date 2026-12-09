@@ -1,6 +1,47 @@
 {
   "sourceLanguage" : "zh-Hans",
   "strings" : {
+    "授权更多照片" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Allow More Photos"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "写真へのアクセスを追加"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "授權更多照片"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cho phép thêm ảnh"
+          }
+        },
+        "my" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "နောက်ထပ် ဓာတ်ပုံအသုံးပြုခွင့်ပြုရန်"
+          }
+        },
+        "ne" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "थप फोटोहरूमा पहुँच दिनुहोस्"
+          }
+        }
+      }
+    },
     "聊天设置" : {
       "extractionState" : "manual",
       "localizations" : {
