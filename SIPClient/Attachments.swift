@@ -84,7 +84,8 @@ struct AttachmentService {
     let session: AccountSession
     var outgoingRoot: URL? = nil
 
-    func upload(_ data: Data, name: String, kind: MediaKind, recipient: String) async throws -> ChatAttachment {
+    func upload(_ data: Data, name: String, kind: MediaKind, recipient: String,
+                retainLocalCopy: Bool = true) async throws -> ChatAttachment {
         guard SIPAccount.validUser(recipient) else { throw AttachmentError.recipient }
         guard !data.isEmpty, data.count <= Self.maxSize else { throw AttachmentError.size }
         let (result, status) = try await session.authorized(account) { token in
@@ -102,6 +103,9 @@ struct AttachmentService {
         if status == 413 { throw AttachmentError.size }
         guard status == 201, let id = String(data: result, encoding: .utf8),
               ChatAttachment.validID(id) else { throw AttachmentError.upload }
+        if !retainLocalCopy {
+            return ChatAttachment(kind: kind, name: name, url: Self.base.appendingPathComponent("files").appendingPathComponent(id))
+        }
         return try saveOutgoing(id: id, name: name, kind: kind, data: data)
     }
 

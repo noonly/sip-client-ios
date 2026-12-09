@@ -171,13 +171,25 @@ final class AccountSession {
     private var access: (key: String, token: String, expiry: Date)?
     private var generation = UUID()
     private var pendingToken: Task<String, Error>?
+    private let keychainGroup: String?
+    private let keyPrefix: String
+
+    init(keychainGroup: String? = nil, keyPrefix: String = "diagnostics-session:") {
+        self.keychainGroup = keychainGroup
+        self.keyPrefix = keyPrefix
+    }
+
+    func provision(_ account: SIPAccount) async throws {
+        guard SavedSIPPassword.load(for: storageKey(account), accessGroup: keychainGroup) == nil else { return }
+        _ = try await accessToken(for: account, generation: generation)
+    }
 
     static func supports(_ account: SIPAccount) -> Bool {
         account.host.caseInsensitiveCompare("tt.amazonberry.win") == .orderedSame
     }
 
-    private static func storageKey(_ account: SIPAccount) -> String {
-        "diagnostics-session:" + account.user + "@" + account.host.lowercased()
+    private func storageKey(_ account: SIPAccount) -> String {
+        keyPrefix + account.user + "@" + account.host.lowercased()
     }
 
     #if !PHOTO_SHARE_EXTENSION
@@ -221,9 +233,9 @@ final class AccountSession {
         access = nil
         pendingToken = nil
         guard let account, Self.supports(account) else { return }
-        let key = Self.storageKey(account)
-        let refresh = SavedSIPPassword.load(for: key)
-        SavedSIPPassword.remove(for: key)
+        let key = storageKey(account)
+        let refresh = SavedSIPPassword.load(for: key, accessGroup: keychainGroup)
+        SavedSIPPassword.remove(for: key, accessGroup: keychainGroup)
         if let refresh {
             _ = try? await authorize("revoke", fields: ["refresh_token": refresh])
         }
@@ -234,7 +246,7 @@ final class AccountSession {
     }
 
     private func accessToken(for account: SIPAccount, generation submission: UUID) async throws -> String {
-        let key = Self.storageKey(account)
+        let key = storageKey(account)
         if let access, access.key == key, access.expiry.timeIntervalSinceNow > 30 {
             return access.token
         }
@@ -247,11 +259,11 @@ final class AccountSession {
 
     private func renew(_ account: SIPAccount, key: String, generation submission: UUID) async throws -> String {
         let result: TokenResponse
-        if let refresh = SavedSIPPassword.load(for: key) {
+        if let refresh = SavedSIPPassword.load(for: key, accessGroup: keychainGroup) {
             let (data, status) = try await authorize("refresh", fields: ["refresh_token": refresh])
             try check(submission)
             if status == 401 {
-                SavedSIPPassword.remove(for: key)
+                SavedSIPPassword.remove(for: key, accessGroup: keychainGroup)
                 result = try await login(account)
             } else {
                 result = try decode(data, status: status, stage: "AUTH_REFRESH")
@@ -265,12 +277,16 @@ final class AccountSession {
             _ = try? await authorize("revoke", fields: ["refresh_token": result.refreshToken])
             throw error
         }
-        _ = SavedSIPPassword.save(result.refreshToken, for: key)
+        guard SavedSIPPassword.save(result.refreshToken, for: key, accessGroup: keychainGroup) else {
+            _ = try? await authorize("revoke", fields: ["refresh_token": result.refreshToken])
+            throw DiagnosticSubmissionError.invalidTokenResponse
+        }
         access = (key, result.accessToken, Date().addingTimeInterval(Double(result.expiresIn)))
         return result.accessToken
     }
 
     private func login(_ account: SIPAccount) async throws -> TokenResponse {
+        guard !account.password.isEmpty else { throw DiagnosticSubmissionError.credentialsRejected }
         let (data, status) = try await authorize("login", fields: [
             "username": account.user, "password": account.password
         ])

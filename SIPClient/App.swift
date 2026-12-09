@@ -132,6 +132,7 @@ final class PhoneModel: ObservableObject {
     }
     @Published var error: String?
     let accountSession = AccountSession()
+    private let photoShareSession = ShareInbox.attachmentSession()
 
     var attachmentService: AttachmentService? {
         guard let account, AccountSession.supports(account) else { return nil }
@@ -259,13 +260,14 @@ final class PhoneModel: ObservableObject {
     }
 
     func send(to recipient: String, text: String, media: DraftMedia? = nil,
-              useCPIM: Bool = false, messageID id: UUID = UUID(), sharedThumbnail: URL? = nil) async -> Bool {
+              useCPIM: Bool = false, messageID id: UUID = UUID(), sharedThumbnail: URL? = nil,
+              uploadedAttachment: ChatAttachment? = nil) async -> Bool {
         guard let client, let account, !sending else { return false }
         sending = true
         defer { sending = false }
         do {
-            var attachment: ChatAttachment?
-            if let media {
+            var attachment = uploadedAttachment
+            if attachment == nil, let media {
                 guard let service = attachmentService else { throw AttachmentError.configuration }
                 if let file = media.videoFile {
                     attachment = try await service.uploadVideo(file.url, name: media.name, recipient: recipient)
@@ -461,6 +463,9 @@ final class PhoneModel: ObservableObject {
                                         avatar: contact?.avatar)
         }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
         ShareInbox.publish(account, recipients: recipients)
+        if let current = self.account, let photoShareSession {
+            Task { try? await photoShareSession.provision(current) }
+        }
     }
 
     func processSharedPhotoQueue() async {
@@ -489,9 +494,22 @@ final class PhoneModel: ObservableObject {
                             guard await send(to: recipient, text: text, messageID: id) else { return }
                         } else {
                             let kind: MediaKind = ShareInbox.isVideo(named: name) ? .file : .image
-                            let media = try DraftMedia.read(file, kind: kind, name: name, copyVideo: false)
+                            let uploaded = job.uploadedImages?[id]
+                            let media: DraftMedia?
+                            if let uploaded, let service = attachmentService {
+                                let destination = try service.localFile(uploaded, outgoing: true)
+                                if !FileManager.default.fileExists(atPath: destination.path) {
+                                    try FileManager.default.createDirectory(at: destination.deletingLastPathComponent(),
+                                                                            withIntermediateDirectories: true)
+                                    try FileManager.default.copyItem(at: file, to: destination)
+                                }
+                                media = nil
+                            } else {
+                                media = try DraftMedia.read(file, kind: kind, name: name, copyVideo: false)
+                            }
                             guard await send(to: recipient, text: "", media: media, messageID: id,
-                                             sharedThumbnail: kind == .image ? ShareInbox.stagedThumbnail(for: file) : nil)
+                                             sharedThumbnail: kind == .image ? ShareInbox.stagedThumbnail(for: file) : nil,
+                                             uploadedAttachment: uploaded)
                             else { return }
                         }
                     }
@@ -635,6 +653,7 @@ final class PhoneModel: ObservableObject {
     func logout() async {
         guard signedIn, !sending, !connecting else { return }
         RememberedSIPLogin.clear()
+        await photoShareSession?.end(account)
         ShareInbox.clearSession()
         rememberedLogin = nil
         restoreError = nil

@@ -50,6 +50,7 @@ private struct MediaShareForm: View {
     @State private var selected: [String] = []
     @State private var sending = false
     @State private var queued = false
+    @State private var uploadedPhotos = false
     @State private var error: String?
 
     private var typedNumber: String { number.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -58,7 +59,11 @@ private struct MediaShareForm: View {
         NavigationStack {
             Form {
                 if queued {
-                    Text("Ready to send. Open Crocodile Call to finish sending.")
+                    if uploadedPhotos {
+                        Text("Photos uploaded. Open Crocodile Call to send the messages.")
+                    } else {
+                        Text("Ready to send. Open Crocodile Call to finish sending.")
+                    }
                 } else if let snapshot {
                     Section {
                         HStack {
@@ -206,8 +211,32 @@ private struct MediaShareForm: View {
             }
             guard !names.isEmpty else { throw AttachmentError.download }
             guard ShareInbox.currentSession()?.key == snapshot.key else { throw CancellationError() }
-            try ShareInbox.commitJob(in: staging, accountKey: snapshot.key, recipients: recipients, photos: names)
+            let ids = (0..<(recipients.count * names.count)).map { _ in UUID() }
+            var uploaded: [UUID: ChatAttachment] = [:]
+            let photoNames = Set(names.filter {
+                UTType(filenameExtension: ($0 as NSString).pathExtension)?.conforms(to: .image) == true
+            })
+            if !photoNames.isEmpty {
+                guard let session = ShareInbox.attachmentSession() else { throw AttachmentError.configuration }
+                let account = SIPAccount(host: snapshot.host, port: snapshot.port, user: snapshot.user, password: "")
+                let service = AttachmentService(account: account, session: session)
+                for (index, id) in ids.enumerated() {
+                    let name = names[index % names.count]
+                    let file = staging.appendingPathComponent(name)
+                    guard photoNames.contains(name) else { continue }
+                    guard ShareInbox.currentSession()?.key == snapshot.key else { throw CancellationError() }
+                    uploaded[id] = try await service.upload(Data(contentsOf: file), name: name, kind: .image,
+                                                            recipient: recipients[index / names.count],
+                                                            retainLocalCopy: false)
+                }
+            }
+            guard ShareInbox.currentSession()?.key == snapshot.key else { throw CancellationError() }
+            try ShareInbox.commitJob(in: staging, accountKey: snapshot.key, recipients: recipients, photos: names,
+                                     messageIDs: ids, uploadedImages: uploaded)
+            uploadedPhotos = !uploaded.isEmpty
             queued = true
+        } catch DiagnosticSubmissionError.credentialsRejected {
+            self.error = String(localized: "Open Crocodile Call once to renew sharing access, then retry.")
         } catch {
             self.error = error.localizedDescription
         }

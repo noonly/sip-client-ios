@@ -54,6 +54,7 @@ enum ShareInbox {
         let messageIDs: [UUID]
         let createdAt: Date
         var nextIndex = 0
+        var uploadedImages: [UUID: ChatAttachment]? = nil
     }
 
     private static func queueFolder() throws -> URL {
@@ -66,10 +67,11 @@ enum ShareInbox {
         return staging
     }
 
-    static func commitJob(in staging: URL, accountKey: String, recipients: [String], photos: [String]) throws {
-        let ids = (0..<(recipients.count * photos.count)).map { _ in UUID() }
+    static func commitJob(in staging: URL, accountKey: String, recipients: [String], photos: [String],
+                          messageIDs: [UUID]? = nil, uploadedImages: [UUID: ChatAttachment]? = nil) throws {
+        let ids = messageIDs ?? (0..<(recipients.count * photos.count)).map { _ in UUID() }
         try saveJob(.init(accountKey: accountKey, recipients: recipients, photos: photos,
-                          messageIDs: ids, createdAt: .now), in: staging)
+                          messageIDs: ids, createdAt: .now, uploadedImages: uploadedImages), in: staging)
         let ready = staging.deletingLastPathComponent()
             .appendingPathComponent(String(staging.lastPathComponent.dropFirst()), isDirectory: true)
         try FileManager.default.moveItem(at: staging, to: ready)
@@ -112,6 +114,12 @@ enum ShareInbox {
         Bundle.main.object(forInfoDictionaryKey: "SharedSIPKeychainGroup") as? String
     }
 
+    @MainActor
+    static func attachmentSession() -> AccountSession? {
+        guard let keychainGroup else { return nil }
+        return AccountSession(keychainGroup: keychainGroup, keyPrefix: "share-attachment-session:")
+    }
+
     private static func sessionURL() throws -> URL {
         try folder().deletingLastPathComponent().appendingPathComponent("PhotoShareSession.json")
     }
@@ -134,6 +142,8 @@ enum ShareInbox {
     static func clearSession() {
         if let previous = currentSession(), let group = keychainGroup {
             SavedSIPPassword.remove(for: previous.key, accessGroup: group)
+            SavedSIPPassword.remove(for: "share-attachment-session:" + previous.user + "@" + previous.host.lowercased(),
+                                    accessGroup: group)
         }
         if let url = try? sessionURL() { try? FileManager.default.removeItem(at: url) }
     }
