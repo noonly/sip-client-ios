@@ -598,11 +598,29 @@ final class PhoneModel: ObservableObject {
     var localChatHistoryBytes: Int64 {
         guard let key = account.map(historyKey) ?? rememberedLogin?.historyKey else { return 0 }
         let messageBytes = Int64(UserDefaults.standard.data(forKey: key)?.count ?? 0)
-        let ids = Set(history.compactMap { message -> String? in
-            guard let attachment = message.attachment, attachment.kind == .image else { return nil }
-            return attachment.url.lastPathComponent
-        })
-        return ids.reduce(messageBytes) { $0 + ChatImageThumbnails.size(for: $1) }
+        return messageBytes + localChatMediaBytes(for: history)
+    }
+
+    func localChatMediaBytes(for messages: [OutgoingMessage]) -> Int64 {
+        let storageAccount = account ?? rememberedLogin.map {
+            SIPAccount(host: $0.host, port: $0.port, user: $0.user, password: "")
+        }
+        let service = storageAccount.map { AttachmentService(account: $0, session: accountSession) }
+        var originals = Set<URL>()
+        var imageIDs = Set<String>()
+        for message in messages {
+            guard let attachment = message.attachment else { continue }
+            if attachment.kind == .image { imageIDs.insert(attachment.url.lastPathComponent) }
+            if let service {
+                originals.formUnion(service.localCopyLocations(attachment, outgoing: message.incoming != true))
+            }
+        }
+        let thumbnails = imageIDs.reduce(Int64(0)) { $0 + ChatImageThumbnails.size(for: $1) }
+        return originals.reduce(thumbnails) { total, file in
+            guard let values = try? file.resourceValues(forKeys: [.isRegularFileKey, .totalFileAllocatedSizeKey, .fileSizeKey]),
+                  values.isRegularFile == true else { return total }
+            return total + Int64(values.totalFileAllocatedSize ?? values.fileSize ?? 0)
+        }
     }
 
     private func removeImageThumbnails(from messages: [OutgoingMessage]) {

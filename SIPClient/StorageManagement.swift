@@ -163,7 +163,7 @@ struct StorageManagementPage: View {
                     }
                 }
             } footer: {
-                Text(AppLanguage.text("附件统计包含这台设备上各账号的本机副本。聊天记录统计当前账号。"))
+                Text(AppLanguage.text("聊天记录包含当前账号消息、缩略图及本机原附件。附件也计入各缓存分类。"))
             }
             if cleaning { ProgressView() }
         }
@@ -246,11 +246,7 @@ private struct ChatHistoryStoragePage: View {
             let (recipient, messages) = entry
             let contact = contacts[recipient]
             let messageBytes = Int64((try? JSONEncoder().encode(messages))?.count ?? 0)
-            let imageIDs = Set(messages.compactMap { message -> String? in
-                guard let attachment = message.attachment, attachment.kind == .image else { return nil }
-                return attachment.url.lastPathComponent
-            })
-            let bytes = imageIDs.reduce(messageBytes) { $0 + ChatImageThumbnails.size(for: $1) }
+            let bytes = messageBytes + model.localChatMediaBytes(for: messages)
             return Row(id: recipient, title: contact?.displayName(fallback: recipient) ?? recipient,
                        avatar: contact?.avatar, bytes: bytes)
         }.sorted {

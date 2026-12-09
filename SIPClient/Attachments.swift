@@ -208,6 +208,12 @@ struct AttachmentService {
         return folder.appendingPathComponent(safeName)
     }
 
+    func localCopyLocations(_ attachment: ChatAttachment, outgoing: Bool) -> [URL] {
+        let current = try? localFile(attachment, outgoing: outgoing)
+        let legacy = outgoing ? nil : try? localFile(attachment, outgoing: false, legacy: true)
+        return [current, legacy].compactMap { $0 }
+    }
+
     func file(_ attachment: ChatAttachment, outgoing: Bool) async throws -> URL {
         let destination = try localFile(attachment, outgoing: outgoing)
         let manager = FileManager.default
