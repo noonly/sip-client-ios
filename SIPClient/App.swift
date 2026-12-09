@@ -2071,7 +2071,7 @@ struct Conversation: View {
             Text(AppLanguage.text("只有确认对方客户端支持 CPIM 时才启用。否则对方可能看到消息封装内容。"))
         }
         .sheet(isPresented: $choosingPhoto) {
-            ChatPhotoPicker(canPlayVideo: { !model.voice.phase.active }) { items in
+            ChatPhotoPicker(canConfigureVideoAudio: { !model.voice.phase.active }) { items in
                 choosingPhoto = false
                 sendLibraryMedia(items)
             }
@@ -2109,7 +2109,6 @@ struct Conversation: View {
     }
 
     private func setGallery(_ selection: ChatImageGallery.Selection?) {
-        if selection != nil { voicePlayback.stop() }
         var transaction = Transaction()
         transaction.disablesAnimations = true
         withTransaction(transaction) { gallery = selection }
@@ -2327,7 +2326,7 @@ private struct SystemChatMediaPicker: UIViewControllerRepresentable {
 }
 
 private struct ChatPhotoPicker: View {
-    let canPlayVideo: () -> Bool
+    let canConfigureVideoAudio: () -> Bool
     let send: ([LibraryMediaSelection]) -> Void
     @Environment(\.dismiss) private var dismiss
     private enum Category: String, CaseIterable {
@@ -2454,7 +2453,7 @@ private struct ChatPhotoPicker: View {
 
             PhotoPager(items: reviewAssets.map { PhotoPage(id: $0.localIdentifier, source: .library($0)) },
                        selection: currentID, close: { reviewing = false },
-                       canPlayVideo: canPlayVideo, selected: { previewID = $0 })
+                       canConfigureVideoAudio: canConfigureVideoAudio, selected: { previewID = $0 })
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 
             if !selection.isEmpty {
@@ -2821,7 +2820,7 @@ private struct ChatImageGallery: View {
             .frame(height: 52)
 
             PhotoPager(items: pages, selection: selectedID.uuidString, close: dismissPreview,
-                       canPlayVideo: { !model.voice.phase.active }) {
+                       canConfigureVideoAudio: { !model.voice.phase.active }) {
                 currentID = UUID(uuidString: $0)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -2962,7 +2961,7 @@ private struct PhotoPager: UIViewControllerRepresentable {
     let items: [PhotoPage]
     let selection: String
     let close: () -> Void
-    let canPlayVideo: () -> Bool
+    let canConfigureVideoAudio: () -> Bool
     let selected: (String) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(pager: self) }
@@ -3011,10 +3010,9 @@ private struct PhotoPager: UIViewControllerRepresentable {
         }
 
         private func page(_ item: PhotoPage) -> PhotoPageController {
-            PhotoPageController(item: item, cache: cache,
-                                canPlayVideo: { [weak self] in self?.pager.canPlayVideo() ?? false }) {
-                [weak self] in self?.pager.close()
-            }
+            PhotoPageController(item: item, cache: cache, canConfigureVideoAudio: {
+                [weak self] in self?.pager.canConfigureVideoAudio() ?? false
+            }) { [weak self] in self?.pager.close() }
         }
 
         private func adjacent(to viewController: UIViewController, by offset: Int) -> UIViewController? {
@@ -3045,7 +3043,7 @@ private struct PhotoPager: UIViewControllerRepresentable {
             if let pending {
                 self.pending = nil
                 apply(PhotoPager(items: pending.items, selection: visible?.item.id ?? pending.selection,
-                                     close: pending.close, canPlayVideo: pending.canPlayVideo,
+                                     close: pending.close, canConfigureVideoAudio: pending.canConfigureVideoAudio,
                                      selected: pending.selected), to: controller)
             }
             if let current = controller.viewControllers?.first as? PhotoPageController,
@@ -3061,9 +3059,8 @@ private struct PhotoPager: UIViewControllerRepresentable {
 private final class PhotoPageController: UIViewController, UIScrollViewDelegate, UIGestureRecognizerDelegate {
     let item: PhotoPage
     private let cache: NSCache<NSString, UIImage>
-    private let canPlayVideo: () -> Bool
     private let close: () -> Void
-    private static weak var audioOwner: PhotoPageController?
+    private let canConfigureVideoAudio: () -> Bool
     private let photo = UIImageView()
     private var loading: Task<Void, Never>?
     private var player: AVPlayer?
@@ -3075,11 +3072,11 @@ private final class PhotoPageController: UIViewController, UIScrollViewDelegate,
     private var isVisible = false
     private var videoRequest: PHImageRequestID?
 
-    init(item: PhotoPage, cache: NSCache<NSString, UIImage>, canPlayVideo: @escaping () -> Bool,
+    init(item: PhotoPage, cache: NSCache<NSString, UIImage>, canConfigureVideoAudio: @escaping () -> Bool,
          close: @escaping () -> Void) {
         self.item = item
         self.cache = cache
-        self.canPlayVideo = canPlayVideo
+        self.canConfigureVideoAudio = canConfigureVideoAudio
         self.close = close
         super.init(nibName: nil, bundle: nil)
     }
@@ -3180,9 +3177,6 @@ private final class PhotoPageController: UIViewController, UIScrollViewDelegate,
         ])
         self.slider = slider
         timeLabel = time
-        if case .library(let asset) = item.source, asset.duration.isFinite, asset.duration > 0 {
-            showTime(0, duration: asset.duration)
-        }
         if case .video = item.source {
             let tap = UITapGestureRecognizer(target: self, action: #selector(closeOnTap))
             tap.delegate = self
@@ -3212,7 +3206,8 @@ private final class PhotoPageController: UIViewController, UIScrollViewDelegate,
                 player.removeTimeObserver(playerObserver)
                 self.playerObserver = nil
             }
-            pauseVideo()
+            player.pause()
+            updateVideoButton(playing: false)
         } else {
             playerObserver = player.addPeriodicTimeObserver(
                 forInterval: CMTime(value: 1, timescale: 4), queue: .main
@@ -3220,7 +3215,7 @@ private final class PhotoPageController: UIViewController, UIScrollViewDelegate,
                 MainActor.assumeIsolated { self?.updateTimeline(time.seconds) }
             }
             if player.currentItem != nil {
-                playVideo()
+                playVideo(player)
             } else {
                 requestLibraryVideo()
             }
@@ -3277,35 +3272,20 @@ private final class PhotoPageController: UIViewController, UIScrollViewDelegate,
             return
         }
         if player.rate != 0 {
-            pauseVideo()
+            player.pause()
+            updateVideoButton(playing: false)
         } else {
-            playVideo()
+            playVideo(player)
         }
     }
 
-    private func playVideo() {
-        guard isVisible, canPlayVideo(), let player else { return }
-        let session = AVAudioSession.sharedInstance()
-        do {
-            try session.setCategory(.playback, mode: .moviePlayback, options: .mixWithOthers)
-            try session.setActive(true)
-            Self.audioOwner = self
-        } catch {
-            // AVPlayer can still use the current audio route if iOS declines a session change.
+    private func playVideo(_ player: AVPlayer) {
+        if canConfigureVideoAudio() {
+            try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback,
+                                                            options: .mixWithOthers)
         }
         player.play()
         updateVideoButton(playing: true)
-    }
-
-    private func pauseVideo() {
-        player?.pause()
-        updateVideoButton(playing: false)
-        guard Self.audioOwner === self else { return }
-        Self.audioOwner = nil
-        let session = AVAudioSession.sharedInstance()
-        if canPlayVideo(), session.category == .playback, session.mode == .moviePlayback {
-            try? session.setActive(false, options: .notifyOthersOnDeactivation)
-        }
     }
 
     private func requestLibraryVideo() {
@@ -3325,15 +3305,15 @@ private final class PhotoPageController: UIViewController, UIScrollViewDelegate,
                     return
                 }
                 player.replaceCurrentItem(with: item)
-                if self.isVisible { self.playVideo() }
+                if self.isVisible { self.playVideo(player) }
             }
         }
     }
 
     @objc private func videoFinished(_ notification: Notification) {
         guard let ended = notification.object as? AVPlayerItem, ended === player?.currentItem else { return }
-        pauseVideo()
         player?.seek(to: .zero)
+        updateVideoButton(playing: false)
     }
 
     deinit {
