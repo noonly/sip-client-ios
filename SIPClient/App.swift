@@ -2819,6 +2819,7 @@ private final class PhotoPageController: UIViewController, UIScrollViewDelegate 
     private var player: AVPlayer?
     private var playButton: UIButton?
     private var isVisible = false
+    private var videoRequest: PHImageRequestID?
 
     init(item: PhotoPage, cache: NSCache<NSString, UIImage>, close: @escaping () -> Void) {
         self.item = item
@@ -2832,6 +2833,10 @@ private final class PhotoPageController: UIViewController, UIScrollViewDelegate 
     override func loadView() {
         if case .video(let file) = item.source {
             loadVideo(AVPlayerItem(url: file))
+            return
+        }
+        if case .library(let asset) = item.source, asset.mediaType == .video {
+            loadVideo(nil)
             return
         }
         let scroll = UIScrollView()
@@ -2873,7 +2878,7 @@ private final class PhotoPageController: UIViewController, UIScrollViewDelegate 
         }
     }
 
-    private func loadVideo(_ video: AVPlayerItem) {
+    private func loadVideo(_ video: AVPlayerItem?) {
         let player = AVPlayer(playerItem: video)
         let surface = ChatVideoSurface()
         surface.backgroundColor = .black
@@ -2897,16 +2902,18 @@ private final class PhotoPageController: UIViewController, UIScrollViewDelegate 
         ])
         playButton = button
         updateVideoButton(playing: false)
-        NotificationCenter.default.addObserver(self, selector: #selector(videoFinished),
-                                               name: .AVPlayerItemDidPlayToEndTime, object: video)
+        NotificationCenter.default.addObserver(self, selector: #selector(videoFinished(_:)),
+                                               name: .AVPlayerItemDidPlayToEndTime, object: nil)
     }
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         isVisible = true
-        if let player {
+        if let player, player.currentItem != nil {
             player.play()
             updateVideoButton(playing: true)
+        } else {
+            requestLibraryVideo()
         }
     }
 
@@ -2924,6 +2931,10 @@ private final class PhotoPageController: UIViewController, UIScrollViewDelegate 
 
     @objc private func toggleVideo() {
         guard isVisible, let player else { return }
+        guard player.currentItem != nil else {
+            requestLibraryVideo()
+            return
+        }
         if player.rate != 0 {
             player.pause()
             updateVideoButton(playing: false)
@@ -2933,12 +2944,41 @@ private final class PhotoPageController: UIViewController, UIScrollViewDelegate 
         }
     }
 
-    @objc private func videoFinished() {
+    private func requestLibraryVideo() {
+        guard videoRequest == nil, let player, case .library(let asset) = item.source else { return }
+        let options = PHVideoRequestOptions()
+        options.isNetworkAccessAllowed = true
+        options.deliveryMode = .automatic
+        playButton?.isEnabled = false
+        videoRequest = PHImageManager.default().requestPlayerItem(forVideo: asset, options: options) { [weak self] item, _ in
+            Task { @MainActor in
+                guard let self else { return }
+                self.videoRequest = nil
+                self.playButton?.isEnabled = true
+                guard let item else {
+                    self.playButton?.setImage(UIImage(systemName: "arrow.clockwise"), for: .normal)
+                    self.playButton?.accessibilityLabel = AppLanguage.text("重试")
+                    return
+                }
+                player.replaceCurrentItem(with: item)
+                if self.isVisible {
+                    player.play()
+                    self.updateVideoButton(playing: true)
+                }
+            }
+        }
+    }
+
+    @objc private func videoFinished(_ notification: Notification) {
+        guard let ended = notification.object as? AVPlayerItem, ended === player?.currentItem else { return }
         player?.seek(to: .zero)
         updateVideoButton(playing: false)
     }
 
-    deinit { loading?.cancel() }
+    deinit {
+        loading?.cancel()
+        if let videoRequest { PHImageManager.default().cancelImageRequest(videoRequest) }
+    }
 
     func viewForZooming(in scrollView: UIScrollView) -> UIView? { photo }
 
