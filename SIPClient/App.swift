@@ -1124,7 +1124,7 @@ private struct Dashboard: View {
         }
         .fullScreenCover(isPresented: $showCall) {
             NavigationStack {
-                CallControls(voiceCall: model.voice, contact: contacts[model.voice.number]) {
+                CallControls(voiceCall: model.voice, contacts: contacts) {
                     model.voice.reset()
                     showCall = false
                 }
@@ -1680,7 +1680,7 @@ private struct DialPad: View {
         ScrollView {
             VStack(spacing: 20) {
                 if voiceCall.phase != .idle {
-                    CallControls(voiceCall: voiceCall, contact: contacts[voiceCall.number]) {
+                    CallControls(voiceCall: voiceCall, contacts: contacts) {
                         voiceCall.reset()
                         if number.isEmpty { dismiss() }
                     }
@@ -1767,10 +1767,11 @@ private struct DialPad: View {
 
 private struct CallControls: View {
     @ObservedObject var voiceCall: VoiceCall
-    let contact: SIPContact?
+    let contacts: [String: SIPContact]
     let close: () -> Void
 
     var body: some View {
+        let contact = contacts[voiceCall.number]
         VStack(spacing: 24) {
             if let contact { ContactAvatar(data: contact.avatar, size: 64) }
             Text(contact?.displayName(fallback: voiceCall.number) ?? voiceCall.number)
