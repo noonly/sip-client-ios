@@ -369,6 +369,7 @@ final class PhoneModel: ObservableObject {
         let state = message.delivery == .read ? "Read" : "Delivered"
         voice.logActivity("MESSAGE Incoming id=\(logID) type=\(messageType) from=\(sender) to=\(account.user) state=\(state)")
         save(message, for: account)
+        NotificationPreferences.receivedMessage(id: message.id, duringCall: voice.phase.active)
         flushReceipts()
     }
 
@@ -994,6 +995,9 @@ private struct Dashboard: View {
                     }
                     Section {
                         LanguagePicker(language: $language)
+                        NavigationLink(AppLanguage.text("通知")) {
+                            NotificationSettingsPage()
+                        }
                     }
                     Section(AppLanguage.text("本机记录")) {
                         NavigationLink(AppLanguage.text("存储空间")) {

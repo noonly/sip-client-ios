@@ -264,7 +264,15 @@ final class VoiceCall: NSObject, ObservableObject {
         }
     }
 
-    @Published private(set) var phase: Phase = .idle
+    @Published private(set) var phase: Phase = .idle {
+        didSet {
+            if phase != .incoming {
+                fallbackRingtone?.cancel()
+                fallbackRingtone = nil
+            }
+        }
+    }
+    private var fallbackRingtone: Task<Void, Never>?
     @Published private(set) var endedConnectedSeconds: Int64?
     @Published private(set) var recentCalls: [RecentCall] = []
     @Published private(set) var unreadMissedCalls = 0
@@ -719,6 +727,10 @@ final class VoiceCall: NSObject, ObservableObject {
         }
         _ = callProvider
         core?.callkitEnabled = true
+        let configuration = callProvider.configuration
+        configuration.ringtoneSound = NotificationPreferences.rings
+            ? NotificationPreferences.ringtone.filename : "AlertSilent.wav"
+        callProvider.configuration = configuration
         let id = UUID()
         systemCallID = id
         systemStartPending = true
@@ -897,6 +909,7 @@ final class VoiceCall: NSObject, ObservableObject {
                 error = nil
                 if Self.usesCallKit { reportIncomingCall(eventCall) }
                 phase = .incoming
+                if !Self.usesCallKit { startFallbackRingtone() }
             }
             return
         }
@@ -992,6 +1005,16 @@ extension VoiceCall: @preconcurrency CXProviderDelegate {
         }
     }
 
+    private func startFallbackRingtone() {
+        guard fallbackRingtone == nil else { return }
+        fallbackRingtone = Task { @MainActor [weak self] in
+            while !Task.isCancelled, self?.phase == .incoming {
+                if NotificationPreferences.rings { NotificationPreferences.play(NotificationPreferences.ringtone) }
+                try? await Task.sleep(for: .seconds(2))
+            }
+        }
+    }
+
     private func reportIncomingCall(_ sipCall: Call) {
         core?.callkitEnabled = true
         let id = UUID()
@@ -1013,7 +1036,10 @@ extension VoiceCall: @preconcurrency CXProviderDelegate {
                 let code = CXErrorCodeIncomingCallError.Code(rawValue: failure.code)
                 if failure.domain != CXErrorDomainIncomingCall || code == .unknown || code == .unentitled {
                     // Keep ringing in the app when the system presentation is unavailable.
-                    if self.phase == .incoming { self.phase = .incoming }
+                    if self.phase == .incoming {
+                        self.phase = .incoming
+                        self.startFallbackRingtone()
+                    }
                 } else {
                     self.hangUpSIP()
                 }

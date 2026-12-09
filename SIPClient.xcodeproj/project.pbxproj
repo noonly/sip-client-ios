@@ -30,6 +30,10 @@
         AA000000000000000000005A = {isa = PBXBuildFile; fileRef = AA0000000000000000000037; };
 		AA000000000000000000005C /* WebLinkCard.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA000000000000000000005D /* WebLinkCard.swift */; };
 		AA000000000000000000005E /* StorageManagement.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA000000000000000000005F /* StorageManagement.swift */; };
+		AA0000000000000000000060 /* NotificationPreferences.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000061 /* NotificationPreferences.swift */; };
+		AA0000000000000000000062 /* AlertSoft.wav in Resources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000063 /* AlertSoft.wav */; };
+		AA0000000000000000000064 /* AlertDouble.wav in Resources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000065 /* AlertDouble.wav */; };
+		AA0000000000000000000066 /* AlertSilent.wav in Resources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000067 /* AlertSilent.wav */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -54,6 +58,10 @@
         AA0000000000000000000055 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SharedSIP.swift; sourceTree = "<group>"; };
 		AA000000000000000000005D /* WebLinkCard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebLinkCard.swift; sourceTree = "<group>"; };
 		AA000000000000000000005F /* StorageManagement.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StorageManagement.swift; sourceTree = "<group>"; };
+		AA0000000000000000000061 /* NotificationPreferences.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotificationPreferences.swift; sourceTree = "<group>"; };
+		AA0000000000000000000063 /* AlertSoft.wav */ = {isa = PBXFileReference; lastKnownFileType = audio.wav; path = AlertSoft.wav; sourceTree = "<group>"; };
+		AA0000000000000000000065 /* AlertDouble.wav */ = {isa = PBXFileReference; lastKnownFileType = audio.wav; path = AlertDouble.wav; sourceTree = "<group>"; };
+		AA0000000000000000000067 /* AlertSilent.wav */ = {isa = PBXFileReference; lastKnownFileType = audio.wav; path = AlertSilent.wav; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -104,6 +112,10 @@
                 AA0000000000000000000055 /* SharedSIP.swift */,
 				AA000000000000000000005D /* WebLinkCard.swift */,
 				AA000000000000000000005F /* StorageManagement.swift */,
+				AA0000000000000000000067 /* AlertSilent.wav */,
+				AA0000000000000000000065 /* AlertDouble.wav */,
+				AA0000000000000000000063 /* AlertSoft.wav */,
+				AA0000000000000000000061 /* NotificationPreferences.swift */,
 			);
 			path = SIPClient;
 			sourceTree = "<group>";
@@ -223,6 +235,9 @@
 			files = (
 				AA0000000000000000000029 /* Assets.xcassets in Resources */,
 				AA0000000000000000000035 /* InfoPlist.xcstrings in Resources */,
+				AA0000000000000000000066 /* AlertSilent.wav in Resources */,
+				AA0000000000000000000064 /* AlertDouble.wav in Resources */,
+				AA0000000000000000000062 /* AlertSoft.wav in Resources */,
 				AA0000000000000000000033 /* Localizable.xcstrings in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -264,6 +279,7 @@
                 AA0000000000000000000056 /* SharedSIP.swift in Sources */,
 				AA000000000000000000005C /* WebLinkCard.swift in Sources */,
 				AA000000000000000000005E /* StorageManagement.swift in Sources */,
+				AA0000000000000000000060 /* NotificationPreferences.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
