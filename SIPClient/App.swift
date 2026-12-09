@@ -568,7 +568,6 @@ final class PhoneModel: ObservableObject {
     func deleteLocalMessage(_ id: UUID) {
         guard let key = account.map(historyKey) ?? rememberedLogin?.historyKey else { return }
         history.removeAll { $0.id == id }
-        retryAfter.removeValue(forKey: id)
         persistHistory(key: key)
     }
 
