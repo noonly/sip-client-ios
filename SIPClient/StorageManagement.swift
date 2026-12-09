@@ -77,23 +77,23 @@ private enum AppStorageFiles {
     }
 
     private static func attachments() -> [(url: URL, size: Int64)] {
-        attachmentRoots.flatMap { root in
-            regularFiles(in: root, includeHidden: false).filter { item in
-                let nameCount = item.url.pathComponents.count - root.pathComponents.count
-                return nameCount == 3
-            }
-        }
+        // The attachment layout is account hash / attachment ID / filename.
+        attachmentRoots.flatMap { regularFiles(in: $0, includeHidden: false, depth: 3) }
     }
 
-    private static func regularFiles(in root: URL, includeHidden: Bool) -> [(url: URL, size: Int64)] {
+    private static func regularFiles(in root: URL, includeHidden: Bool,
+                                     depth: Int? = nil) -> [(url: URL, size: Int64)] {
         guard let files = FileManager.default.enumerator(
             at: root, includingPropertiesForKeys: Array(keys), options: includeHidden ? [] : .skipsHiddenFiles
         ) else { return [] }
-        return files.compactMap { item in
-            guard let url = item as? URL, let values = try? url.resourceValues(forKeys: keys),
-                  values.isRegularFile == true, values.isSymbolicLink != true else { return nil }
-            return (url, Int64(values.totalFileAllocatedSize ?? values.fileSize ?? 0))
+        var result: [(URL, Int64)] = []
+        while let url = files.nextObject() as? URL {
+            if let depth, files.level != depth { continue }
+            guard let values = try? url.resourceValues(forKeys: keys),
+                  values.isRegularFile == true, values.isSymbolicLink != true else { continue }
+            result.append((url, Int64(values.totalFileAllocatedSize ?? values.fileSize ?? 0)))
         }
+        return result
     }
 }
 
