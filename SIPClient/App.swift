@@ -1,6 +1,8 @@
 import AVFoundation
+import CoreTransferable
 import ImageIO
 import Photos
+import PhotosUI
 import QuickLook
 import SwiftUI
 import UniformTypeIdentifiers
@@ -1699,6 +1701,30 @@ struct DraftMedia {
     let name: String
     let kind: MediaKind
     let data: Data
+
+    static func read(_ url: URL, kind: MediaKind, name: String) throws -> DraftMedia {
+        let metadata = try url.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey])
+        guard metadata.isRegularFile == true, let size = metadata.fileSize,
+              size > 0, size <= AttachmentService.maxSize else { throw AttachmentError.size }
+        let data = try Data(contentsOf: url)
+        guard !data.isEmpty, data.count <= AttachmentService.maxSize else { throw AttachmentError.size }
+        return DraftMedia(name: name, kind: kind, data: data)
+    }
+}
+
+private struct PickedVideo: Transferable {
+    let media: DraftMedia
+
+    static var transferRepresentation: some TransferRepresentation {
+        FileRepresentation(importedContentType: .movie) { received in
+            let file = received.file
+            let name = file.lastPathComponent
+            guard ShareInbox.isVideo(named: name) else { throw AttachmentError.download }
+            let suffix = file.pathExtension
+            let base = String(file.deletingPathExtension().lastPathComponent.prefix(max(1, 54 - suffix.count)))
+            return Self(media: try DraftMedia.read(file, kind: .file, name: base + "." + suffix))
+        }
+    }
 }
 
 struct Conversation: View {
@@ -1719,11 +1745,13 @@ struct Conversation: View {
     @State private var showingEmoji = false
     @State private var importingFile = false
     @State private var choosingPhoto = false
+    @State private var choosingVideo = false
+    @State private var pickedVideo: PhotosPickerItem?
     @State private var pendingMedia: DraftMedia?
     @State private var attachmentPreview: URL?
     @State private var gallery: ChatImageGallery.Selection?
     @State private var voicePlayback = ChatVoicePlayback()
-    @State private var loadingPhoto = false
+    @State private var loadingMedia = false
     @State private var recordingTask: Task<Void, Never>?
     @State private var startingRecorder = false
     @StateObject private var recorder = VoiceRecorder()
@@ -1886,7 +1914,7 @@ struct Conversation: View {
                 }
                 if let media = pendingMedia {
                     HStack {
-                        Label(media.name, systemImage: media.kind.icon)
+                        Label(media.name, systemImage: ShareInbox.isVideo(named: media.name) ? "play.rectangle" : media.kind.icon)
                             .lineLimit(1)
                         Spacer()
                         Button(AppLanguage.text("移除附件"), systemImage: "xmark.circle.fill") {
@@ -1934,12 +1962,16 @@ struct Conversation: View {
                             Button(AppLanguage.text("图片"), systemImage: "photo") {
                                 choosingPhoto = true
                             }
+                            Button(AppLanguage.text("视频"), systemImage: "video") {
+                                composerFocused = false
+                                choosingVideo = true
+                            }
                             Button(AppLanguage.text("文件"), systemImage: "doc") { importingFile = true }
                         } label: {
                             Image(systemName: "plus.circle").font(.title2).frame(width: 44, height: 44)
                         }
                         .accessibilityLabel(AppLanguage.text("添加附件"))
-                        .disabled(model.sending || loadingPhoto || startingRecorder)
+                        .disabled(model.sending || loadingMedia || startingRecorder)
 
                         Button {
                             showingEmoji.toggle()
@@ -1962,7 +1994,7 @@ struct Conversation: View {
                                 .frame(width: 36, height: 44)
                         }
                         .accessibilityLabel(AppLanguage.text("录制语音"))
-                        .disabled(model.sending || loadingPhoto || startingRecorder ||
+                        .disabled(model.sending || loadingMedia || startingRecorder ||
                                   pendingMedia != nil || model.voice.phase.active)
 
                         Button(action: send) {
@@ -1971,7 +2003,7 @@ struct Conversation: View {
                                 .frame(width: 44, height: 44)
                         }
                         .accessibilityLabel(AppLanguage.text("发送"))
-                        .disabled(model.sending || loadingPhoto || startingRecorder ||
+                        .disabled(model.sending || loadingMedia || startingRecorder ||
                                   (pendingMedia == nil && draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
                     }
                 }
@@ -2027,6 +2059,13 @@ struct Conversation: View {
                 sendPhotos(photos)
             }
         }
+        .photosPicker(isPresented: $choosingVideo, selection: $pickedVideo,
+                      matching: .videos, preferredItemEncoding: .current)
+        .onChange(of: pickedVideo) { _, item in
+            guard let item else { return }
+            pickedVideo = nil
+            loadVideo(item)
+        }
         .fileImporter(isPresented: $importingFile, allowedContentTypes: [.item]) { result in
             do {
                 let url = try result.get()
@@ -2066,11 +2105,11 @@ struct Conversation: View {
     }
 
     private func sendPhotos(_ photos: [PHAsset]) {
-        guard !loadingPhoto else { return }
-        loadingPhoto = true
+        guard !loadingMedia else { return }
+        loadingMedia = true
         Task {
             defer {
-                loadingPhoto = false
+                loadingMedia = false
             }
             var failure: String?
             for photo in photos {
@@ -2093,6 +2132,22 @@ struct Conversation: View {
         }
     }
 
+    private func loadVideo(_ item: PhotosPickerItem) {
+        guard !loadingMedia else { return }
+        loadingMedia = true
+        Task {
+            defer { loadingMedia = false }
+            do {
+                guard let video = try await item.loadTransferable(type: PickedVideo.self) else {
+                    throw AttachmentError.download
+                }
+                pendingMedia = video.media
+            } catch {
+                model.error = error.localizedDescription
+            }
+        }
+    }
+
     private func beginRecording() {
         voicePlayback.stop()
         composerFocused = false
@@ -2110,22 +2165,13 @@ struct Conversation: View {
         guard let url = recorder.stop() else { return }
         defer { try? FileManager.default.removeItem(at: url) }
         do {
-            let media = try readMedia(url, kind: .voice, name: AppLanguage.text("语音消息.m4a"))
+            let media = try DraftMedia.read(url, kind: .voice, name: AppLanguage.text("语音消息.m4a"))
             Task { _ = await model.send(to: recipient, text: "", media: media) }
         } catch { model.error = error.localizedDescription }
     }
 
     private func stageFile(_ url: URL, kind: MediaKind, name: String) throws {
-        pendingMedia = try readMedia(url, kind: kind, name: name)
-    }
-
-    private func readMedia(_ url: URL, kind: MediaKind, name: String) throws -> DraftMedia {
-        let metadata = try url.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey])
-        guard metadata.isRegularFile == true, let size = metadata.fileSize,
-              size > 0, size <= AttachmentService.maxSize else { throw AttachmentError.size }
-        let data = try Data(contentsOf: url)
-        guard !data.isEmpty, data.count <= AttachmentService.maxSize else { throw AttachmentError.size }
-        return DraftMedia(name: name, kind: kind, data: data)
+        pendingMedia = try DraftMedia.read(url, kind: kind, name: name)
     }
 
     private func send() {
