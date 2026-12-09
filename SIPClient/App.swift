@@ -3922,7 +3922,16 @@ private struct MessageBubble: View {
         return cache
     }()
 
-    static func clearThumbnailCache() { thumbnailCache.removeAllObjects() }
+    private static let documentTextCache: NSCache<NSString, NSString> = {
+        let cache = NSCache<NSString, NSString>()
+        cache.countLimit = 200
+        return cache
+    }()
+
+    static func clearThumbnailCache() {
+        thumbnailCache.removeAllObjects()
+        documentTextCache.removeAllObjects()
+    }
 
     static func cachedThumbnail(for id: UUID, account: SIPAccount?) -> UIImage? {
         thumbnailCache.object(forKey: thumbnailKey(for: id, account: account))
@@ -3958,9 +3967,10 @@ private struct MessageBubble: View {
                     otherContent
                         .padding(.horizontal, hasVisualPreview ? 0 : 14)
                         .padding(.vertical, hasVisualPreview ? 0 : 9)
-                        .foregroundStyle(incoming || hasVisualPreview ? Color.primary : .white)
+                        .foregroundStyle(incoming || hasVisualPreview || documentSuffix != nil ? Color.primary : .white)
                         .background(hasVisualPreview ? Color.clear :
-                                    (incoming ? Color(uiColor: .secondarySystemBackground) : .accentColor),
+                                    (incoming || documentSuffix != nil
+                                        ? Color(uiColor: .secondarySystemBackground) : .accentColor),
                                     in: RoundedRectangle(cornerRadius: 18))
                 )
             }
@@ -4127,8 +4137,9 @@ private struct MessageBubble: View {
                 Group {
                     if let thumbnail = thumbnail ?? Self.thumbnailCache.object(forKey: thumbnailKey) {
                         Image(uiImage: thumbnail).resizable().scaledToFit()
-                    } else if let documentText {
-                        Text(documentText)
+                    } else if let text = documentText ?? Self.documentTextCache.object(forKey: thumbnailKey).map({ $0 as String }),
+                              !text.isEmpty {
+                        Text(text)
                             .font(.caption.monospaced())
                             .lineLimit(6)
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -4153,7 +4164,13 @@ private struct MessageBubble: View {
     }
 
     private func loadDocumentText(_ attachment: ChatAttachment) async {
-        guard documentText == nil, let file = try? await attachmentFile(attachment), !Task.isCancelled else { return }
+        guard documentText == nil, !Task.isCancelled else { return }
+        let key = thumbnailKey
+        if let cached = Self.documentTextCache.object(forKey: key) {
+            documentText = cached.length == 0 ? nil : cached as String
+            return
+        }
+        guard let file = try? await attachmentFile(attachment), !Task.isCancelled else { return }
         let text = await Task.detached(priority: .utility) {
             guard let handle = try? FileHandle(forReadingFrom: file) else { return nil as String? }
             defer { try? handle.close() }
@@ -4162,7 +4179,10 @@ private struct MessageBubble: View {
             let value = utf16 ? String(data: bytes, encoding: .utf16) : String(decoding: bytes, as: UTF8.self)
             return value.map { String($0.prefix(600)).trimmingCharacters(in: .whitespacesAndNewlines) }
         }.value
-        if !Task.isCancelled, let text, !text.isEmpty { documentText = text }
+        if !Task.isCancelled, let text {
+            Self.documentTextCache.setObject(text as NSString, forKey: key)
+            documentText = text.isEmpty ? nil : text
+        }
     }
 
     private func loadThumbnail(_ attachment: ChatAttachment) async {
