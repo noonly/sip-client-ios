@@ -15,7 +15,8 @@ final class ShareViewController: UIViewController {
             .flatMap { $0.attachments ?? [] }
             .filter {
                 $0.hasItemConformingToTypeIdentifier(UTType.image.identifier) ||
-                $0.hasItemConformingToTypeIdentifier(UTType.movie.identifier)
+                $0.hasItemConformingToTypeIdentifier(UTType.movie.identifier) ||
+                $0.hasItemConformingToTypeIdentifier(UTType.url.identifier)
             }
         let snapshot = ShareInbox.currentSession()
         let content = MediaShareForm(providers: providers, snapshot: snapshot) { [weak self] in
@@ -87,7 +88,7 @@ private struct MediaShareForm: View {
                 }
             }
             .disabled(sending)
-            .navigationTitle("Share Photos and Videos")
+            .navigationTitle("Share Media and Links")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 if queued {
@@ -159,7 +160,16 @@ private struct MediaShareForm: View {
             defer { try? FileManager.default.removeItem(at: staging) }
             var names: [String] = []
             for (index, provider) in providers.enumerated() {
-                let file = try await stageMedia(provider, index: index, in: staging)
+                let file: URL
+                if provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) ||
+                    provider.hasItemConformingToTypeIdentifier(UTType.movie.identifier) {
+                    file = try await stageMedia(provider, index: index, in: staging)
+                } else {
+                    let link = try await webLink(from: provider)
+                    file = staging.appendingPathComponent("Link-\(index + 1)")
+                        .appendingPathExtension(ShareInbox.linkExtension)
+                    try Data(link.utf8).write(to: file, options: [.atomic, .completeFileProtection])
+                }
                 if ShareInbox.isVideo(named: file.lastPathComponent) {
                     let tracks = try await AVURLAsset(url: file).loadTracks(withMediaType: .video)
                     guard !tracks.isEmpty else { throw AttachmentError.download }
@@ -171,6 +181,23 @@ private struct MediaShareForm: View {
             queued = true
         } catch {
             self.error = error.localizedDescription
+        }
+    }
+
+    private func webLink(from provider: NSItemProvider) async throws -> String {
+        try await withCheckedThrowingContinuation { continuation in
+            _ = provider.loadObject(ofClass: NSURL.self) { item, error in
+                guard let url = item as? URL,
+                      let link = ShareInbox.webURL(url.absoluteString)?.absoluteString else {
+                    continuation.resume(throwing: error ?? AttachmentError.download)
+                    return
+                }
+                guard link.utf8.count <= 1000 else {
+                    continuation.resume(throwing: SIPError.tooLong)
+                    return
+                }
+                continuation.resume(returning: link)
+            }
         }
     }
 

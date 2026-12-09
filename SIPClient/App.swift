@@ -503,9 +503,17 @@ final class PhoneModel: ObservableObject {
                         guard name != ".", name != "..", !name.isEmpty,
                               name == (name as NSString).lastPathComponent else { throw AttachmentError.download }
                         let file = folder.appendingPathComponent(name)
-                        let kind: MediaKind = ShareInbox.isVideo(named: name) ? .file : .image
-                        let media = try DraftMedia.read(file, kind: kind, name: name, copyVideo: false)
-                        guard await send(to: recipient, text: "", media: media, messageID: id) else { return }
+                        if file.pathExtension == ShareInbox.linkExtension {
+                            let text = try String(contentsOf: file, encoding: .utf8)
+                            guard ShareInbox.webURL(text) != nil, text.utf8.count <= 1000 else {
+                                throw AttachmentError.download
+                            }
+                            guard await send(to: recipient, text: text, messageID: id) else { return }
+                        } else {
+                            let kind: MediaKind = ShareInbox.isVideo(named: name) ? .file : .image
+                            let media = try DraftMedia.read(file, kind: kind, name: name, copyVideo: false)
+                            guard await send(to: recipient, text: "", media: media, messageID: id) else { return }
+                        }
                     }
                     job.nextIndex += 1
                     try ShareInbox.saveJob(job, in: folder)
@@ -3731,6 +3739,8 @@ private struct MessageBubble: View {
         VStack(alignment: incoming ? .leading : .trailing, spacing: 3) {
             if let attachment = message.attachment, attachment.kind == .image {
                 imageAttachment(attachment)
+            } else if message.attachment == nil, let url = WebLinkCard.firstURL(in: message.text) {
+                withMessageMenu(WebLinkCard(url: url, message: message.text))
             } else {
                 withMessageMenu(
                     otherContent

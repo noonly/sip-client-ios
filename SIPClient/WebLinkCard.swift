@@ -1,0 +1,247 @@
+import AVFoundation
+import ImageIO
+import SwiftUI
+import UIKit
+
+struct WebLinkCard: View {
+    let url: URL
+    let message: String
+    @State private var metadata: WebLinkMetadata?
+
+    private static let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
+
+    static func firstURL(in text: String) -> URL? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.contains(where: \.isWhitespace), let url = ShareInbox.webURL(trimmed) { return url }
+        let range = NSRange(text.startIndex..<text.endIndex, in: text)
+        return detector?.matches(in: text, range: range).lazy.compactMap {
+            $0.url.flatMap { ShareInbox.webURL($0.absoluteString) }
+        }.first
+    }
+
+    private var isVideo: Bool { metadata?.isVideo == true || WebLinkMetadata.isDirectVideo(url) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
+            if ShareInbox.webURL(trimmed)?.absoluteString != url.absoluteString {
+                Text(message)
+                    .padding(.horizontal, 10)
+                    .padding(.top, 7)
+            }
+            Link(destination: url) {
+                VStack(alignment: .leading, spacing: 0) {
+                    if let image = metadata?.image {
+                        Image(uiImage: image)
+                            .resizable()
+                            .scaledToFill()
+                            .frame(width: 242, height: 132)
+                            .clipped()
+                            .overlay {
+                                if isVideo {
+                                    Image(systemName: "play.fill")
+                                        .foregroundStyle(.white)
+                                        .frame(width: 38, height: 38)
+                                        .background(.black.opacity(0.7), in: .circle)
+                                }
+                            }
+                    }
+                    VStack(alignment: .leading, spacing: 4) {
+                        Label(metadata?.title ?? url.host ?? url.absoluteString,
+                              systemImage: isVideo ? "play.rectangle" : "link")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.primary)
+                            .lineLimit(2)
+                        if let description = metadata?.description {
+                            Text(description).font(.footnote).foregroundStyle(.secondary).lineLimit(3)
+                        }
+                        Text(url.host ?? url.absoluteString)
+                            .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+        }
+        .frame(width: 242, alignment: .leading)
+        .background(Color(uiColor: .secondarySystemBackground))
+        .clipShape(.rect(cornerRadius: 12))
+        .task(id: url) {
+            metadata = await WebLinkMetadata.preview(for: url)
+        }
+    }
+}
+
+@MainActor
+private final class WebLinkMetadata {
+    let title: String?
+    let description: String?
+    let image: UIImage?
+    let isVideo: Bool
+
+    private static let cache: NSCache<NSURL, WebLinkMetadata> = {
+        let cache = NSCache<NSURL, WebLinkMetadata>()
+        cache.countLimit = 80
+        cache.totalCostLimit = 20 * 1024 * 1024
+        return cache
+    }()
+
+    private static let session: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.httpShouldSetCookies = false
+        config.httpCookieStorage = nil
+        config.urlCredentialStorage = nil
+        config.urlCache = nil
+        config.timeoutIntervalForRequest = 8
+        config.timeoutIntervalForResource = 12
+        return URLSession(configuration: config, delegate: WebPreviewRedirects(), delegateQueue: nil)
+    }()
+
+    private init(title: String?, description: String? = nil, image: UIImage?, isVideo: Bool) {
+        self.title = title
+        self.description = description
+        self.image = image
+        self.isVideo = isVideo
+    }
+
+    nonisolated static func isDirectVideo(_ url: URL) -> Bool {
+        ["mp4", "m4v", "mov", "m3u8"].contains(url.pathExtension.lowercased())
+    }
+
+    static func preview(for url: URL) async -> WebLinkMetadata? {
+        guard WebPreviewRedirects.allows(url) else { return nil }
+        let key = url as NSURL
+        if let metadata = cache.object(forKey: key) { return metadata }
+        let metadata: WebLinkMetadata
+        if isDirectVideo(url) {
+            let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
+            generator.appliesPreferredTrackTransform = true
+            generator.maximumSize = CGSize(width: 484, height: 300)
+            let image = try? await generator.image(at: .zero).image
+            metadata = .init(title: url.lastPathComponent, image: image.map { UIImage(cgImage: $0) }, isVideo: true)
+        } else {
+            guard let (data, pageURL) = try? await fetch(url, limit: 256 * 1024, mimePrefix: "text/html"),
+                  !Task.isCancelled else { return nil }
+            let html = String(decoding: data, as: UTF8.self)
+            let tags = PageMetadata(html: html)
+            let poster = tags.values["og:image:secure_url"] ?? tags.values["og:image"] ?? tags.values["twitter:image"]
+            var image: UIImage?
+            if let poster, let url = URL(string: poster, relativeTo: pageURL)?.absoluteURL,
+               let (bytes, _) = try? await fetch(url, limit: 1024 * 1024, mimePrefix: "image/") {
+                let frame = await Task.detached(priority: .utility) {
+                    let settings = [
+                        kCGImageSourceCreateThumbnailFromImageAlways: true,
+                        kCGImageSourceCreateThumbnailWithTransform: true,
+                        kCGImageSourceThumbnailMaxPixelSize: 484
+                    ] as CFDictionary
+                    return CGImageSourceCreateWithData(bytes as CFData, nil).flatMap {
+                        CGImageSourceCreateThumbnailAtIndex($0, 0, settings)
+                    }
+                }.value
+                image = frame.map { UIImage(cgImage: $0) }
+            }
+            metadata = .init(title: tags.values["og:title"] ?? tags.values["twitter:title"] ?? tags.title,
+                             description: tags.values["og:description"] ?? tags.values["description"]
+                                ?? tags.values["twitter:description"],
+                             image: image,
+                             isVideo: tags.values["og:type"]?.hasPrefix("video") == true
+                                || tags.values["og:video"] != nil || tags.values["twitter:player"] != nil)
+        }
+        if !Task.isCancelled {
+            let frame = metadata.image?.cgImage
+            cache.setObject(metadata, forKey: key, cost: (frame?.bytesPerRow ?? 0) * (frame?.height ?? 0))
+        }
+        return metadata
+    }
+
+    private static func fetch(_ url: URL, limit: Int, mimePrefix: String) async throws -> (Data, URL) {
+        guard WebPreviewRedirects.allows(url) else { throw URLError(.unsupportedURL) }
+        let (bytes, response) = try await session.bytes(from: url)
+        defer { bytes.task.cancel() }
+        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+              let location = http.url, http.mimeType?.hasPrefix(mimePrefix) == true else {
+            throw URLError(.badServerResponse)
+        }
+        var data = Data()
+        for try await byte in bytes {
+            data.append(byte)
+            if data.count == limit { break }
+        }
+        return (data, location)
+    }
+}
+
+private final class WebPreviewRedirects: NSObject, URLSessionTaskDelegate {
+    static func allows(_ url: URL) -> Bool {
+        guard let validated = ShareInbox.webURL(url.absoluteString), validated.scheme?.lowercased() == "https",
+              validated.port == nil || validated.port == 443,
+              let host = validated.host?.lowercased(),
+              let suffix = host.split(separator: ".").last,
+              host.contains("."), !host.hasSuffix("."), !["localhost", "local", "internal", "test", "lan"].contains(suffix),
+              suffix.contains(where: \.isLetter) else { return false }
+        return true
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+        completionHandler(request.url.map(Self.allows) == true ? request : nil)
+    }
+}
+
+private struct PageMetadata {
+    private static let meta = try? NSRegularExpression(pattern: #"<meta\b[^>]*>"#, options: .caseInsensitive)
+    private static let attribute = try? NSRegularExpression(pattern: #"([\w:.-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))"#)
+    private static let titleTag = try? NSRegularExpression(pattern: #"<title\b[^>]*>(.*?)</title\s*>"#,
+                                                          options: [.caseInsensitive, .dotMatchesLineSeparators])
+    private static let entity = try? NSRegularExpression(pattern: #"&(#(?:x[0-9a-f]+|[0-9]+)|amp|quot|apos|lt|gt|nbsp);"#,
+                                                        options: .caseInsensitive)
+    var values: [String: String] = [:]
+    let title: String?
+
+    init(html: String) {
+        let range = NSRange(html.startIndex..<html.endIndex, in: html)
+        for match in Self.meta?.matches(in: html, range: range) ?? [] {
+            guard let tagRange = Range(match.range, in: html) else { continue }
+            let tag = String(html[tagRange])
+            let tagBounds = NSRange(tag.startIndex..<tag.endIndex, in: tag)
+            var attributes: [String: String] = [:]
+            for attribute in Self.attribute?.matches(in: tag, range: tagBounds) ?? [] {
+                guard let name = Range(attribute.range(at: 1), in: tag),
+                      let value = (2...4).compactMap({ Range(attribute.range(at: $0), in: tag) }).first else { continue }
+                attributes[tag[name].lowercased()] = Self.clean(String(tag[value]))
+            }
+            if let name = (attributes["property"] ?? attributes["name"])?.lowercased(),
+               let content = attributes["content"], !content.isEmpty, values[name] == nil {
+                values[name] = content
+            }
+        }
+        if let match = Self.titleTag?.firstMatch(in: html, range: range),
+           let titleRange = Range(match.range(at: 1), in: html) {
+            title = Self.clean(String(html[titleRange]))
+        } else {
+            title = nil
+        }
+    }
+
+    private static func clean(_ text: String) -> String {
+        let value = NSMutableString(string: text)
+        let matches = entity?.matches(in: text, range: NSRange(text.startIndex..<text.endIndex, in: text)) ?? []
+        let named = ["amp": "&", "quot": "\"","apos": "'", "lt": "<", "gt": ">", "nbsp": " "]
+        for match in matches.reversed() {
+            guard let range = Range(match.range(at: 1), in: text) else { continue }
+            let entity = text[range].lowercased()
+            let replacement: String?
+            if entity.hasPrefix("#") {
+                let hex = entity.hasPrefix("#x")
+                replacement = UInt32(entity.dropFirst(hex ? 2 : 1), radix: hex ? 16 : 10)
+                    .flatMap(UnicodeScalar.init).map(String.init)
+            } else {
+                replacement = named[entity]
+            }
+            if let replacement { value.replaceCharacters(in: match.range, with: replacement) }
+        }
+        return (value as String).split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    }
+}
