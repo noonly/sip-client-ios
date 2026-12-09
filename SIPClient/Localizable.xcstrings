@@ -1067,43 +1067,43 @@
         }
       }
     },
-    "附件统计包含这台设备上各账号的本机副本。聊天记录统计当前账号。": {
+    "聊天记录包含当前账号消息、缩略图及本机原附件。附件也计入各缓存分类。": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Attachments include local copies for all accounts on this device. Chat history covers the current account."
+            "value": "Chat history includes messages, thumbnails, and local original attachments for the current account. Attachments also appear in their cache categories."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "添付項目はこの端末の全アカウントのローカルコピーを含みます。チャット履歴は現在のアカウントのみです。"
+            "value": "チャット履歴の容量には、現在のアカウントのメッセージ、サムネイル、端末にある元の添付ファイルが含まれます。添付ファイルは各キャッシュ項目にも含まれます。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "附件統計包含這台裝置上各帳號的本機副本。聊天記錄統計目前帳號。"
+            "value": "聊天記錄包含目前帳號的訊息、縮圖和本機原附件。附件也計入各快取分類。"
           }
         },
         "vi": {
           "stringUnit": {
             "state": "translated",
-            "value": "Tệp đính kèm gồm bản sao cục bộ của mọi tài khoản trên thiết bị. Lịch sử trò chuyện chỉ tính tài khoản hiện tại."
+            "value": "Lịch sử gồm tin nhắn, ảnh thu nhỏ và tệp đính kèm gốc lưu trên thiết bị của tài khoản hiện tại. Tệp đính kèm cũng được tính trong từng mục bộ nhớ đệm."
           }
         },
         "my": {
           "stringUnit": {
             "state": "translated",
-            "value": "ပူးတွဲဖိုင်များတွင် ဤစက်ရှိ အကောင့်အားလုံး၏ မိတ္တူများ ပါဝင်သည်။ စကားဝိုင်းမှတ်တမ်းမှာ လက်ရှိအကောင့်အတွက် ဖြစ်သည်။"
+            "value": "စကားဝိုင်းမှတ်တမ်းတွင် လက်ရှိအကောင့်၏ မက်ဆေ့ချ်၊ ပုံငယ်နှင့် စက်တွင်း မူရင်းပူးတွဲဖိုင်များ ပါဝင်သည်။ ပူးတွဲဖိုင်များကို သက်ဆိုင်ရာ ကက်ရှ်အမျိုးအစားတွင်လည်း ထည့်တွက်သည်။"
           }
         },
         "ne": {
           "stringUnit": {
             "state": "translated",
-            "value": "संलग्नकमा यस डिभाइसका सबै खाताका स्थानीय प्रतिलिपि समावेश छन्। कुराकानी इतिहास हालको खाताको हो।"
+            "value": "कुराकानी इतिहासमा हालको खाताका सन्देश, थम्बनेल र स्थानीय मूल संलग्नक पर्छन्। संलग्नकहरू सम्बन्धित क्यास वर्गमा पनि गनिन्छन्।"
           }
         }
       }
