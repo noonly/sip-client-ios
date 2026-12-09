@@ -355,7 +355,9 @@ final class PhoneModel: ObservableObject {
         let state = message.delivery == .read ? "Read" : "Delivered"
         voice.logActivity("MESSAGE Incoming id=\(logID) type=\(messageType) from=\(sender) to=\(account.user) state=\(state)")
         save(message, for: account)
-        NotificationPreferences.receivedMessage(id: message.id, duringCall: voice.phase.active)
+        if !NotificationPreferences.conversationIsMuted(account: account, recipient: sender) {
+            NotificationPreferences.receivedMessage(id: message.id, duringCall: voice.phase.active)
+        }
         flushReceipts()
     }
 
@@ -1886,6 +1888,7 @@ struct Conversation: View {
     let dial: (String) -> Void
     let openMessages: (String) -> Void
     @State private var showingContactDetails = false
+    @State private var showingConversationSettings = false
     @Environment(\.scenePhase) private var scenePhase
     @State private var draft = ""
     @FocusState private var composerFocused: Bool
@@ -2218,6 +2221,20 @@ struct Conversation: View {
                 .accessibilityHint(AppLanguage.text("好友详情"))
             }
         }
+        .toolbar {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                Button { dial(recipient) } label: {
+                    Label(AppLanguage.text("通话"), systemImage: "phone")
+                }
+                .disabled(model.voice.phase != .idle || !VoiceCall.canDial(recipient))
+                Button { showingConversationSettings = true } label: {
+                    Label(AppLanguage.text("聊天设置"), systemImage: "line.3.horizontal")
+                }
+            }
+        }
+        .navigationDestination(isPresented: $showingConversationSettings) {
+            ConversationSettingsPage(model: model, recipient: recipient)
+        }
         .navigationDestination(isPresented: $showingContactDetails) {
             ContactDetails(id: contact?.id, fallbackRecipient: recipient, account: model.account, dial: dial) { number in
                 showingContactDetails = false
@@ -2370,6 +2387,211 @@ struct Conversation: View {
                 else if draft == original { draft = "" }
             }
         }
+    }
+}
+
+private struct ConversationSettingsPage: View {
+    @ObservedObject var model: PhoneModel
+    let recipient: String
+    @AppStorage(SIPContact.storageKey) private var savedContacts = Data()
+    @State private var editing: SIPContact?
+    @State private var confirmingRemoval = false
+
+    private var contact: SIPContact? {
+        SIPContact.byRecipient(savedContacts, account: model.account)[recipient]
+    }
+
+    private var media: [OutgoingMessage] {
+        model.history.filter { $0.recipient == recipient && $0.hasVisualPreview }
+    }
+
+    var body: some View {
+        let previews = media
+        Form {
+            Section {
+                if let contact {
+                    Button(role: .destructive) {
+                        confirmingRemoval = true
+                    } label: {
+                        Label(AppLanguage.text("删除好友"), systemImage: "person.badge.minus")
+                    }
+                    .confirmationDialog(AppLanguage.text("删除好友"), isPresented: $confirmingRemoval,
+                                        titleVisibility: .visible) {
+                        Button(AppLanguage.text("删除好友"), role: .destructive) {
+                            let remaining = SIPContact.load(savedContacts).filter { $0.id != contact.id }
+                            if let data = try? JSONEncoder().encode(remaining) { savedContacts = data }
+                        }
+                    }
+                } else if let account = model.account {
+                    Button {
+                        var draft = SIPContact()
+                        let port = account.port == 5060 ? "" : ":\(account.port)"
+                        draft.address = "sip:\(recipient)@\(account.host)\(port)"
+                        editing = draft
+                    } label: {
+                        Label(AppLanguage.text("添加好友"), systemImage: "person.badge.plus")
+                    }
+                }
+                if let account = model.account {
+                    ConversationReminderToggle(key: NotificationPreferences.conversationMutedKey(
+                        account: account, recipient: recipient
+                    ))
+                }
+            }
+            Section {
+                NavigationLink {
+                    ConversationMediaPage(model: model, recipient: recipient,
+                                          peerName: contact?.displayName(fallback: recipient) ?? recipient)
+                } label: {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(AppLanguage.text("图片和视频"))
+                        if !previews.isEmpty {
+                            HStack(spacing: 5) {
+                                ForEach(Array(previews.prefix(4))) { item in
+                                    ConversationMediaThumbnail(model: model, message: item)
+                                        .frame(maxWidth: 64)
+                                        .accessibilityHidden(true)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .navigationTitle(AppLanguage.text("聊天设置"))
+        .navigationBarTitleDisplayMode(.inline)
+        .navigationDestination(item: $editing) { draft in
+            ContactEditor(draft: draft, existing: false) { updated in
+                guard let data = SIPContact.saving(updated, in: savedContacts) else { return false }
+                savedContacts = data
+                return true
+            }
+        }
+    }
+}
+
+private struct ConversationReminderToggle: View {
+    @AppStorage private var muted: Bool
+
+    init(key: String) {
+        _muted = AppStorage(wrappedValue: false, key)
+    }
+
+    var body: some View {
+        Toggle(isOn: Binding(get: { !muted }, set: { muted = !$0 })) {
+            Label(AppLanguage.text("消息提醒"), systemImage: "bell")
+        }
+    }
+}
+
+private struct ConversationMediaPage: View {
+    @ObservedObject var model: PhoneModel
+    let recipient: String
+    let peerName: String
+    @State private var gallery: ChatImageGallery.Selection?
+
+    var body: some View {
+        let media = model.history.filter { $0.recipient == recipient && $0.hasVisualPreview }
+        let calendar = Calendar.current
+        let groups = Dictionary(grouping: media) { calendar.startOfDay(for: $0.sentAt) }
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 14, pinnedViews: [.sectionHeaders]) {
+                ForEach(groups.keys.sorted(by: >), id: \.self) { day in
+                    Section {
+                        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 4), count: 3), spacing: 4) {
+                            ForEach(groups[day] ?? []) { item in
+                                Button {
+                                    let cached = MessageBubble.cachedThumbnail(for: item.id, account: model.account)
+                                    gallery = .init(id: item.id, media: Array(media.reversed()), thumbnail: cached)
+                                } label: {
+                                    ConversationMediaThumbnail(model: model, message: item)
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel(item.attachment?.name ?? AppLanguage.text("图片和视频"))
+                                .accessibilityValue(item.sentAt.shortCommunicationTime)
+                            }
+                        }
+                    } header: {
+                        Text(day.formatted(.dateTime.year().month().day().locale(AppLanguage.formattingLocale)))
+                            .font(.headline)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.vertical, 7)
+                            .background(.background)
+                    }
+                }
+            }
+            .padding(.horizontal)
+        }
+        .overlay {
+            if media.isEmpty {
+                ContentUnavailableView(AppLanguage.text("暂无图片或视频"), systemImage: "photo.on.rectangle")
+            }
+        }
+        .navigationTitle(AppLanguage.text("图片和视频"))
+        .navigationBarTitleDisplayMode(.inline)
+        .fullScreenCover(item: $gallery) { selection in
+            ChatImageGallery(model: model, selection: selection, peerName: peerName) { gallery = nil }
+        }
+    }
+}
+
+private struct ConversationMediaThumbnail: View {
+    let model: PhoneModel
+    let message: OutgoingMessage
+    @State private var image: UIImage?
+
+    var body: some View {
+        let video = message.attachment?.isVideo == true
+        Color(uiColor: .secondarySystemBackground)
+            .aspectRatio(1, contentMode: .fit)
+            .overlay {
+                GeometryReader { geometry in
+                    if let preview = image ?? MessageBubble.cachedThumbnail(for: message.id, account: model.account) {
+                        Image(uiImage: preview)
+                            .resizable()
+                            .scaledToFill()
+                            .frame(width: geometry.size.width, height: geometry.size.height)
+                            .clipped()
+                    } else {
+                        Image(systemName: video ? "video" : "photo")
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
+                }
+            }
+            .overlay(alignment: .bottomTrailing) {
+                if video {
+                    Image(systemName: "play.fill")
+                        .font(.caption2)
+                        .foregroundStyle(.white)
+                        .padding(5)
+                        .background(.black.opacity(0.65), in: .circle)
+                        .padding(4)
+                }
+            }
+            .clipShape(.rect(cornerRadius: 5))
+            .task(id: message.id) {
+                guard MessageBubble.cachedThumbnail(for: message.id, account: model.account) == nil,
+                      let attachment = message.attachment else { return }
+                if !video, let cached = ChatImageThumbnails.image(for: attachment.url.lastPathComponent) {
+                    image = cached
+                    return
+                }
+                guard let service = model.attachmentService,
+                      let file = try? await service.file(attachment, outgoing: message.incoming != true),
+                      !Task.isCancelled else { return }
+                if video {
+                    let generator = AVAssetImageGenerator(asset: AVURLAsset(url: file))
+                    generator.appliesPreferredTrackTransform = true
+                    generator.maximumSize = CGSize(width: 360, height: 360)
+                    if let frame = try? await generator.image(at: .zero).image, !Task.isCancelled {
+                        image = UIImage(cgImage: frame)
+                    }
+                } else {
+                    let thumbnail = await Task.detached(priority: .utility) { chatPhotoImage(file, maxPixels: 360) }.value
+                    if !Task.isCancelled { image = thumbnail }
+                }
+            }
     }
 }
 

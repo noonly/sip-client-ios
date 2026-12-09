@@ -59,6 +59,14 @@ enum NotificationPreferences {
         AudioServicesPlaySystemSound(id)
     }
 
+    static func conversationMutedKey(account: SIPAccount, recipient: String) -> String {
+        "conversation-muted.\(account.user)@\(account.host.lowercased()):\(account.port)/\(recipient)"
+    }
+
+    static func conversationIsMuted(account: SIPAccount, recipient: String) -> Bool {
+        UserDefaults.standard.bool(forKey: conversationMutedKey(account: account, recipient: recipient))
+    }
+
     static func receivedMessage(id: UUID, duringCall: Bool) {
         let messageTone = tone(messageToneKey)
         if UIApplication.shared.applicationState == .active {
