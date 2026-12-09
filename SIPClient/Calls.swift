@@ -267,6 +267,9 @@ final class VoiceCall: NSObject, ObservableObject {
     @Published private(set) var phase: Phase = .idle {
         didSet {
             if phase != .incoming {
+                if oldValue == .incoming, let incomingRangAt {
+                    incomingRingingDuration = incomingRangAt.duration(to: .now)
+                }
                 fallbackRingtone?.cancel()
                 fallbackRingtone = nil
             }
@@ -323,6 +326,7 @@ final class VoiceCall: NSObject, ObservableObject {
     private var connectedAt: ContinuousClock.Instant?
     private var userHungUpBeforeAnswer = false
     private var incomingRangAt: ContinuousClock.Instant?
+    private var incomingRingingDuration: Duration?
     private var hangUpsByCallID: [String: Bool] = [:]
     private var seenMissedCallIDs: Set<String> = []
     private var missedCallsBadgeKey: String?
@@ -956,7 +960,7 @@ final class VoiceCall: NSObject, ObservableObject {
         let unanswered = incoming && connectedAt == nil
         let replyRecipient = unanswered && call != nil ? call?.remoteAddress?.username : nil
         let userDeclined = userHungUpBeforeAnswer
-        let ringingDuration = incomingRangAt.map { $0.duration(to: .now) }
+        let ringingDuration = incomingRingingDuration ?? incomingRangAt.map { $0.duration(to: .now) }
         let dismissUnansweredIncoming = unanswered && (self.phase == .incoming || phase == .ended)
         let defaultReason: CXCallEndedReason = phase == .failed ? .failed : unanswered ? .unanswered : .remoteEnded
         endSystemCall(reason: systemReason ?? defaultReason)
@@ -983,6 +987,7 @@ final class VoiceCall: NSObject, ObservableObject {
         connectedAt = nil
         userHungUpBeforeAnswer = false
         incomingRangAt = nil
+        incomingRingingDuration = nil
         if audioActive {
             try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
             audioActive = false
