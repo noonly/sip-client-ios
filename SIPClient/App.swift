@@ -2101,20 +2101,32 @@ struct Conversation: View {
                         }
                         .accessibilityLabel(showingEmoji ? AppLanguage.text("收起表情") : AppLanguage.text("选择表情"))
 
-                        TextField(AppLanguage.text("输入消息"), text: $draft, axis: .vertical)
-                            .focused($composerFocused)
-                            .lineLimit(1...5)
-                            .textFieldStyle(.roundedBorder)
-                            .padding(.vertical, 6)
+                        HStack(alignment: .bottom, spacing: 0) {
+                            TextField(AppLanguage.text("输入消息"), text: $draft, axis: .vertical)
+                                .focused($composerFocused)
+                                .lineLimit(1...5)
+                                .textFieldStyle(.plain)
+                                .padding(.leading, 14)
+                                .padding(.vertical, 12)
+                                .frame(maxWidth: .infinity, minHeight: 48)
 
-                        Button(action: beginRecording) {
-                            Image(systemName: "mic")
-                                .font(.title3)
-                                .frame(width: 36, height: 44)
+                            Button(action: beginRecording) {
+                                Image(systemName: "mic")
+                                    .font(.title3)
+                                    .frame(width: 44, height: 48)
+                                    .contentShape(Rectangle())
+                            }
+                            .accessibilityLabel(AppLanguage.text("录制语音"))
+                            .disabled(model.sending || loadingMedia || startingRecorder ||
+                                      pendingMedia != nil || model.voice.phase.active)
                         }
-                        .accessibilityLabel(AppLanguage.text("录制语音"))
-                        .disabled(model.sending || loadingMedia || startingRecorder ||
-                                  pendingMedia != nil || model.voice.phase.active)
+                        .background(Color(uiColor: .secondarySystemBackground),
+                                    in: RoundedRectangle(cornerRadius: 20))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 20)
+                                .strokeBorder(Color(uiColor: .separator).opacity(0.55))
+                                .allowsHitTesting(false)
+                        }
 
                         Button(action: send) {
                             Image(systemName: "arrow.up.circle.fill")
