@@ -3785,36 +3785,34 @@ private struct MessageBubble: View {
             }
     }
 
+    @ViewBuilder
     private func imageAttachment(_ attachment: ChatAttachment) -> some View {
-        ZStack(alignment: incoming ? .leading : .trailing) {
-            if let thumbnail = thumbnail ?? Self.thumbnailCache.object(forKey: thumbnailKey),
-               thumbnail.size.width > 0, thumbnail.size.height > 0 {
-                let scale = 220 / max(thumbnail.size.width, thumbnail.size.height)
-                withMessageMenu(
-                    Button { openGallery(thumbnail) } label: {
-                        Image(uiImage: thumbnail)
-                            .resizable()
-                            .frame(width: thumbnail.size.width * scale, height: thumbnail.size.height * scale)
-                            .clipShape(.rect(cornerRadius: 8))
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(attachment.name)
-                )
-            } else if imageUnavailable {
-                withMessageMenu(
-                    Button { thumbnailRetry += 1 } label: {
-                        Label(attachment.name, systemImage: "arrow.clockwise")
-                            .lineLimit(2)
-                    }
-                    .buttonStyle(.plain)
-                )
-                .frame(maxWidth: .infinity)
-            } else {
-                withMessageMenu(ProgressView().padding(12))
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-            }
+        if let thumbnail = thumbnail ?? Self.thumbnailCache.object(forKey: thumbnailKey),
+           thumbnail.size.width > 0, thumbnail.size.height > 0 {
+            let scale = 220 / max(thumbnail.size.width, thumbnail.size.height)
+            withMessageMenu(
+                Button { openGallery(thumbnail) } label: {
+                    Image(uiImage: thumbnail)
+                        .resizable()
+                        .frame(width: thumbnail.size.width * scale, height: thumbnail.size.height * scale)
+                        .clipShape(.rect(cornerRadius: 8))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(attachment.name)
+            )
+        } else if imageUnavailable {
+            withMessageMenu(
+                Button { thumbnailRetry += 1 } label: {
+                    Label(attachment.name, systemImage: "arrow.clockwise")
+                        .lineLimit(2)
+                }
+                .buttonStyle(.plain)
+                .padding(12)
+            )
+        } else {
+            withMessageMenu(ProgressView().padding(12))
+                .frame(width: 220, height: 220)
         }
-        .frame(width: 220, height: 220, alignment: incoming ? .leading : .trailing)
     }
 
     private func videoAttachment(_ attachment: ChatAttachment) -> some View {
