@@ -164,7 +164,15 @@ struct AttachmentService {
 
     private func saveOutgoing(id: String, name: String, kind: MediaKind,
                               data: Data = Data(), file: URL? = nil) throws -> ChatAttachment {
-        let safeName = String((name as NSString).lastPathComponent.prefix(55))
+        let filename = (name as NSString).lastPathComponent
+        let safeName: String
+        if kind == .file, ShareInbox.isVideo(named: filename) {
+            let suffix = "." + (filename as NSString).pathExtension
+            let stem = (filename as NSString).deletingPathExtension
+            safeName = String(stem.prefix(max(1, 55 - suffix.count))) + suffix
+        } else {
+            safeName = String(filename.prefix(55))
+        }
         let duration = kind == .voice ? try? AVAudioPlayer(data: data).duration : nil
         let attachment = ChatAttachment(kind: kind, name: safeName,
                                         url: Self.base.appendingPathComponent("files").appendingPathComponent(id),
