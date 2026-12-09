@@ -11,15 +11,18 @@ final class ShareViewController: UIViewController {
         super.viewDidLoad()
         view.backgroundColor = .systemBackground
         preferredContentSize = CGSize(width: 360, height: 520)
-        let providers = (extensionContext?.inputItems as? [NSExtensionItem] ?? [])
-            .flatMap { $0.attachments ?? [] }
+        let items = extensionContext?.inputItems as? [NSExtensionItem] ?? []
+        let providers = items.flatMap { $0.attachments ?? [] }
             .filter {
                 $0.hasItemConformingToTypeIdentifier(UTType.image.identifier) ||
                 $0.hasItemConformingToTypeIdentifier(UTType.movie.identifier) ||
-                $0.hasItemConformingToTypeIdentifier(UTType.url.identifier)
+                $0.hasItemConformingToTypeIdentifier(UTType.url.identifier) ||
+                $0.hasItemConformingToTypeIdentifier(UTType.text.identifier)
             }
+        let fallbackText = items.compactMap { $0.attributedContentText?.string }
+            .filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
         let snapshot = ShareInbox.currentSession()
-        let content = MediaShareForm(providers: providers, snapshot: snapshot) { [weak self] in
+        let content = MediaShareForm(providers: providers, fallbackText: fallbackText, snapshot: snapshot) { [weak self] in
             self?.extensionContext?.completeRequest(returningItems: nil)
         }
         let host = UIHostingController(rootView: content)
@@ -38,6 +41,7 @@ final class ShareViewController: UIViewController {
 
 private struct MediaShareForm: View {
     let providers: [NSItemProvider]
+    let fallbackText: [String]
     let snapshot: ShareInbox.Session?
     let close: () -> Void
 
@@ -88,7 +92,7 @@ private struct MediaShareForm: View {
                 }
             }
             .disabled(sending)
-            .navigationTitle("Share Media and Links")
+            .navigationTitle("Share to Crocodile Call")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 if queued {
@@ -107,7 +111,7 @@ private struct MediaShareForm: View {
                             Task { await queueMedia(for: recipients) }
                         }
                         .disabled(sending || snapshot == nil || selected.isEmpty ||
-                                  !(1...10).contains(providers.count))
+                                  providers.count > 10 || (providers.isEmpty && fallbackText.isEmpty))
                     }
                 }
             }
@@ -159,16 +163,19 @@ private struct MediaShareForm: View {
             let staging = try ShareInbox.stageJob()
             defer { try? FileManager.default.removeItem(at: staging) }
             var names: [String] = []
+            var sharedText: [String] = []
             for (index, provider) in providers.enumerated() {
                 let file: URL
                 if provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) ||
                     provider.hasItemConformingToTypeIdentifier(UTType.movie.identifier) {
                     file = try await stageMedia(provider, index: index, in: staging)
                 } else {
-                    let link = try await webLink(from: provider)
-                    file = staging.appendingPathComponent("Link-\(index + 1)")
-                        .appendingPathExtension(ShareInbox.linkExtension)
-                    try Data(link.utf8).write(to: file, options: [.atomic, .completeFileProtection])
+                    do {
+                        sharedText.append(try await message(from: provider))
+                    } catch {
+                        guard !fallbackText.isEmpty else { throw error }
+                    }
+                    continue
                 }
                 if ShareInbox.isVideo(named: file.lastPathComponent) {
                     let tracks = try await AVURLAsset(url: file).loadTracks(withMediaType: .video)
@@ -176,6 +183,25 @@ private struct MediaShareForm: View {
                 }
                 names.append(file.lastPathComponent)
             }
+            if sharedText.isEmpty {
+                sharedText = fallbackText
+            } else {
+                let links = sharedText.filter { ShareInbox.webURL($0) != nil }
+                sharedText += fallbackText.filter { text in links.contains { text.contains($0) } }
+            }
+            // Some providers include the same URL both on its own and within the share text.
+            let messages = try sharedText.map(ShareInbox.messageText)
+            var stagedText = Set<String>()
+            for text in messages where stagedText.insert(text).inserted {
+                if ShareInbox.webURL(text) != nil,
+                   messages.contains(where: { $0 != text && $0.contains(text) }) { continue }
+                guard names.count < 10 else { throw AttachmentError.download }
+                let file = staging.appendingPathComponent("Text-\(names.count + 1)")
+                    .appendingPathExtension(ShareInbox.textExtension)
+                try Data(text.utf8).write(to: file, options: [.atomic, .completeFileProtection])
+                names.append(file.lastPathComponent)
+            }
+            guard !names.isEmpty else { throw AttachmentError.download }
             guard ShareInbox.currentSession()?.key == snapshot.key else { throw CancellationError() }
             try ShareInbox.commitJob(in: staging, accountKey: snapshot.key, recipients: recipients, photos: names)
             queued = true
@@ -184,7 +210,22 @@ private struct MediaShareForm: View {
         }
     }
 
-    private func webLink(from provider: NSItemProvider) async throws -> String {
+    private func message(from provider: NSItemProvider) async throws -> String {
+        var text: String?
+        if provider.hasItemConformingToTypeIdentifier(UTType.text.identifier) {
+            text = try? await loadString(from: provider).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        if let text, !text.isEmpty {
+            if provider.hasItemConformingToTypeIdentifier(UTType.url.identifier),
+               let link = try? await loadLink(from: provider), !text.contains(link) {
+                return text + "\n" + link
+            }
+            return text
+        }
+        return try await loadLink(from: provider)
+    }
+
+    private func loadLink(from provider: NSItemProvider) async throws -> String {
         try await withCheckedThrowingContinuation { continuation in
             _ = provider.loadObject(ofClass: NSURL.self) { item, error in
                 guard let url = item as? URL,
@@ -192,11 +233,19 @@ private struct MediaShareForm: View {
                     continuation.resume(throwing: error ?? AttachmentError.download)
                     return
                 }
-                guard link.utf8.count <= 1000 else {
-                    continuation.resume(throwing: SIPError.tooLong)
-                    return
-                }
                 continuation.resume(returning: link)
+            }
+        }
+    }
+
+    private func loadString(from provider: NSItemProvider) async throws -> String {
+        try await withCheckedThrowingContinuation { continuation in
+            _ = provider.loadObject(ofClass: NSString.self) { item, error in
+                if let text = item as? String {
+                    continuation.resume(returning: text)
+                } else {
+                    continuation.resume(throwing: error ?? AttachmentError.download)
+                }
             }
         }
     }

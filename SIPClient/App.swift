@@ -530,11 +530,8 @@ final class PhoneModel: ObservableObject {
                         guard name != ".", name != "..", !name.isEmpty,
                               name == (name as NSString).lastPathComponent else { throw AttachmentError.download }
                         let file = folder.appendingPathComponent(name)
-                        if file.pathExtension == ShareInbox.linkExtension {
-                            let text = try String(contentsOf: file, encoding: .utf8)
-                            guard ShareInbox.webURL(text) != nil, text.utf8.count <= 1000 else {
-                                throw AttachmentError.download
-                            }
+                        if [ShareInbox.linkExtension, ShareInbox.textExtension].contains(file.pathExtension) {
+                            let text = try ShareInbox.messageText(String(contentsOf: file, encoding: .utf8))
                             guard await send(to: recipient, text: text, messageID: id) else { return }
                         } else {
                             let kind: MediaKind = ShareInbox.isVideo(named: name) ? .file : .image

@@ -7,6 +7,15 @@ enum ShareInbox {
     static let maxBytes = 10 * 1024 * 1024
     static let maxVideoBytes = 500 * 1024 * 1024
     static let linkExtension = "weblink"
+    static let textExtension = "sharetext"
+    static let maxTextBytes = 1000
+
+    static func messageText(_ value: String) throws -> String {
+        let text = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { throw AttachmentError.download }
+        guard text.utf8.count <= maxTextBytes else { throw SIPError.tooLong }
+        return text
+    }
 
     static func webURL(_ value: String) -> URL? {
         guard let parts = URLComponents(string: value),
