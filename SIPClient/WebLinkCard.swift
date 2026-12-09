@@ -1,4 +1,5 @@
 import AVFoundation
+import CryptoKit
 import ImageIO
 import SwiftUI
 import UIKit
@@ -19,9 +20,9 @@ struct WebLinkCard: View {
         }.first
     }
 
-    private var isVideo: Bool { metadata?.isVideo == true || WebLinkMetadata.isDirectVideo(url) }
-
     var body: some View {
+        let preview = metadata ?? WebLinkMetadata.cached(for: url)
+        let isVideo = preview?.isVideo == true || WebLinkMetadata.isDirectVideo(url)
         VStack(alignment: .leading, spacing: 4) {
             let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
             if ShareInbox.webURL(trimmed)?.absoluteString != url.absoluteString {
@@ -31,7 +32,7 @@ struct WebLinkCard: View {
             }
             Link(destination: url) {
                 VStack(alignment: .leading, spacing: 0) {
-                    if let image = metadata?.image {
+                    if let image = preview?.image {
                         Image(uiImage: image)
                             .resizable()
                             .scaledToFill()
@@ -47,12 +48,12 @@ struct WebLinkCard: View {
                             }
                     }
                     VStack(alignment: .leading, spacing: 4) {
-                        Label(metadata?.title ?? url.host ?? url.absoluteString,
+                        Label(preview?.title ?? url.host ?? url.absoluteString,
                               systemImage: isVideo ? "play.rectangle" : "link")
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(.primary)
                             .lineLimit(2)
-                        if let description = metadata?.description {
+                        if let description = preview?.description {
                             Text(description).font(.footnote).foregroundStyle(.secondary).lineLimit(3)
                         }
                         Text(url.host ?? url.absoluteString)
@@ -69,7 +70,8 @@ struct WebLinkCard: View {
         .background(Color(uiColor: .secondarySystemBackground))
         .clipShape(.rect(cornerRadius: 12))
         .task(id: url) {
-            metadata = await WebLinkMetadata.preview(for: url)
+            let preview = await WebLinkMetadata.preview(for: url)
+            if !Task.isCancelled { metadata = preview }
         }
     }
 }
@@ -80,6 +82,18 @@ private final class WebLinkMetadata {
     let description: String?
     let image: UIImage?
     let isVideo: Bool
+    private let expiresAt: Date?
+
+    private struct Stored: Codable {
+        let title: String?
+        let description: String?
+        let thumbnail: Data?
+        let isVideo: Bool
+        let expiresAt: Date?
+    }
+
+    private static let directory = URL.cachesDirectory.appendingPathComponent("WebLinkPreviews", isDirectory: true)
+    private static var inFlight: [URL: Task<WebLinkMetadata, Never>] = [:]
 
     private static let cache: NSCache<NSURL, WebLinkMetadata> = {
         let cache = NSCache<NSURL, WebLinkMetadata>()
@@ -99,21 +113,83 @@ private final class WebLinkMetadata {
         return URLSession(configuration: config, delegate: WebPreviewRedirects(), delegateQueue: nil)
     }()
 
-    private init(title: String?, description: String? = nil, image: UIImage?, isVideo: Bool) {
+    private init(title: String?, description: String? = nil, image: UIImage?, isVideo: Bool,
+                 expiresAt: Date? = nil) {
         self.title = title
         self.description = description
         self.image = image
         self.isVideo = isVideo
+        self.expiresAt = expiresAt
     }
+
+    private var isCurrent: Bool { expiresAt.map { $0 > .now } ?? true }
 
     nonisolated static func isDirectVideo(_ url: URL) -> Bool {
         ["mp4", "m4v", "mov", "m3u8"].contains(url.pathExtension.lowercased())
     }
 
-    static func preview(for url: URL) async -> WebLinkMetadata? {
+    static func cached(for url: URL) -> WebLinkMetadata? {
         guard WebPreviewRedirects.allows(url) else { return nil }
         let key = url as NSURL
-        if let metadata = cache.object(forKey: key) { return metadata }
+        if let metadata = cache.object(forKey: key), metadata.isCurrent { return metadata }
+        guard let data = try? Data(contentsOf: cacheFile(for: url)),
+              let entry = try? JSONDecoder().decode(Stored.self, from: data) else { return nil }
+        let metadata = WebLinkMetadata(title: entry.title, description: entry.description,
+                                       image: entry.thumbnail.flatMap { UIImage(data: $0) },
+                                       isVideo: entry.isVideo, expiresAt: entry.expiresAt)
+        guard metadata.isCurrent else { return nil }
+        remember(metadata, for: url)
+        return metadata
+    }
+
+    static func preview(for url: URL) async -> WebLinkMetadata? {
+        guard WebPreviewRedirects.allows(url) else { return nil }
+        if let cached = cached(for: url) { return cached }
+        if let pending = inFlight[url] { return await pending.value }
+        let task = Task {
+            let metadata = await fetchPreview(for: url) ?? .init(
+                title: nil, image: nil, isVideo: isDirectVideo(url), expiresAt: .now.addingTimeInterval(3600)
+            )
+            remember(metadata, for: url)
+            save(metadata, for: url)
+            inFlight[url] = nil
+            return metadata
+        }
+        inFlight[url] = task
+        return await task.value
+    }
+
+    private static func cacheFile(for url: URL) -> URL {
+        let digest = SHA256.hash(data: Data(url.absoluteString.utf8))
+        let name = digest.map { String(format: "%02x", $0) }.joined()
+        return directory.appendingPathComponent(name).appendingPathExtension("json")
+    }
+
+    private static func remember(_ metadata: WebLinkMetadata, for url: URL) {
+        let frame = metadata.image?.cgImage
+        cache.setObject(metadata, forKey: url as NSURL, cost: (frame?.bytesPerRow ?? 0) * (frame?.height ?? 0))
+    }
+
+    private static func save(_ metadata: WebLinkMetadata, for url: URL) {
+        let stored = Stored(title: metadata.title, description: metadata.description,
+                            thumbnail: metadata.image?.jpegData(compressionQuality: 0.8),
+                            isVideo: metadata.isVideo, expiresAt: metadata.expiresAt)
+        let manager = FileManager.default
+        do {
+            try manager.createDirectory(at: directory, withIntermediateDirectories: true)
+            try JSONEncoder().encode(stored).write(to: cacheFile(for: url), options: [.atomic, .completeFileProtection])
+            let files = try manager.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.contentModificationDateKey])
+            guard files.count > 200 else { return }
+            let oldest = files.map { file in
+                (file, (try? file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast)
+            }.sorted { $0.1 < $1.1 }
+            for (file, _) in oldest.prefix(files.count - 200) { try? manager.removeItem(at: file) }
+        } catch {
+            // The in-memory cache remains available if the cache directory is unavailable.
+        }
+    }
+
+    private static func fetchPreview(for url: URL) async -> WebLinkMetadata? {
         let metadata: WebLinkMetadata
         if isDirectVideo(url) {
             let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
@@ -148,10 +224,6 @@ private final class WebLinkMetadata {
                              image: image,
                              isVideo: tags.values["og:type"]?.hasPrefix("video") == true
                                 || tags.values["og:video"] != nil || tags.values["twitter:player"] != nil)
-        }
-        if !Task.isCancelled {
-            let frame = metadata.image?.cgImage
-            cache.setObject(metadata, forKey: key, cost: (frame?.bytesPerRow ?? 0) * (frame?.height ?? 0))
         }
         return metadata
     }
