@@ -302,6 +302,7 @@ private struct ChatHistoryStoragePage: View {
         }
         .navigationTitle(AppLanguage.text("聊天记录"))
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar(.hidden, for: .tabBar)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Button(AppLanguage.text(effectiveSelection == all ? "取消全选" : "全选")) {
