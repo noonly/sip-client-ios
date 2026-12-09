@@ -1768,6 +1768,8 @@ struct Conversation: View {
     @State private var showingEmoji = false
     @State private var importingFile = false
     @State private var choosingPhoto = false
+    @State private var showingCamera = false
+    @State private var openingCamera = false
     @State private var pendingMedia: DraftMedia?
     @State private var attachmentPreview: URL?
     @State private var gallery: ChatImageGallery.Selection?
@@ -1980,6 +1982,7 @@ struct Conversation: View {
                         .disabled(model.sending)
                     } else {
                         Menu {
+                            Button(AppLanguage.text("拍照"), systemImage: "camera", action: openCamera)
                             Button(AppLanguage.text("图片"), systemImage: "photo") {
                                 choosingPhoto = true
                             }
@@ -1988,7 +1991,7 @@ struct Conversation: View {
                             Image(systemName: "plus.circle").font(.title2).frame(width: 44, height: 44)
                         }
                         .accessibilityLabel(AppLanguage.text("添加附件"))
-                        .disabled(model.sending || loadingMedia || startingRecorder)
+                        .disabled(model.sending || loadingMedia || startingRecorder || openingCamera)
 
                         Button {
                             showingEmoji.toggle()
@@ -2070,6 +2073,13 @@ struct Conversation: View {
         } message: {
             Text(AppLanguage.text("只有确认对方客户端支持 CPIM 时才启用。否则对方可能看到消息封装内容。"))
         }
+        .fullScreenCover(isPresented: $showingCamera) {
+            ChatCamera { image in
+                showingCamera = false
+                if let image { sendLibraryMedia([.camera(image)]) }
+            }
+            .ignoresSafeArea()
+        }
         .sheet(isPresented: $choosingPhoto) {
             ChatPhotoPicker(canConfigureVideoAudio: { !model.voice.phase.active }) { items in
                 choosingPhoto = false
@@ -2112,6 +2122,28 @@ struct Conversation: View {
         var transaction = Transaction()
         transaction.disablesAnimations = true
         withTransaction(transaction) { gallery = selection }
+    }
+
+    private func openCamera() {
+        guard !openingCamera, !model.sending, !loadingMedia else { return }
+        guard UIImagePickerController.isSourceTypeAvailable(.camera) else {
+            model.error = AppLanguage.text("无法使用相机。")
+            return
+        }
+        openingCamera = true
+        composerFocused = false
+        Task {
+            defer { openingCamera = false }
+            let status = AVCaptureDevice.authorizationStatus(for: .video)
+            let allowed = status == .notDetermined
+                ? await AVCaptureDevice.requestAccess(for: .video)
+                : status == .authorized
+            if allowed {
+                showingCamera = true
+            } else {
+                model.error = AppLanguage.text("请在设置中允许相机权限后再拍照。")
+            }
+        }
     }
 
     private func sendLibraryMedia(_ items: [LibraryMediaSelection]) {
@@ -2246,16 +2278,65 @@ private struct ChatBottomPin: UIViewRepresentable {
     }
 }
 
+private struct ChatCamera: UIViewControllerRepresentable {
+    let finish: (UIImage?) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(finish: finish) }
+
+    func makeUIViewController(context: Context) -> UIImagePickerController {
+        let camera = UIImagePickerController()
+        camera.sourceType = .camera
+        camera.mediaTypes = [UTType.image.identifier]
+        camera.cameraCaptureMode = .photo
+        camera.delegate = context.coordinator
+        return camera
+    }
+
+    func updateUIViewController(_ controller: UIImagePickerController, context: Context) {
+        context.coordinator.finish = finish
+    }
+
+    final class Coordinator: NSObject, UIImagePickerControllerDelegate, UINavigationControllerDelegate {
+        var finish: (UIImage?) -> Void
+
+        init(finish: @escaping (UIImage?) -> Void) { self.finish = finish }
+
+        func imagePickerControllerDidCancel(_ picker: UIImagePickerController) {
+            finish(nil)
+        }
+
+        func imagePickerController(_ picker: UIImagePickerController,
+                                   didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]) {
+            finish(info[.originalImage] as? UIImage)
+        }
+    }
+}
+
 private enum LibraryMediaSelection {
     case asset(PHAsset)
     case provider(NSItemProvider)
+    case camera(UIImage)
 
+    @MainActor
     func media() async throws -> DraftMedia {
         switch self {
         case .asset(let asset):
             return try await ChatPhotoPicker.media(for: asset)
         case .provider(let provider):
             return try await Self.readProvider(provider)
+        case .camera(let image):
+            let longestSide = max(image.size.width, image.size.height)
+            guard longestSide > 0 else { throw AttachmentError.download }
+            let factor = min(1, 2400 / longestSide)
+            let size = CGSize(width: image.size.width * factor, height: image.size.height * factor)
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = 1
+            let renderer = UIGraphicsImageRenderer(size: size, format: format)
+            let data = renderer.jpegData(withCompressionQuality: 0.86) { _ in
+                image.draw(in: CGRect(origin: .zero, size: size))
+            }
+            guard (1...AttachmentService.maxSize).contains(data.count) else { throw AttachmentError.size }
+            return DraftMedia(name: AppLanguage.text("图片") + ".jpg", kind: .image, data: data)
         }
     }
 
