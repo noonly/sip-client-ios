@@ -1,6 +1,88 @@
 {
   "sourceLanguage" : "zh-Hans",
   "strings" : {
+    "删除消息": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Delete Message"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "メッセージを削除"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "刪除訊息"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Xóa tin nhắn"
+          }
+        },
+        "my": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "မက်ဆေ့ချ် ဖျက်ရန်"
+          }
+        },
+        "ne": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "सन्देश मेटाउनुहोस्"
+          }
+        }
+      }
+    },
+    "这条消息只会从这台设备删除。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This message will be deleted from this device only."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このメッセージはこの端末からのみ削除されます。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "這則訊息只會從這台裝置刪除。"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tin nhắn này chỉ bị xóa khỏi thiết bị này."
+          }
+        },
+        "my": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ဤမက်ဆေ့ချ်ကို ဤစက်မှသာ ဖျက်ပါမည်။"
+          }
+        },
+        "ne": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "यो सन्देश यही डिभाइसबाट मात्र मेटाइनेछ।"
+          }
+        }
+      }
+    },
     "SIP 服务器找不到该分机（404）。请确认分机号。": {
       "extractionState": "manual",
       "localizations": {

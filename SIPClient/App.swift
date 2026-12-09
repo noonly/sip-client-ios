@@ -556,9 +556,20 @@ final class PhoneModel: ObservableObject {
     }
 
     private func persist(for account: SIPAccount) {
+        persistHistory(key: historyKey(account))
+    }
+
+    private func persistHistory(key: String) {
         if let data = try? JSONEncoder().encode(history) {
-            UserDefaults.standard.set(data, forKey: historyKey(account))
+            UserDefaults.standard.set(data, forKey: key)
         }
+    }
+
+    func deleteLocalMessage(_ id: UUID) {
+        guard let key = account.map(historyKey) ?? rememberedLogin?.historyKey else { return }
+        history.removeAll { $0.id == id }
+        retryAfter.removeValue(forKey: id)
+        persistHistory(key: key)
     }
 
     func deleteConversation(_ recipient: String) {
@@ -1772,6 +1783,8 @@ struct Conversation: View {
     @State private var openingCamera = false
     @State private var pendingMedia: DraftMedia?
     @State private var attachmentPreview: URL?
+    @State private var messageToForward: OutgoingMessage?
+    @State private var messageToDelete: OutgoingMessage?
     @State private var gallery: ChatImageGallery.Selection?
     @State private var voicePlayback = ChatVoicePlayback()
     @State private var loadingMedia = false
@@ -1814,7 +1827,11 @@ struct Conversation: View {
                 LazyVStack(alignment: .trailing, spacing: 10) {
                     ForEach(messages) { message in
                         let bubble = MessageBubble(model: model, message: message, playback: voicePlayback,
-                                                   preview: $attachmentPreview) { thumbnail in
+                                                   preview: $attachmentPreview, forward: {
+                            messageToForward = message
+                        }, delete: {
+                            messageToDelete = message
+                        }) { thumbnail in
                             setGallery(ChatImageGallery.Selection(id: message.id, media: messages.filter {
                                 $0.attachment?.kind == .image || $0.attachment?.isVideo == true
                             }, thumbnail: thumbnail))
@@ -2079,6 +2096,23 @@ struct Conversation: View {
                 if let image { sendLibraryMedia([.camera(image)]) }
             }
             .ignoresSafeArea()
+        }
+        .sheet(item: $messageToForward) { message in
+            ChatPhotoForwardSheet(model: model, files: [], message: message) {
+                messageToForward = nil
+            }
+        }
+        .alert(AppLanguage.text("删除消息"), isPresented: Binding(
+            get: { messageToDelete != nil },
+            set: { if !$0 { messageToDelete = nil } }
+        ), presenting: messageToDelete) { message in
+            Button(AppLanguage.text("删除消息"), role: .destructive) {
+                if voicePlayback.activeID == message.id { voicePlayback.stop() }
+                model.deleteLocalMessage(message.id)
+            }
+            Button(AppLanguage.text("取消"), role: .cancel) {}
+        } message: { _ in
+            Text(AppLanguage.text("这条消息只会从这台设备删除。"))
         }
         .sheet(isPresented: $choosingPhoto) {
             ChatPhotoPicker(canConfigureVideoAudio: { !model.voice.phase.active }) { items in
@@ -3484,6 +3518,7 @@ private final class ChatVideoSurface: UIView {
 private struct ChatPhotoForwardSheet: View {
     @ObservedObject var model: PhoneModel
     let files: [URL]
+    var message: OutgoingMessage? = nil
     var title: String.LocalizationValue = "转发"
     var sentFile: (URL) -> Void = { _ in }
     let sent: () -> Void
@@ -3493,7 +3528,7 @@ private struct ChatPhotoForwardSheet: View {
     @State private var forwarding = false
     @State private var failure: String?
     @State private var selected: [String] = []
-    @State private var sentRecipients: [URL: Set<String>] = [:]
+    @State private var sentRecipients: [Int: Set<String>] = [:]
 
     private var selectionLocked: Bool { !sentRecipients.isEmpty }
 
@@ -3595,15 +3630,17 @@ private struct ChatPhotoForwardSheet: View {
         guard let identity = model.account?.identity else { return }
         var errors: [String: String] = [:]
         do {
-            for file in files {
-                let remaining = destinations.filter { sentRecipients[file]?.contains($0) != true && errors[$0] == nil }
+            let count = message == nil ? files.count : 1
+            for index in 0..<count {
+                let remaining = destinations.filter {
+                    sentRecipients[index]?.contains($0) != true && errors[$0] == nil
+                }
                 guard !remaining.isEmpty else { continue }
-                let kind: MediaKind = ShareInbox.isVideo(named: file.lastPathComponent) ? .file : .image
-                let media = try DraftMedia.read(file, kind: kind, name: file.lastPathComponent, copyVideo: false)
+                let (text, media) = try await content(at: index)
                 for destination in remaining {
                     guard model.account?.identity == identity else { return }
-                    if await model.send(to: destination, text: "", media: media) {
-                        sentRecipients[file, default: []].insert(destination)
+                    if await model.send(to: destination, text: text, media: media) {
+                        sentRecipients[index, default: []].insert(destination)
                     } else {
                         errors[destination] = model.error ?? AttachmentError.upload.localizedDescription
                         model.error = nil
@@ -3622,6 +3659,19 @@ private struct ChatPhotoForwardSheet: View {
             failure = error.localizedDescription
         }
     }
+    private func content(at index: Int) async throws -> (String, DraftMedia?) {
+        if let message {
+            guard let attachment = message.attachment else { return (message.text, nil) }
+            guard let service = model.attachmentService else { throw AttachmentError.configuration }
+            let file = try await service.file(attachment, outgoing: message.incoming != true)
+            let media = try DraftMedia.read(file, kind: attachment.kind, name: attachment.name, copyVideo: false)
+            return ("", media)
+        }
+        let file = files[index]
+        let kind: MediaKind = ShareInbox.isVideo(named: file.lastPathComponent) ? .file : .image
+        return ("", try DraftMedia.read(file, kind: kind, name: file.lastPathComponent, copyVideo: false))
+    }
+
 }
 
 private struct MessageBubble: View {
@@ -3629,6 +3679,8 @@ private struct MessageBubble: View {
     let message: OutgoingMessage
     let playback: ChatVoicePlayback
     @Binding var preview: URL?
+    let forward: () -> Void
+    let delete: () -> Void
     let openGallery: (UIImage?) -> Void
     @State private var downloading = false
     @State private var thumbnail: UIImage?
@@ -3686,7 +3738,7 @@ private struct MessageBubble: View {
                         }
                     }
                 } else {
-                    Text(message.text).textSelection(.enabled)
+                    Text(message.text)
                 }
             }
             .padding(.horizontal, hasVisualPreview ? 0 : 14)
@@ -3695,6 +3747,19 @@ private struct MessageBubble: View {
             .background(hasVisualPreview ? Color.clear :
                         (incoming ? Color(uiColor: .secondarySystemBackground) : .accentColor),
                         in: RoundedRectangle(cornerRadius: 18))
+            .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 12))
+            .contextMenu {
+                Button(AppLanguage.text("转发"), systemImage: "arrowshape.turn.up.right", action: forward)
+                    .disabled(model.account == nil || model.sending)
+                if message.attachment == nil {
+                    Button(AppLanguage.text("复制"), systemImage: "doc.on.doc") {
+                        UIPasteboard.general.string = message.text
+                    }
+                }
+                Button(role: .destructive, action: delete) {
+                    Label(AppLanguage.text("删除消息"), systemImage: "trash")
+                }
+            }
             HStack(spacing: 5) {
                 Text(message.sentAt.shortCommunicationTime)
                     .foregroundStyle(.secondary)
