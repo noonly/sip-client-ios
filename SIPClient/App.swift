@@ -2840,7 +2840,7 @@ private struct PhotoAssetImage: View {
                     guard requestToken == token else { return }
                     if let result {
                         image = result
-                        if let frame = result.cgImage, !degraded || Self.cache.object(forKey: key) == nil {
+                        if !degraded, let frame = result.cgImage {
                             Self.cache.setObject(result, forKey: key, cost: frame.bytesPerRow * frame.height)
                         }
                     }
