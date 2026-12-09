@@ -46,6 +46,17 @@ enum ShareInbox {
         let recipients: [Recipient]
 
         var key: String { "photo-share:" + user + "@" + host.lowercased() + ":" + String(port) }
+        var historyKey: String { "messages.\(user)@\(host):\(port)" }
+
+        func recipientsByRecentShare() -> [Recipient] {
+            guard let recent = try? ChatHistoryStore.shared().recentlySharedRecipients(account: historyKey),
+                  !recent.isEmpty else { return recipients }
+            let byNumber = Dictionary(recipients.map { ($0.number, $0) }, uniquingKeysWith: { first, _ in first })
+            let recentNumbers = Set(recent)
+            return recent.map { byNumber[$0] ?? Recipient(number: $0, name: $0) }
+                + recipients.filter { !recentNumbers.contains($0.number) }
+        }
+
 
     }
 
@@ -141,7 +152,7 @@ enum ShareInbox {
         let outbox = try sentFolder(account)
         let service = AttachmentService(account: account, session: session, outgoingRoot: outbox)
         let history = try ChatHistoryStore.shared()
-        let historyKey = "messages.\(account.user)@\(account.host):\(account.port)"
+        let historyKey = snapshot.historyKey
         let manager = FileManager.default
 
         while job.nextIndex < job.messageIDs.count {

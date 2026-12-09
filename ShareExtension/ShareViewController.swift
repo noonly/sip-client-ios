@@ -23,7 +23,8 @@ final class ShareViewController: UIViewController {
         let fallbackText = items.compactMap { $0.attributedContentText?.string }
             .filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
         let snapshot = ShareInbox.currentSession()
-        let content = MediaShareForm(providers: providers, fallbackText: fallbackText, snapshot: snapshot) { [weak self] in
+        let content = MediaShareForm(providers: providers, fallbackText: fallbackText, snapshot: snapshot,
+                                     recipients: snapshot?.recipientsByRecentShare() ?? []) { [weak self] in
             self?.extensionContext?.completeRequest(returningItems: nil)
         }
         let host = UIHostingController(rootView: content)
@@ -44,6 +45,7 @@ private struct MediaShareForm: View {
     let providers: [NSItemProvider]
     let fallbackText: [String]
     let snapshot: ShareInbox.Session?
+    let recipients: [ShareInbox.Recipient]
     let close: () -> Void
 
     @State private var number = ""
@@ -80,10 +82,10 @@ private struct MediaShareForm: View {
                         if let error { Text(error).foregroundStyle(.red) }
                     }
                     Section("Contacts") {
-                        ForEach(snapshot.recipients) { user in
+                        ForEach(recipients) { user in
                             recipientRow(user)
                         }
-                        ForEach(selected.filter { number in !snapshot.recipients.contains { $0.number == number } },
+                        ForEach(selected.filter { number in !recipients.contains { $0.number == number } },
                                 id: \.self) { number in
                             recipientRow(.init(number: number, name: number))
                         }

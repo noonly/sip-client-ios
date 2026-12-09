@@ -36,6 +36,7 @@ struct OutgoingMessage: Codable, Identifiable, Equatable {
     var acknowledged: DeliveryState? = nil
     var cpimID: String? = nil
     var dispositions: Set<String>? = nil
+    var shareAcceptedAtUnix: Double? = nil
 
     var hasVisualPreview: Bool {
         attachment?.kind == .image || attachment?.isVideo == true
@@ -112,6 +113,30 @@ struct ChatHistoryStore {
         }
     }
 
+    func recentlySharedRecipients(account: String) throws -> [String] {
+        try withDatabase { db in
+            try statement(db, """
+                SELECT recipient FROM messages
+                WHERE account = ? AND json_extract(CAST(payload AS TEXT), '$.status') = 202
+                GROUP BY recipient
+                ORDER BY MAX(COALESCE(json_extract(CAST(payload AS TEXT), '$.shareAcceptedAtUnix'), sent_at)) DESC,
+                         recipient
+                """) { query in
+                try bind(account, at: 1, in: query, db: db)
+                var recipients: [String] = []
+                var result = sqlite3_step(query)
+                while result == SQLITE_ROW {
+                    if let value = sqlite3_column_text(query, 0) {
+                        recipients.append(String(cString: value))
+                    }
+                    result = sqlite3_step(query)
+                }
+                try check(result, db, expected: SQLITE_DONE)
+                return recipients
+            }
+        }
+    }
+
     func insertSharedMessage(_ message: OutgoingMessage, account: String) throws {
         try withDatabase { db in
             try write(message, account: account, db: db, replace: false)
@@ -133,6 +158,7 @@ struct ChatHistoryStore {
                 }
                 if var record {
                     record.status = 202
+                    if record.shareAcceptedAtUnix == nil { record.shareAcceptedAtUnix = Date.now.timeIntervalSince1970 }
                     try write(record, account: account, db: db, replace: true)
                 }
                 try execute(db, "COMMIT")
