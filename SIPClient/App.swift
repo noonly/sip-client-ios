@@ -1,8 +1,6 @@
 import AVFoundation
-import CoreTransferable
 import ImageIO
 import Photos
-import PhotosUI
 import QuickLook
 import SwiftUI
 import UniformTypeIdentifiers
@@ -1712,21 +1710,6 @@ struct DraftMedia {
     }
 }
 
-private struct PickedVideo: Transferable {
-    let media: DraftMedia
-
-    static var transferRepresentation: some TransferRepresentation {
-        FileRepresentation(importedContentType: .movie) { received in
-            let file = received.file
-            let name = file.lastPathComponent
-            guard ShareInbox.isVideo(named: name) else { throw AttachmentError.download }
-            let suffix = file.pathExtension
-            let base = String(file.deletingPathExtension().lastPathComponent.prefix(max(1, 54 - suffix.count)))
-            return Self(media: try DraftMedia.read(file, kind: .file, name: base + "." + suffix))
-        }
-    }
-}
-
 struct Conversation: View {
     @ObservedObject var model: PhoneModel
     let recipient: String
@@ -1745,8 +1728,6 @@ struct Conversation: View {
     @State private var showingEmoji = false
     @State private var importingFile = false
     @State private var choosingPhoto = false
-    @State private var choosingVideo = false
-    @State private var pickedVideo: PhotosPickerItem?
     @State private var pendingMedia: DraftMedia?
     @State private var attachmentPreview: URL?
     @State private var gallery: ChatImageGallery.Selection?
@@ -1962,10 +1943,6 @@ struct Conversation: View {
                             Button(AppLanguage.text("图片"), systemImage: "photo") {
                                 choosingPhoto = true
                             }
-                            Button(AppLanguage.text("视频"), systemImage: "video") {
-                                composerFocused = false
-                                choosingVideo = true
-                            }
                             Button(AppLanguage.text("文件"), systemImage: "doc") { importingFile = true }
                         } label: {
                             Image(systemName: "plus.circle").font(.title2).frame(width: 44, height: 44)
@@ -2054,17 +2031,10 @@ struct Conversation: View {
             Text(AppLanguage.text("只有确认对方客户端支持 CPIM 时才启用。否则对方可能看到消息封装内容。"))
         }
         .sheet(isPresented: $choosingPhoto) {
-            ChatPhotoPicker { photos in
+            ChatPhotoPicker { assets in
                 choosingPhoto = false
-                sendPhotos(photos)
+                sendLibraryMedia(assets)
             }
-        }
-        .photosPicker(isPresented: $choosingVideo, selection: $pickedVideo,
-                      matching: .videos, preferredItemEncoding: .current)
-        .onChange(of: pickedVideo) { _, item in
-            guard let item else { return }
-            pickedVideo = nil
-            loadVideo(item)
         }
         .fileImporter(isPresented: $importingFile, allowedContentTypes: [.item]) { result in
             do {
@@ -2104,7 +2074,7 @@ struct Conversation: View {
         withTransaction(transaction) { gallery = selection }
     }
 
-    private func sendPhotos(_ photos: [PHAsset]) {
+    private func sendLibraryMedia(_ assets: [PHAsset]) {
         guard !loadingMedia else { return }
         loadingMedia = true
         Task {
@@ -2112,39 +2082,15 @@ struct Conversation: View {
                 loadingMedia = false
             }
             var failure: String?
-            for photo in photos {
+            for asset in assets {
                 do {
-                    guard let data = await ChatPhotoPicker.imageData(for: photo),
-                          !data.isEmpty, data.count <= AttachmentService.maxSize else {
-                        throw AttachmentError.size
-                    }
-                    let source = CGImageSourceCreateWithData(data as CFData, nil)
-                    let detectedType = source.flatMap { CGImageSourceGetType($0) }.map { $0 as String }
-                    let suffix = detectedType.flatMap { UTType($0)?.preferredFilenameExtension }
-                        ?? "jpg"
-                    let media = DraftMedia(name: AppLanguage.text("图片") + "." + suffix, kind: .image, data: data)
+                    let media = try await ChatPhotoPicker.media(for: asset)
                     guard await model.send(to: recipient, text: "", media: media) else { break }
                 } catch {
                     if failure == nil { failure = error.localizedDescription }
                 }
             }
             if model.error == nil, let failure { model.error = failure }
-        }
-    }
-
-    private func loadVideo(_ item: PhotosPickerItem) {
-        guard !loadingMedia else { return }
-        loadingMedia = true
-        Task {
-            defer { loadingMedia = false }
-            do {
-                guard let video = try await item.loadTransferable(type: PickedVideo.self) else {
-                    throw AttachmentError.download
-                }
-                pendingMedia = video.media
-            } catch {
-                model.error = error.localizedDescription
-            }
         }
     }
 
@@ -2355,7 +2301,7 @@ private struct ChatPhotoPicker: View {
                                     }
                             }
                             .buttonStyle(.plain)
-                            .accessibilityLabel(AppLanguage.text("图片"))
+                            .accessibilityLabel(AppLanguage.text(asset.mediaType == .video ? "视频" : "图片"))
                         }
                     }
                     .padding(8)
@@ -2390,7 +2336,7 @@ private struct ChatPhotoPicker: View {
                     .clipped()
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(AppLanguage.text("图片"))
+            .accessibilityLabel(AppLanguage.text(asset.mediaType == .video ? "视频" : "图片"))
             selectionButton(asset).padding(5)
         }
     }
@@ -2450,7 +2396,9 @@ private struct ChatPhotoPicker: View {
         }
         let options = PHFetchOptions()
         options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
-        let result = PHAsset.fetchAssets(with: .image, options: options)
+        options.predicate = NSPredicate(format: "mediaType == %d OR mediaType == %d",
+                                        PHAssetMediaType.image.rawValue, PHAssetMediaType.video.rawValue)
+        let result = PHAsset.fetchAssets(with: options)
         var photos: [PHAsset] = []
         result.enumerateObjects { asset, _, _ in photos.append(asset) }
         assets = photos
@@ -2458,7 +2406,34 @@ private struct ChatPhotoPicker: View {
         selection.removeAll { !available.contains($0.localIdentifier) }
     }
 
-    static func imageData(for asset: PHAsset) async -> Data? {
+    static func media(for asset: PHAsset) async throws -> DraftMedia {
+        if asset.mediaType == .video {
+            let resources = PHAssetResource.assetResources(for: asset)
+            guard let resource = resources.first(where: { $0.type == .fullSizeVideo })
+                    ?? resources.first(where: { $0.type == .video }),
+                  ShareInbox.isVideo(named: resource.originalFilename) else {
+                throw AttachmentError.download
+            }
+            let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: folder) }
+            let suffix = (resource.originalFilename as NSString).pathExtension
+            let file = folder.appendingPathComponent("Video").appendingPathExtension(suffix)
+            let options = PHAssetResourceRequestOptions()
+            options.isNetworkAccessAllowed = true
+            try await PHAssetResourceManager.default().writeData(for: resource, toFile: file, options: options)
+            return try DraftMedia.read(file, kind: .file, name: AppLanguage.text("视频") + "." + suffix)
+        }
+
+        guard let data = await imageData(for: asset),
+              !data.isEmpty, data.count <= AttachmentService.maxSize else { throw AttachmentError.size }
+        let source = CGImageSourceCreateWithData(data as CFData, nil)
+        let detectedType = source.flatMap { CGImageSourceGetType($0) }.map { $0 as String }
+        let suffix = detectedType.flatMap { UTType($0)?.preferredFilenameExtension } ?? "jpg"
+        return DraftMedia(name: AppLanguage.text("图片") + "." + suffix, kind: .image, data: data)
+    }
+
+    private static func imageData(for asset: PHAsset) async -> Data? {
         await withCheckedContinuation { continuation in
             let options = PHImageRequestOptions()
             options.deliveryMode = .highQualityFormat
@@ -2480,6 +2455,17 @@ private struct PhotoAssetImage: View {
         Group {
             if let image { Image(uiImage: image).resizable().scaledToFill() }
             else { Rectangle().fill(.secondary.opacity(0.15)) }
+        }
+        .overlay(alignment: .bottomLeading) {
+            if asset.mediaType == .video {
+                Image(systemName: "video.fill")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .padding(5)
+                    .background(.black.opacity(0.65), in: .capsule)
+                    .padding(4)
+                    .accessibilityHidden(true)
+            }
         }
         .onAppear {
             let options = PHImageRequestOptions()
@@ -3044,6 +3030,9 @@ private struct MessageBubble: View {
     }
 
     private var incoming: Bool { message.incoming == true }
+    private var hasVisualPreview: Bool {
+        message.attachment?.kind == .image || message.attachment?.isVideo == true
+    }
 
     var body: some View {
         VStack(alignment: incoming ? .leading : .trailing, spacing: 3) {
@@ -3055,25 +3044,25 @@ private struct MessageBubble: View {
                     case .voice:
                         voiceAttachment(attachment)
                     case .file:
-                        Button { openFile(attachment) } label: {
-                            if downloading { ProgressView() }
-                            else if attachment.isVideo {
-                                Label(AppLanguage.text("视频"), systemImage: "play.rectangle")
-                            } else {
-                                Label(attachment.name, systemImage: attachment.kind.icon)
+                        if attachment.isVideo {
+                            videoAttachment(attachment)
+                        } else {
+                            Button { openFile(attachment) } label: {
+                                if downloading { ProgressView() }
+                                else { Label(attachment.name, systemImage: attachment.kind.icon) }
                             }
+                            .buttonStyle(.plain)
+                            .disabled(downloading)
                         }
-                        .buttonStyle(.plain)
-                        .disabled(downloading)
                     }
                 } else {
                     Text(message.text).textSelection(.enabled)
                 }
             }
-            .padding(.horizontal, message.attachment?.kind == .image ? 0 : 14)
-            .padding(.vertical, message.attachment?.kind == .image ? 0 : 9)
-            .foregroundStyle(incoming || message.attachment?.kind == .image ? Color.primary : .white)
-            .background(message.attachment?.kind == .image ? Color.clear :
+            .padding(.horizontal, hasVisualPreview ? 0 : 14)
+            .padding(.vertical, hasVisualPreview ? 0 : 9)
+            .foregroundStyle(incoming || hasVisualPreview ? Color.primary : .white)
+            .background(hasVisualPreview ? Color.clear :
                         (incoming ? Color(uiColor: .secondarySystemBackground) : .accentColor),
                         in: RoundedRectangle(cornerRadius: 18))
             HStack(spacing: 5) {
@@ -3089,8 +3078,8 @@ private struct MessageBubble: View {
         .frame(maxWidth: .infinity, alignment: incoming ? .leading : .trailing)
         .padding(incoming ? .trailing : .leading, 42)
         .task(id: ThumbnailRequest(accountAndMessage: thumbnailKey as String, retry: thumbnailRetry)) {
-            guard let attachment = message.attachment, attachment.kind == .image else { return }
-            await loadImage(attachment)
+            guard let attachment = message.attachment, hasVisualPreview else { return }
+            await loadThumbnail(attachment)
         }
     }
 
@@ -3117,6 +3106,32 @@ private struct MessageBubble: View {
             }
         }
         .frame(width: 220, height: 220, alignment: incoming ? .leading : .trailing)
+    }
+
+    private func videoAttachment(_ attachment: ChatAttachment) -> some View {
+        Button { openFile(attachment) } label: {
+            ZStack {
+                Color(uiColor: .secondarySystemBackground)
+                if let image = thumbnail ?? Self.thumbnailCache.object(forKey: thumbnailKey) {
+                    Image(uiImage: image).resizable().scaledToFill()
+                }
+                if downloading {
+                    ProgressView().tint(.white)
+                        .padding(10)
+                        .background(.black.opacity(0.65), in: .circle)
+                } else {
+                    Image(systemName: "play.fill")
+                        .foregroundStyle(.white)
+                        .frame(width: 40, height: 40)
+                        .background(.black.opacity(0.65), in: .circle)
+                }
+            }
+            .frame(width: 220, height: 150)
+            .clipShape(.rect(cornerRadius: 8))
+        }
+        .buttonStyle(.plain)
+        .disabled(downloading)
+        .accessibilityLabel(AppLanguage.text("视频"))
     }
 
     private func voiceAttachment(_ attachment: ChatAttachment) -> some View {
@@ -3152,7 +3167,7 @@ private struct MessageBubble: View {
         }
     }
 
-    private func loadImage(_ attachment: ChatAttachment) async {
+    private func loadThumbnail(_ attachment: ChatAttachment) async {
         guard thumbnail == nil, model.account != nil, !Task.isCancelled else { return }
         let key = thumbnailKey
         if let cached = Self.thumbnailCache.object(forKey: key) {
@@ -3163,14 +3178,22 @@ private struct MessageBubble: View {
         do {
             let file = try await attachmentFile(attachment)
             try Task.checkCancellation()
-            let decode = Task.detached(priority: .utility) {
-                guard !Task.isCancelled else { return nil as UIImage? }
-                return chatPhotoImage(file, maxPixels: 660)
-            }
-            let image = await withTaskCancellationHandler {
-                await decode.value
-            } onCancel: {
-                decode.cancel()
+            let image: UIImage?
+            if attachment.isVideo {
+                let generator = AVAssetImageGenerator(asset: AVURLAsset(url: file))
+                generator.appliesPreferredTrackTransform = true
+                generator.maximumSize = CGSize(width: 660, height: 660)
+                image = try await UIImage(cgImage: generator.image(at: .zero).image)
+            } else {
+                let decode = Task.detached(priority: .utility) {
+                    guard !Task.isCancelled else { return nil as UIImage? }
+                    return chatPhotoImage(file, maxPixels: 660)
+                }
+                image = await withTaskCancellationHandler {
+                    await decode.value
+                } onCancel: {
+                    decode.cancel()
+                }
             }
             try Task.checkCancellation()
             guard let image else { throw AttachmentError.download }
