@@ -556,6 +556,14 @@ final class PhoneModel: ObservableObject {
         }
     }
 
+    func deleteConversation(_ recipient: String) {
+        guard let account, let client, !sending else { return }
+        client.deleteConversation(recipient)
+        history.removeAll { $0.recipient == recipient }
+        typingPeers.remove(recipient)
+        persist(for: account)
+    }
+
     func clearChatHistory() {
         guard let account, let client, !sending else { return }
         client.clearChatHistory()
@@ -774,6 +782,7 @@ private struct Dashboard: View {
     @State private var recipient = ""
     @State private var showCall = false
     @State private var historyToDelete: HistoryDeletion?
+    @State private var conversationToDelete: String?
 
     private var appVersion: String {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "—"
@@ -846,6 +855,25 @@ private struct Dashboard: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .contextMenu {
+                        Button(role: .destructive) {
+                            conversationToDelete = message.recipient
+                        } label: {
+                            Label(AppLanguage.text("删除聊天"), systemImage: "trash")
+                        }
+                        .disabled(model.sending || model.account == nil)
+                    }
+                }
+                .alert(AppLanguage.text("删除聊天"), isPresented: Binding(
+                    get: { conversationToDelete != nil },
+                    set: { if !$0 { conversationToDelete = nil } }
+                ), presenting: conversationToDelete) { recipient in
+                    Button(AppLanguage.text("删除聊天"), role: .destructive) {
+                        model.deleteConversation(recipient)
+                    }
+                    Button(AppLanguage.text("取消"), role: .cancel) {}
+                } message: { _ in
+                    Text(AppLanguage.text("将删除当前 SIP 账号在这台设备上的对应记录，删除后无法恢复。"))
                 }
                 .overlay {
                     if recentConversations.isEmpty {
@@ -1279,6 +1307,7 @@ private struct PhonePage: View {
                 .disabled(voiceCall.phase != .idle || !VoiceCall.canDial(call.number))
             }
             .padding(.vertical, 4)
+            .modifier(CallDeletionMenu(voiceCall: voiceCall, call: call))
         }
         .overlay {
             if voiceCall.recentCalls.isEmpty {
@@ -1400,6 +1429,21 @@ private struct CallTimeLabel: View {
     }
 }
 
+private struct CallDeletionMenu: ViewModifier {
+    let voiceCall: VoiceCall
+    let call: RecentCall
+
+    func body(content: Content) -> some View {
+        content.contextMenu {
+            Button(role: .destructive) {
+                voiceCall.deleteRecentCall(call.id)
+            } label: {
+                Label(AppLanguage.text("删除通话记录"), systemImage: "trash")
+            }
+        }
+    }
+}
+
 private struct CallDetails: View {
     @ObservedObject var voiceCall: VoiceCall
     let number: String
@@ -1473,6 +1517,7 @@ private struct CallDetails: View {
                         }
                     }
                     .accessibilityElement(children: .combine)
+                    .modifier(CallDeletionMenu(voiceCall: voiceCall, call: call))
                 }
             }
         }

@@ -443,6 +443,22 @@ final class VoiceCall: NSObject, ObservableObject {
         }
     }
 
+    func deleteRecentCall(_ id: String) {
+        guard let core, let sdkAccount,
+              let entry = sdkAccount.callLogs.enumerated().first(where: {
+                  recentCallID($0.element, index: $0.offset) == id
+              }) else { return }
+        if let callID = entry.element.callId, hangUpsByCallID.removeValue(forKey: callID) != nil {
+            saveHangUpOutcomes()
+        }
+        core.removeCallLog(callLog: entry.element)
+        refreshRecentCalls()
+    }
+
+    private func recentCallID(_ log: CallLog, index: Int) -> String {
+        log.callId ?? "\(log.startDate)/\(index)"
+    }
+
     func clearRecentCalls() {
         guard let sdkAccount else { return }
         sdkAccount.clearCallLogs()
@@ -477,6 +493,14 @@ final class VoiceCall: NSObject, ObservableObject {
         defaults.set(unread, forKey: key + ".unread")
     }
 
+    func deleteConversation(_ recipient: String) {
+        guard let sdkAccount else { return }
+        for room in sdkAccount.chatRooms where room.peerAddress?.username == recipient {
+            room.deleteHistory()
+        }
+        rooms.removeValue(forKey: recipient)
+    }
+
     func clearChatHistory() {
         guard let sdkAccount, pending.isEmpty else { return }
         for id in Array(outgoing.keys) { removeMessageListener(id) }
@@ -502,7 +526,7 @@ final class VoiceCall: NSObject, ObservableObject {
                 // A later refresh may no longer include the original SIP error information.
                 hangUpsByCallID[id] = hungUp
             }
-            return RecentCall(id: id ?? "\(timestamp)/\(index)",
+            return RecentCall(id: recentCallID(log, index: index),
                               number: number, address: address?.asStringUriOnly(),
                               startedAt: Date(timeIntervalSince1970: TimeInterval(timestamp)),
                               duration: max(0, log.duration), incoming: incoming,
