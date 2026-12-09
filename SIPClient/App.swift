@@ -146,6 +146,10 @@ struct OutgoingMessage: Codable, Identifiable {
     var cpimID: String? = nil
     var dispositions: Set<String>? = nil
 
+    var hasVisualPreview: Bool {
+        attachment?.kind == .image || attachment?.isVideo == true
+    }
+
     var isUnread: Bool { incoming == true && delivery == .received }
 
     var receiptDue: DeliveryState? {
@@ -1861,7 +1865,7 @@ struct Conversation: View {
     @State private var messageViewportReady = false
     @State private var didAlignInitialMessages = false
     @State private var followingLatest = true
-    @State private var latestImageHeight: CGFloat = 0
+    @State private var latestMediaLayout: ChatMediaLayout?
     @State private var messageLimit = Self.historyPageSize
     @State private var oldestEdgeVisible = false
     @State private var olderPageAnchor: UUID?
@@ -1910,6 +1914,7 @@ struct Conversation: View {
         let window = Array(newest.prefix(messageLimit + 1))
         let hasOlder = window.count > messageLimit
         let messages = Array(window.prefix(messageLimit).reversed())
+        let latestMediaID = messages.last.flatMap { $0.hasVisualPreview ? $0.id : nil }
         let shouldLoadOlder = oldestEdgeVisible && didAlignInitialMessages && !followingLatest && hasOlder
         return ScrollViewReader { proxy in
             ScrollView {
@@ -1936,16 +1941,16 @@ struct Conversation: View {
                         }) { thumbnail in
                             let galleryMedia = model.history.filter {
                                 $0.recipient == recipient &&
-                                ($0.attachment?.kind == .image || $0.attachment?.isVideo == true)
+                                $0.hasVisualPreview
                             }.reversed()
                             setGallery(ChatImageGallery.Selection(id: message.id, media: Array(galleryMedia),
                                                                   thumbnail: thumbnail))
                         }
-                        if message.id == messages.last?.id, message.attachment?.kind == .image {
-                            bubble.onGeometryChange(for: CGFloat.self) { geometry in
-                                geometry.size.height
-                            } action: { height in
-                                latestImageHeight = height
+                        if message.id == latestMediaID {
+                            bubble.onGeometryChange(for: ChatMediaLayout.self) { geometry in
+                                ChatMediaLayout(id: message.id, height: geometry.size.height)
+                            } action: { layout in
+                                latestMediaLayout = layout
                             }
                         } else {
                             bubble
@@ -1963,8 +1968,8 @@ struct Conversation: View {
                 }
                 .padding()
                 .background {
-                    ChatBottomPin(enabled: followingLatest && messages.last?.attachment?.kind == .image,
-                                  imageHeight: latestImageHeight)
+                    ChatBottomPin(enabled: followingLatest && latestMediaID != nil,
+                                  mediaLayout: latestMediaLayout?.id == latestMediaID ? latestMediaLayout : nil)
                         .allowsHitTesting(false)
                 }
             }
@@ -1990,8 +1995,9 @@ struct Conversation: View {
                     followingLatest = false
                 }
             })
-            .task(id: latestImageHeight) {
-                guard latestImageHeight > 0, followingLatest, !messages.isEmpty else { return }
+            .task(id: latestMediaLayout) {
+                guard let latestMediaLayout, latestMediaLayout.id == latestMediaID,
+                      latestMediaLayout.height > 0, followingLatest else { return }
                 await Task.yield()
                 guard !Task.isCancelled, followingLatest else { return }
                 proxy.scrollTo(ScrollTarget.latest, anchor: .bottom)
@@ -2377,21 +2383,26 @@ struct Conversation: View {
     }
 }
 
+private struct ChatMediaLayout: Equatable {
+    let id: UUID
+    let height: CGFloat
+}
+
 private struct ChatBottomPin: UIViewRepresentable {
     let enabled: Bool
-    let imageHeight: CGFloat
+    let mediaLayout: ChatMediaLayout?
 
     func makeUIView(context: Context) -> PinView { PinView() }
 
     func updateUIView(_ view: PinView, context: Context) {
-        view.update(enabled: enabled, imageHeight: imageHeight)
+        view.update(enabled: enabled, mediaLayout: mediaLayout)
     }
 
     final class PinView: UIView {
         private weak var scroll: UIScrollView?
         private var sizeObservation: NSKeyValueObservation?
         private var enabled = false
-        private var imageHeight: CGFloat = 0
+        private var mediaLayout: ChatMediaLayout?
         private var pending: DispatchWorkItem?
 
         override func didMoveToWindow() {
@@ -2410,10 +2421,10 @@ private struct ChatBottomPin: UIViewRepresentable {
             if scroll == nil { connect() }
         }
 
-        func update(enabled: Bool, imageHeight: CGFloat) {
-            let changed = self.enabled != enabled || self.imageHeight != imageHeight
+        func update(enabled: Bool, mediaLayout: ChatMediaLayout?) {
+            let changed = self.enabled != enabled || self.mediaLayout != mediaLayout
             self.enabled = enabled
-            self.imageHeight = imageHeight
+            self.mediaLayout = mediaLayout
             if !enabled { pending?.cancel() }
             else if changed { schedule() }
         }
@@ -3923,9 +3934,7 @@ private struct MessageBubble: View {
     }
 
     private var incoming: Bool { message.incoming == true }
-    private var hasVisualPreview: Bool {
-        message.attachment?.kind == .image || message.attachment?.isVideo == true
-    }
+    private var hasVisualPreview: Bool { message.hasVisualPreview }
 
     var body: some View {
         VStack(alignment: incoming ? .leading : .trailing, spacing: 3) {
