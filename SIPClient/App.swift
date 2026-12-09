@@ -2289,11 +2289,43 @@ private struct SystemChatMediaPicker: UIViewControllerRepresentable {
 private struct ChatPhotoPicker: View {
     let send: ([LibraryMediaSelection]) -> Void
     @Environment(\.dismiss) private var dismiss
+    private enum Category: String, CaseIterable {
+        case all, photos, videos
+
+        var title: String {
+            switch self {
+            case .all: AppLanguage.text("全部")
+            case .photos: AppLanguage.text("图片")
+            case .videos: AppLanguage.text("视频")
+            }
+        }
+    }
+
+    @State private var category = Category.all
+    @State private var albums: [PHAssetCollection] = []
+    @State private var albumID: String?
+    @State private var albumAssets: [PHAsset] = []
     @State private var assets: [PHAsset] = []
     @State private var selection: [PHAsset] = []
     @State private var previewID: String?
+    @State private var reviewing = false
     @State private var sendingSelection = false
     @State private var showingSystemPicker = PHPhotoLibrary.authorizationStatus(for: .readWrite) != .authorized
+
+    private var filteredAssets: [PHAsset] {
+        let source = albumID == nil ? assets : albumAssets
+        switch category {
+        case .all: return source
+        case .photos: return source.filter { $0.mediaType == .image }
+        case .videos: return source.filter { $0.mediaType == .video }
+        }
+    }
+
+    private var reviewAssets: [PHAsset] {
+        let visible = filteredAssets
+        let ids = Set(visible.map(\.localIdentifier))
+        return visible + selection.filter { !ids.contains($0.localIdentifier) }
+    }
 
     var body: some View {
         Group {
@@ -2304,14 +2336,36 @@ private struct ChatPhotoPicker: View {
                 }
             } else {
                 NavigationStack {
-                    GeometryReader { geometry in
-                        let side = floor((geometry.size.width - 4) / 3)
-                        ScrollView {
-                            LazyVGrid(columns: Array(repeating: GridItem(.fixed(side), spacing: 2), count: 3), spacing: 2) {
-                                ForEach(assets, id: \.localIdentifier) { asset in
-                                    photoCell(asset, side: side)
+                    VStack(spacing: 8) {
+                        HStack {
+                            Picker(AppLanguage.text("相簿"), selection: $albumID) {
+                                Text(AppLanguage.text("全部")).tag(String?.none)
+                                ForEach(albums, id: \.localIdentifier) { album in
+                                    Text(album.localizedTitle ?? AppLanguage.text("相簿"))
+                                        .tag(Optional(album.localIdentifier))
                                 }
                             }
+                            .pickerStyle(.menu)
+                            Spacer()
+                        }
+                        Picker(AppLanguage.text("图片"), selection: $category) {
+                            ForEach(Category.allCases, id: \.self) { option in
+                                Text(option.title).tag(option)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                        .padding(.horizontal)
+
+                        GeometryReader { geometry in
+                            let side = floor((geometry.size.width - 4) / 3)
+                            ScrollView {
+                                LazyVGrid(columns: Array(repeating: GridItem(.fixed(side), spacing: 2), count: 3), spacing: 2) {
+                                    ForEach(filteredAssets, id: \.localIdentifier) { asset in
+                                        photoCell(asset, side: side)
+                                    }
+                                }
+                            }
+                            .defaultScrollAnchor(.top)
                         }
                     }
                     .navigationTitle(AppLanguage.text("图片"))
@@ -2334,9 +2388,8 @@ private struct ChatPhotoPicker: View {
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
             Task { await loadLibrary() }
         }
-        .fullScreenCover(isPresented: Binding(
-            get: { previewID != nil }, set: { if !$0 { previewID = nil } }
-        )) {
+        .onChange(of: albumID) { _, _ in loadAlbum() }
+        .fullScreenCover(isPresented: $reviewing, onDismiss: { previewID = nil }) {
             if let previewID {
                 photoReview(currentID: previewID)
             }
@@ -2346,20 +2399,20 @@ private struct ChatPhotoPicker: View {
     private func photoReview(currentID: String) -> some View {
         VStack(spacing: 0) {
             HStack {
-                Button { previewID = nil } label: {
+                Button { reviewing = false } label: {
                     Image(systemName: "chevron.left").frame(width: 48, height: 44)
                 }
                 .accessibilityLabel(AppLanguage.text("关闭"))
                 Spacer()
-                if let current = assets.first(where: { $0.localIdentifier == currentID }) {
+                if let current = reviewAssets.first(where: { $0.localIdentifier == currentID }) {
                     selectionButton(current, showOrder: false)
                         .padding(.trailing, 5)
                 }
             }
             .frame(height: 52)
 
-            PhotoPager(items: assets.map { PhotoPage(id: $0.localIdentifier, source: .library($0)) },
-                       selection: currentID, close: { previewID = nil }, selected: { previewID = $0 })
+            PhotoPager(items: reviewAssets.map { PhotoPage(id: $0.localIdentifier, source: .library($0)) },
+                       selection: currentID, close: { reviewing = false }, selected: { previewID = $0 })
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 
             if !selection.isEmpty {
@@ -2402,14 +2455,17 @@ private struct ChatPhotoPicker: View {
         }
         .foregroundStyle(.white)
         .background(Color.black.ignoresSafeArea())
-        .preferredColorScheme(.dark)
-        .accessibilityAction(.escape) { previewID = nil }
+        .environment(\.colorScheme, .dark)
+        .accessibilityAction(.escape) { reviewing = false }
     }
 
     private func photoCell(_ asset: PHAsset, side: CGFloat) -> some View {
         ZStack(alignment: .topTrailing) {
-            Button { previewID = asset.localIdentifier } label: {
-                PhotoAssetImage(asset: asset)
+            Button {
+                previewID = asset.localIdentifier
+                reviewing = true
+            } label: {
+                PhotoAssetImage(asset: asset, showsVideoDuration: true)
                     .frame(width: side, height: side)
                     .clipped()
             }
@@ -2460,7 +2516,7 @@ private struct ChatPhotoPicker: View {
     private func sendSelection() {
         guard !selection.isEmpty, !sendingSelection else { return }
         sendingSelection = true
-        previewID = nil
+        reviewing = false
         send(selection.map { .asset($0) })
     }
 
@@ -2487,8 +2543,35 @@ private struct ChatPhotoPicker: View {
             let rhs = $1.creationDate ?? .distantPast
             return lhs == rhs ? $0.localIdentifier < $1.localIdentifier : lhs > rhs
         }
+        var collections: [PHAssetCollection] = []
+        for subtype: PHAssetCollectionSubtype in [.smartAlbumFavorites, .smartAlbumVideos, .smartAlbumScreenshots] {
+            PHAssetCollection.fetchAssetCollections(with: .smartAlbum, subtype: subtype, options: nil)
+                .enumerateObjects { album, _, _ in collections.append(album) }
+        }
+        PHAssetCollection.fetchAssetCollections(with: .album, subtype: .any, options: nil)
+            .enumerateObjects { album, _, _ in collections.append(album) }
+        albums = collections
+        if let albumID, !albums.contains(where: { $0.localIdentifier == albumID }) {
+            self.albumID = nil
+        }
+        loadAlbum()
+
         let available = Set(media.map(\.localIdentifier))
         selection.removeAll { !available.contains($0.localIdentifier) }
+    }
+
+    private func loadAlbum() {
+        guard let album = albums.first(where: { $0.localIdentifier == albumID }) else {
+            albumAssets = []
+            return
+        }
+        let options = PHFetchOptions()
+        options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
+        var media: [PHAsset] = []
+        PHAsset.fetchAssets(in: album, options: options).enumerateObjects { asset, _, _ in
+            if asset.mediaType == .image || asset.mediaType == .video { media.append(asset) }
+        }
+        albumAssets = media
     }
 
     static func media(for asset: PHAsset) async throws -> DraftMedia {
@@ -2533,8 +2616,17 @@ private struct ChatPhotoPicker: View {
 
 private struct PhotoAssetImage: View {
     let asset: PHAsset
+    var showsVideoDuration = false
     @State private var image: UIImage?
     @State private var request: PHImageRequestID?
+    @State private var requestToken: UUID?
+
+    private static let manager = PHCachingImageManager()
+    private static let cache: NSCache<NSString, UIImage> = {
+        let cache = NSCache<NSString, UIImage>()
+        cache.totalCostLimit = 48 * 1024 * 1024
+        return cache
+    }()
 
     var body: some View {
         Group {
@@ -2543,29 +2635,56 @@ private struct PhotoAssetImage: View {
         }
         .overlay(alignment: .bottomLeading) {
             if asset.mediaType == .video {
-                Image(systemName: "video.fill")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.white)
-                    .padding(5)
-                    .background(.black.opacity(0.65), in: .capsule)
-                    .padding(4)
-                    .accessibilityHidden(true)
+                HStack(spacing: 4) {
+                    Image(systemName: "play.fill")
+                    if showsVideoDuration {
+                        Text(Duration.seconds(asset.duration.rounded(.down))
+                            .formatted(.time(pattern: asset.duration >= 3600 ? .hourMinuteSecond : .minuteSecond)))
+                            .monospacedDigit()
+                    }
+                }
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 4)
+                .background(.black.opacity(0.82), in: .capsule)
+                .padding(5)
+                .accessibilityHidden(true)
             }
         }
         .onAppear {
+            let key = asset.localIdentifier as NSString
+            if let cached = Self.cache.object(forKey: key) {
+                image = cached
+                return
+            }
+            guard image == nil, request == nil else { return }
+            let token = UUID()
+            requestToken = token
             let options = PHImageRequestOptions()
             options.deliveryMode = .opportunistic
             options.resizeMode = .fast
             options.isNetworkAccessAllowed = true
-            request = PHImageManager.default().requestImage(for: asset,
+            request = Self.manager.requestImage(for: asset,
                 targetSize: CGSize(width: 450, height: 450), contentMode: .aspectFill, options: options
-            ) { result, _ in
-                guard let result else { return }
-                Task { @MainActor in image = result }
+            ) { result, info in
+                let degraded = (info?[PHImageResultIsDegradedKey] as? Bool) == true
+                Task { @MainActor in
+                    guard requestToken == token else { return }
+                    if let result {
+                        image = result
+                        if !degraded, let frame = result.cgImage {
+                            Self.cache.setObject(result, forKey: key, cost: frame.bytesPerRow * frame.height)
+                        }
+                    }
+                    if !degraded { request = nil }
+                }
             }
         }
         .onDisappear {
-            if let request { PHImageManager.default().cancelImageRequest(request) }
+            requestToken = nil
+            if let request { Self.manager.cancelImageRequest(request) }
+            request = nil
         }
     }
 }
