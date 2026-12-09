@@ -3587,29 +3587,36 @@ private struct ChatPhotoForwardSheet: View {
             .contentShape(Rectangle())
         }
         .accessibilityAddTraits(isSelected ? .isSelected : [])
-        .disabled(selectionLocked)
+        .disabled(selectionLocked && !isSelected)
     }
 
     private func forward(to destinations: [String]) async {
         defer { forwarding = false }
         guard let identity = model.account?.identity else { return }
+        var errors: [String: String] = [:]
         do {
             for file in files {
-                let remaining = destinations.filter { sentRecipients[file]?.contains($0) != true }
+                let remaining = destinations.filter { sentRecipients[file]?.contains($0) != true && errors[$0] == nil }
                 guard !remaining.isEmpty else { continue }
                 let kind: MediaKind = ShareInbox.isVideo(named: file.lastPathComponent) ? .file : .image
                 let media = try DraftMedia.read(file, kind: kind, name: file.lastPathComponent, copyVideo: false)
                 for destination in remaining {
-                    guard model.account?.identity == identity,
-                          await model.send(to: destination, text: "", media: media) else {
-                        failure = model.error ?? AttachmentError.upload.localizedDescription
+                    guard model.account?.identity == identity else { return }
+                    if await model.send(to: destination, text: "", media: media) {
+                        sentRecipients[file, default: []].insert(destination)
+                    } else {
+                        errors[destination] = model.error ?? AttachmentError.upload.localizedDescription
                         model.error = nil
-                        return
                     }
-                    sentRecipients[file, default: []].insert(destination)
                 }
-                sentFile(file)
             }
+            if !errors.isEmpty {
+                failure = destinations.compactMap { destination in
+                    errors[destination].map { "\(destination) · \($0)" }
+                }.joined(separator: "\n")
+                return
+            }
+            for file in files { sentFile(file) }
             sent()
         } catch {
             failure = error.localizedDescription

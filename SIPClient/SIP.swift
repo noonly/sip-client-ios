@@ -26,6 +26,7 @@ enum SIPError: LocalizedError {
         case .authentication: AppLanguage.text("无法完成 SIP Digest 认证。")
         case .response(let status) where [401, 403, 407].contains(status):
             AppLanguage.text("SIP 服务器拒绝授权（\(status)）。请确认分机号和 SIP 密码。")
+        case .response(404): AppLanguage.text("SIP 服务器找不到该分机（404）。请确认分机号。")
         case .response(let status): AppLanguage.text("服务器返回 SIP \(status)。")
         case .tooLong: AppLanguage.text("消息过长。请缩短后重试。")
         }

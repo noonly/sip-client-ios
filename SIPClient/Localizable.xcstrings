@@ -1,6 +1,47 @@
 {
   "sourceLanguage" : "zh-Hans",
   "strings" : {
+    "SIP 服务器找不到该分机（404）。请确认分机号。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The SIP server could not find this extension (404). Check the extension number."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SIPサーバーで内線番号が見つかりませんでした（404）。内線番号を確認してください。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SIP 伺服器找不到該分機（404）。請確認分機號碼。"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Máy chủ SIP không tìm thấy số máy lẻ này (404). Hãy kiểm tra số máy lẻ."
+          }
+        },
+        "my": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SIP ဆာဗာတွင် ဤလိုင်းခွဲကို မတွေ့ပါ (404)။ လိုင်းခွဲနံပါတ်ကို စစ်ဆေးပါ။"
+          }
+        },
+        "ne": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SIP सर्भरले यो एक्सटेन्सन फेला पारेन (404)। एक्सटेन्सन नम्बर जाँच गर्नुहोस्।"
+          }
+        }
+      }
+    },
     "拍照": {
       "extractionState": "manual",
       "localizations": {
