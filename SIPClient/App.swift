@@ -215,8 +215,9 @@ final class PhoneModel: ObservableObject {
             client = transport
             account = candidate
             history = loadHistory(key: historyKey(candidate))
-            transport.onMessage = { [weak self] sender, text, id, contentType, transportID in
-                self?.receive(from: sender, text: text, id: id, contentType: contentType, transportID: transportID)
+            transport.onMessage = { [weak self] sender, text, id, contentType, transportID, sentAt in
+                self?.receive(from: sender, text: text, id: id, contentType: contentType,
+                              transportID: transportID, transportSentAt: sentAt)
             }
             transport.onTyping = { [weak self] sender, typing in
                 if typing { self?.typingPeers.insert(sender) }
@@ -305,7 +306,8 @@ final class PhoneModel: ObservableObject {
         }
     }
 
-    private func receive(from sender: String, text: String, id: UUID?, contentType: String, transportID: String) {
+    private func receive(from sender: String, text: String, id: UUID?, contentType: String, transportID: String,
+                         transportSentAt: Date?) {
         guard let account else { return }
         let cpim = contentType == CPIMMessage.type ? CPIMMessage(text) : nil
         let type = cpim?.contentType ?? contentType
@@ -334,7 +336,8 @@ final class PhoneModel: ObservableObject {
         if visibleConversation == sender { client?.markRead(sender) }
         typingPeers.remove(sender)
         let attachment = ChatAttachment.decode(content)
-        let sentAt = attachment?.sentAtUnix.map(Date.init(timeIntervalSince1970:)) ?? .now
+        let sentAt = attachment?.sentAtUnix.map(Date.init(timeIntervalSince1970:))
+            ?? cpim?.sentAt ?? transportSentAt ?? .now
         let message = OutgoingMessage(recipient: sender, text: content, sentAt: sentAt, status: 200,
                                       incoming: true, attachment: attachment,
                                       delivery: visibleConversation == sender ? .read : .received, remoteID: remoteID,
@@ -572,7 +575,8 @@ final class PhoneModel: ObservableObject {
     }
 
     private func save(_ message: OutgoingMessage, for account: SIPAccount) {
-        history.insert(message, at: 0)
+        let index = history.firstIndex { $0.sentAt <= message.sentAt } ?? history.endIndex
+        history.insert(message, at: index)
         persist(for: account)
     }
 

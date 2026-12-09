@@ -306,6 +306,7 @@ struct CPIMMessage {
     private static let separator = "\r\n\r\n"
 
     let id: String?
+    let sentAt: Date?
     let dispositions: Set<String>
     let contentType: String
     let body: String
@@ -326,6 +327,10 @@ struct CPIMMessage {
             let parts = line.dropFirst(3).split(whereSeparator: \.isWhitespace)
             return parts.count == 2 && parts[1] == Self.namespace ? String(parts[0]) + "." : nil
         }.first ?? "imdn."
+        sentAt = headers.header("DateTime").flatMap {
+            (try? Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse($0))
+                ?? (try? Date.ISO8601FormatStyle().parse($0))
+        }
         id = headers.header(prefix + "Message-ID")
         dispositions = Set((headers.header(prefix + "Disposition-Notification") ?? "")
             .split(separator: ",")

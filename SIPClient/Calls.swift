@@ -285,7 +285,7 @@ final class VoiceCall: NSObject, ObservableObject {
     @Published private(set) var muted = false
     @Published private(set) var speaker = false
     @Published var error: String?
-    var onMessage: ((String, String, UUID?, String, String) -> Void)?
+    var onMessage: ((String, String, UUID?, String, String, Date?) -> Void)?
     var onReceipt: ((String, UUID, DeliveryState) -> Void)?
     var onTyping: ((String, Bool) -> Void)?
     var onUnansweredIncoming: ((String, Bool, Duration) -> Void)?
@@ -689,14 +689,25 @@ final class VoiceCall: NSObject, ObservableObject {
         }
     }
 
+    private static let sipMessageDateFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(secondsFromGMT: 0)
+        formatter.dateFormat = "EEE, dd MMM yyyy HH:mm:ss 'GMT'"
+        return formatter
+    }()
+
     private func receive(room: ChatRoom, message: ChatMessage) {
         guard let sender = message.fromAddress?.username, SIPAccount.validUser(sender) else { return }
         rooms[sender] = room
         let id = UUID(uuidString: message.getCustomHeader(headerName: "X-SIPClient-Message-ID"))
+        let sipDate = Self.sipMessageDateFormatter.date(from: message.getCustomHeader(headerName: "Date"))
+        let sdkDate = message.time > 0 ? Date(timeIntervalSince1970: TimeInterval(message.time)) : nil
+        let sentAt = sipDate ?? sdkDate
         if let text = message.utf8Text {
-            onMessage?(sender, text, id, "text/plain", message.messageId)
+            onMessage?(sender, text, id, "text/plain", message.messageId, sentAt)
         } else if let content = message.contents.first, let text = content.utf8Text {
-            onMessage?(sender, text, id, "\(content.type)/\(content.subtype)", message.messageId)
+            onMessage?(sender, text, id, "\(content.type)/\(content.subtype)", message.messageId, sentAt)
         }
     }
 
