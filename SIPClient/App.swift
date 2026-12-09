@@ -3004,7 +3004,8 @@ private struct ChatImageGallery: View {
     }
 
     private func loadSelected(_ id: UUID) async {
-        guard files[id] == nil, let message = selection.media.first(where: { $0.id == id }),
+        guard let message = selection.media.first(where: { $0.id == id }),
+              files[id] == nil || message.incoming == true,
               let attachment = message.attachment, let service = model.attachmentService else { return }
         failedID = nil
         do {
