@@ -1773,8 +1773,8 @@ struct Conversation: View {
                     ForEach(messages) { message in
                         let bubble = MessageBubble(model: model, message: message, playback: voicePlayback,
                                                    preview: $attachmentPreview) { thumbnail in
-                            setGallery(ChatImageGallery.Selection(id: message.id, photos: messages.filter {
-                                $0.attachment?.kind == .image
+                            setGallery(ChatImageGallery.Selection(id: message.id, media: messages.filter {
+                                $0.attachment?.kind == .image || $0.attachment?.isVideo == true
                             }, thumbnail: thumbnail))
                         }
                         if message.id == messages.last?.id, message.attachment?.kind == .image {
@@ -2249,6 +2249,15 @@ private struct ChatPhotoPicker: View {
                 ToolbarItem(placement: .cancellationAction) {
                     Button(AppLanguage.text("取消")) { dismiss() }
                 }
+                if access == .limited {
+                    ToolbarItem(placement: .bottomBar) {
+                        Button(AppLanguage.text("设置"), systemImage: "gear") {
+                            if let url = URL(string: UIApplication.openSettingsURLString) {
+                                UIApplication.shared.open(url)
+                            }
+                        }
+                    }
+                }
                 ToolbarItem(placement: .confirmationAction) { sendButton }
             }
         }
@@ -2396,13 +2405,18 @@ private struct ChatPhotoPicker: View {
         }
         let options = PHFetchOptions()
         options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
-        options.predicate = NSPredicate(format: "mediaType == %d OR mediaType == %d",
-                                        PHAssetMediaType.image.rawValue, PHAssetMediaType.video.rawValue)
-        let result = PHAsset.fetchAssets(with: options)
-        var photos: [PHAsset] = []
-        result.enumerateObjects { asset, _, _ in photos.append(asset) }
-        assets = photos
-        let available = Set(photos.map(\.localIdentifier))
+        var media: [PHAsset] = []
+        for kind: PHAssetMediaType in [.image, .video] {
+            PHAsset.fetchAssets(with: kind, options: options).enumerateObjects { asset, _, _ in
+                media.append(asset)
+            }
+        }
+        assets = media.sorted {
+            let lhs = $0.creationDate ?? .distantPast
+            let rhs = $1.creationDate ?? .distantPast
+            return lhs == rhs ? $0.localIdentifier < $1.localIdentifier : lhs > rhs
+        }
+        let available = Set(media.map(\.localIdentifier))
         selection.removeAll { !available.contains($0.localIdentifier) }
     }
 
@@ -2511,8 +2525,8 @@ private func chatPhotoImage(_ file: URL, maxPixels: Int) -> UIImage? {
 private struct ChatImageGallery: View {
     struct Selection: Identifiable {
         let id: UUID
-        let photos: [OutgoingMessage]
-        let thumbnail: UIImage
+        let media: [OutgoingMessage]
+        let thumbnail: UIImage?
     }
 
     let model: PhoneModel
@@ -2522,14 +2536,36 @@ private struct ChatImageGallery: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var visible = false
     @State private var closing = false
-    @State private var items: [ChatPhotoPreviewItem] = []
+    @State private var files: [UUID: URL] = [:]
+    @State private var failedID: UUID?
+    @State private var retry = 0
     @State private var currentID: UUID?
     @State private var forwarding: ChatPhotoPreviewItem?
     @State private var forwardCompleted = false
     @State private var didForward = false
 
-    private var current: ChatPhotoPreviewItem? {
-        items.first { $0.id == (currentID ?? selection.id) }
+    private var selectedID: UUID { currentID ?? selection.id }
+
+    private var current: OutgoingMessage? {
+        selection.media.first { $0.id == selectedID }
+    }
+
+    private var pages: [PhotoPage] {
+        selection.media.map { item in
+            let source: PhotoPage.Source
+            if let file = files[item.id] {
+                source = item.attachment?.isVideo == true ? .video(file) : .file(file)
+            } else {
+                source = .waiting(item.id)
+            }
+            return PhotoPage(id: item.id.uuidString, source: source,
+                             placeholder: item.id == selection.id ? selection.thumbnail : nil)
+        }
+    }
+
+    private struct LoadRequest: Equatable {
+        let id: UUID
+        let retry: Int
     }
 
     var body: some View {
@@ -2537,8 +2573,10 @@ private struct ChatImageGallery: View {
             ZStack(alignment: .leading) {
                 if let current {
                     VStack(spacing: 2) {
-                        Text(current.sender).font(.headline)
-                        Text(current.date).font(.caption2).foregroundStyle(.secondary)
+                        Text(current.incoming == true ? peerName : (model.account?.user ?? AppLanguage.text("我")))
+                            .font(.headline)
+                        Text(current.sentAt.formatted(date: .abbreviated, time: .shortened))
+                            .font(.caption2).foregroundStyle(.secondary)
                     }
                     .lineLimit(1)
                     .padding(.horizontal, 56)
@@ -2550,29 +2588,30 @@ private struct ChatImageGallery: View {
             }
             .frame(height: 52)
 
-            if !items.isEmpty {
-                PhotoPager(items: items.map {
-                    PhotoPage(id: $0.id.uuidString, source: .file($0.file),
-                              placeholder: $0.id == selection.id ? selection.thumbnail : nil)
-                },
-                           selection: (currentID ?? selection.id).uuidString, close: dismissPreview) {
-                    currentID = UUID(uuidString: $0)
+            PhotoPager(items: pages, selection: selectedID.uuidString, close: dismissPreview) {
+                currentID = UUID(uuidString: $0)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .overlay {
+                if files[selectedID] == nil {
+                    if failedID == selectedID {
+                        Button { retry += 1 } label: {
+                            Image(systemName: "arrow.clockwise")
+                                .padding(12)
+                                .background(.black.opacity(0.75), in: .circle)
+                        }
+                        .accessibilityLabel(AppLanguage.text("重试"))
+                    } else if selection.thumbnail == nil || selectedID != selection.id {
+                        ProgressView().tint(.white).allowsHitTesting(false)
+                    }
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
-                Image(uiImage: selection.thumbnail)
-                    .resizable()
-                    .scaledToFit()
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .contentShape(Rectangle())
-                    .onTapGesture(perform: dismissPreview)
             }
 
             HStack(spacing: 34) {
-                if let current {
-                    ShareLink(item: current.file) { Image(systemName: "square.and.arrow.up") }
+                if let file = files[selectedID] {
+                    ShareLink(item: file) { Image(systemName: "square.and.arrow.up") }
                         .accessibilityLabel(Text("Share"))
-                    Button { forwarding = current } label: { Image(systemName: "arrowshape.turn.up.right") }
+                    Button { forwarding = ChatPhotoPreviewItem(id: selectedID, file: file) } label: { Image(systemName: "arrowshape.turn.up.right") }
                         .accessibilityLabel(AppLanguage.text("转发"))
                         .disabled(model.sending)
                 }
@@ -2592,7 +2631,9 @@ private struct ChatImageGallery: View {
             guard !closing else { return }
             withAnimation(.easeOut(duration: 0.23)) { visible = true }
         }
-        .task { await preparePhotos() }
+        .task(id: LoadRequest(id: selectedID, retry: retry)) {
+            await loadSelected(selectedID)
+        }
         .sheet(item: $forwarding, onDismiss: {
             if forwardCompleted {
                 forwardCompleted = false
@@ -2619,46 +2660,16 @@ private struct ChatImageGallery: View {
         }
     }
 
-    private func preparePhotos() async {
-        guard let attachmentService = model.attachmentService else { return }
-        var files = [UUID: URL]()
-        for photo in selection.photos {
-            guard let attachment = photo.attachment,
-                  let file = try? attachmentService.localFile(attachment, outgoing: photo.incoming != true),
-                  FileManager.default.fileExists(atPath: file.path) else { continue }
-            files[photo.id] = file
-        }
-
-        if files[selection.id] == nil,
-           let selected = selection.photos.first(where: { $0.id == selection.id }),
-           let attachment = selected.attachment {
-            files[selection.id] = try? await attachmentService.file(attachment, outgoing: selected.incoming != true)
-        }
-        guard !Task.isCancelled else { return }
-        guard files[selection.id] != nil else { return }
-        items = previewItems(files)
-        if let selected = selection.photos.first(where: { $0.id == selection.id }),
-           selected.incoming == true, let attachment = selected.attachment {
-            _ = try? await attachmentService.file(attachment, outgoing: false)
-        }
-
-        // The initial preview uses cached files. Add other available photos in one batch.
-        for photo in selection.photos where files[photo.id] == nil && photo.incoming == true {
-            guard !Task.isCancelled else { return }
-            guard let attachment = photo.attachment else { continue }
-            files[photo.id] = try? await attachmentService.file(attachment, outgoing: false)
-        }
-        guard !Task.isCancelled, files.count > items.count else { return }
-        let existing = Dictionary(uniqueKeysWithValues: items.map { ($0.id, $0) })
-        items = previewItems(files).map { existing[$0.id] ?? $0 }
-    }
-
-    private func previewItems(_ files: [UUID: URL]) -> [ChatPhotoPreviewItem] {
-        selection.photos.compactMap { photo in
-            guard let file = files[photo.id] else { return nil }
-            let sender = photo.incoming == true ? peerName : (model.account?.user ?? AppLanguage.text("我"))
-            let time = photo.sentAt.formatted(date: .abbreviated, time: .shortened)
-            return ChatPhotoPreviewItem(id: photo.id, file: file, sender: sender, date: time)
+    private func loadSelected(_ id: UUID) async {
+        guard files[id] == nil, let message = selection.media.first(where: { $0.id == id }),
+              let attachment = message.attachment, let service = model.attachmentService else { return }
+        failedID = nil
+        do {
+            let file = try await service.file(attachment, outgoing: message.incoming != true)
+            try Task.checkCancellation()
+            files[id] = file
+        } catch {
+            if !Task.isCancelled { failedID = id }
         }
     }
 }
@@ -2666,18 +2677,19 @@ private struct ChatImageGallery: View {
 private struct ChatPhotoPreviewItem: Identifiable {
     let id: UUID
     let file: URL
-    let sender: String
-    let date: String
 }
 
 private struct PhotoPage {
     enum Source: Equatable {
         case file(URL)
+        case video(URL)
+        case waiting(UUID)
         case library(PHAsset)
 
         var cacheKey: String {
             switch self {
-            case .file(let url): return url.absoluteString
+            case .file(let url), .video(let url): return url.absoluteString
+            case .waiting(let id): return id.uuidString
             case .library(let asset): return asset.localIdentifier
             }
         }
@@ -2685,6 +2697,7 @@ private struct PhotoPage {
         @MainActor
         func image() async -> UIImage? {
             switch self {
+            case .video, .waiting: return nil
             case .file(let url):
                 return await Task.detached(priority: .userInitiated) {
                     chatPhotoImage(url, maxPixels: 2000)
@@ -2803,6 +2816,9 @@ private final class PhotoPageController: UIViewController, UIScrollViewDelegate 
     private let close: () -> Void
     private let photo = UIImageView()
     private var loading: Task<Void, Never>?
+    private var player: AVPlayer?
+    private var playButton: UIButton?
+    private var isVisible = false
 
     init(item: PhotoPage, cache: NSCache<NSString, UIImage>, close: @escaping () -> Void) {
         self.item = item
@@ -2814,6 +2830,10 @@ private final class PhotoPageController: UIViewController, UIScrollViewDelegate 
     required init?(coder: NSCoder) { nil }
 
     override func loadView() {
+        if case .video(let file) = item.source {
+            loadVideo(AVPlayerItem(url: file))
+            return
+        }
         let scroll = UIScrollView()
         view = scroll
         scroll.backgroundColor = .black
@@ -2853,6 +2873,71 @@ private final class PhotoPageController: UIViewController, UIScrollViewDelegate 
         }
     }
 
+    private func loadVideo(_ video: AVPlayerItem) {
+        let player = AVPlayer(playerItem: video)
+        let surface = ChatVideoSurface()
+        surface.backgroundColor = .black
+        surface.playerLayer.player = player
+        surface.playerLayer.videoGravity = .resizeAspect
+        view = surface
+        self.player = player
+
+        let button = UIButton(type: .system)
+        button.tintColor = .white
+        button.backgroundColor = UIColor.black.withAlphaComponent(0.65)
+        button.layer.cornerRadius = 22
+        button.translatesAutoresizingMaskIntoConstraints = false
+        button.addTarget(self, action: #selector(toggleVideo), for: .touchUpInside)
+        surface.addSubview(button)
+        NSLayoutConstraint.activate([
+            button.centerXAnchor.constraint(equalTo: surface.centerXAnchor),
+            button.bottomAnchor.constraint(equalTo: surface.bottomAnchor, constant: -12),
+            button.widthAnchor.constraint(equalToConstant: 44),
+            button.heightAnchor.constraint(equalToConstant: 44)
+        ])
+        playButton = button
+        updateVideoButton(playing: false)
+        NotificationCenter.default.addObserver(self, selector: #selector(videoFinished),
+                                               name: .AVPlayerItemDidPlayToEndTime, object: video)
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        isVisible = true
+        if let player {
+            player.play()
+            updateVideoButton(playing: true)
+        }
+    }
+
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        isVisible = false
+        player?.pause()
+        updateVideoButton(playing: false)
+    }
+
+    private func updateVideoButton(playing: Bool) {
+        playButton?.setImage(UIImage(systemName: playing ? "pause.fill" : "play.fill"), for: .normal)
+        playButton?.accessibilityLabel = AppLanguage.text(playing ? "暂停" : "播放")
+    }
+
+    @objc private func toggleVideo() {
+        guard isVisible, let player else { return }
+        if player.rate != 0 {
+            player.pause()
+            updateVideoButton(playing: false)
+        } else {
+            player.play()
+            updateVideoButton(playing: true)
+        }
+    }
+
+    @objc private func videoFinished() {
+        player?.seek(to: .zero)
+        updateVideoButton(playing: false)
+    }
+
     deinit { loading?.cancel() }
 
     func viewForZooming(in scrollView: UIScrollView) -> UIView? { photo }
@@ -2862,6 +2947,11 @@ private final class PhotoPageController: UIViewController, UIScrollViewDelegate 
     }
 
     @objc private func closeOnTap() { close() }
+}
+
+private final class ChatVideoSurface: UIView {
+    override class var layerClass: AnyClass { AVPlayerLayer.self }
+    var playerLayer: AVPlayerLayer { layer as! AVPlayerLayer }
 }
 
 private struct ChatPhotoForwardSheet: View {
@@ -2983,7 +3073,8 @@ private struct ChatPhotoForwardSheet: View {
                 let size = try file.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
                 guard (1...AttachmentService.maxSize).contains(size) else { throw AttachmentError.size }
                 let data = try Data(contentsOf: file)
-                let media = DraftMedia(name: file.lastPathComponent, kind: .image, data: data)
+                let kind: MediaKind = ShareInbox.isVideo(named: file.lastPathComponent) ? .file : .image
+                let media = DraftMedia(name: file.lastPathComponent, kind: kind, data: data)
                 for destination in remaining {
                     guard model.account?.identity == identity,
                           await model.send(to: destination, text: "", media: media) else {
@@ -3007,7 +3098,7 @@ private struct MessageBubble: View {
     let message: OutgoingMessage
     let playback: ChatVoicePlayback
     @Binding var preview: URL?
-    let openGallery: (UIImage) -> Void
+    let openGallery: (UIImage?) -> Void
     @State private var downloading = false
     @State private var thumbnail: UIImage?
     @State private var measuredDuration: Double?
@@ -3109,7 +3200,7 @@ private struct MessageBubble: View {
     }
 
     private func videoAttachment(_ attachment: ChatAttachment) -> some View {
-        Button { openFile(attachment) } label: {
+        Button { openGallery(thumbnail ?? Self.thumbnailCache.object(forKey: thumbnailKey)) } label: {
             ZStack {
                 Color(uiColor: .secondarySystemBackground)
                 if let image = thumbnail ?? Self.thumbnailCache.object(forKey: thumbnailKey) {
