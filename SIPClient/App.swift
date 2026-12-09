@@ -2862,16 +2862,27 @@ private struct ChatImageGallery: View {
         selection.media.first { $0.id == selectedID }
     }
 
+    private func adjacentPhotos(to id: UUID) -> [OutgoingMessage] {
+        guard let index = selection.media.firstIndex(where: { $0.id == id }) else { return [] }
+        return [index - 1, index + 1].compactMap { neighbor in
+            guard selection.media.indices.contains(neighbor),
+                  selection.media[neighbor].attachment?.kind == .image else { return nil }
+            return selection.media[neighbor]
+        }
+    }
+
     private var pages: [PhotoPage] {
-        selection.media.map { item in
+        let neighboring = Set(adjacentPhotos(to: selectedID).map(\.id))
+        return selection.media.map { item in
             let source: PhotoPage.Source
             if let file = files[item.id] {
                 source = item.attachment?.isVideo == true ? .video(file) : .file(file)
             } else {
                 source = .waiting(item.id)
             }
-            return PhotoPage(id: item.id.uuidString, source: source,
-                             placeholder: item.id == selection.id ? selection.thumbnail : nil)
+            let thumbnail = item.id == selection.id ? selection.thumbnail
+                : neighboring.contains(item.id) ? MessageBubble.cachedThumbnail(for: item.id, account: model.account) : nil
+            return PhotoPage(id: item.id.uuidString, source: source, placeholder: thumbnail)
         }
     }
 
@@ -2901,7 +2912,7 @@ private struct ChatImageGallery: View {
             .frame(height: 52)
 
             PhotoPager(items: pages, selection: selectedID.uuidString, close: dismissPreview,
-                       canConfigureVideoAudio: { !model.voice.phase.active }) {
+                       canConfigureVideoAudio: { !model.voice.phase.active }, preloadsAdjacentImages: true) {
                 currentID = UUID(uuidString: $0)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -2945,7 +2956,7 @@ private struct ChatImageGallery: View {
             withAnimation(.easeOut(duration: 0.23)) { visible = true }
         }
         .task(id: LoadRequest(id: selectedID, retry: retry)) {
-            await loadSelected(selectedID)
+            await loadNearby(selectedID)
         }
         .sheet(item: $forwarding, onDismiss: {
             if forwardCompleted {
@@ -2970,6 +2981,25 @@ private struct ChatImageGallery: View {
             visible = false
         } completion: {
             close()
+        }
+    }
+
+    private func loadNearby(_ id: UUID) async {
+        guard let service = model.attachmentService else { return }
+        let neighbors = adjacentPhotos(to: id)
+        let nearby = neighbors + selection.media.filter { $0.id == id }
+        for item in nearby where files[item.id] == nil {
+            guard let attachment = item.attachment,
+                  let url = try? service.localFile(attachment, outgoing: item.incoming != true),
+                  FileManager.default.fileExists(atPath: url.path) else { continue }
+            files[item.id] = url
+        }
+        await loadSelected(id)
+        for item in neighbors where files[item.id] == nil {
+            guard !Task.isCancelled, let attachment = item.attachment else { return }
+            let file = try? await service.file(attachment, outgoing: item.incoming != true)
+            if Task.isCancelled { return }
+            files[item.id] = file
         }
     }
 
@@ -3043,6 +3073,7 @@ private struct PhotoPager: UIViewControllerRepresentable {
     let selection: String
     let close: () -> Void
     let canConfigureVideoAudio: () -> Bool
+    var preloadsAdjacentImages = false
     let selected: (String) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(pager: self) }
@@ -3065,6 +3096,7 @@ private struct PhotoPager: UIViewControllerRepresentable {
         private var paging = false
         private var pending: PhotoPager?
         private let cache = NSCache<NSString, UIImage>()
+        private var prefetch: [URL: Task<Void, Never>] = [:]
 
         init(pager: PhotoPager) {
             self.pager = pager
@@ -3079,6 +3111,7 @@ private struct PhotoPager: UIViewControllerRepresentable {
             pager = newPager
             let item = pager.items.first { $0.id == pager.selection } ?? pager.items.first
             guard let item else { return }
+            preloadPhotos(around: item.id)
             let visible = controller.viewControllers?.first as? PhotoPageController
             guard visible?.item.id != item.id || visible?.item.source != item.source else { return }
             let next = page(item)
@@ -3088,6 +3121,35 @@ private struct PhotoPager: UIViewControllerRepresentable {
                       controller.viewControllers?.first === next else { return }
                 next.setPlaybackVisible(true)
             }
+        }
+
+        private func preloadPhotos(around id: String) {
+            guard pager.preloadsAdjacentImages,
+                  let index = pager.items.firstIndex(where: { $0.id == id }) else { return }
+            let nearby: Set<URL> = Set([index - 1, index + 1].compactMap { neighbor in
+                guard pager.items.indices.contains(neighbor),
+                      case .file(let url) = pager.items[neighbor].source else { return nil }
+                return url
+            })
+            for url in Array(prefetch.keys) where !nearby.contains(url) {
+                prefetch.removeValue(forKey: url)?.cancel()
+            }
+            for url in nearby {
+                let key = url.absoluteString as NSString
+                guard prefetch[url] == nil, cache.object(forKey: key) == nil else { continue }
+                prefetch[url] = Task { [weak self] in
+                    let image = await PhotoPage.Source.file(url).image()
+                    guard !Task.isCancelled, let self else { return }
+                    self.prefetch[url] = nil
+                    if let image, let frame = image.cgImage {
+                        self.cache.setObject(image, forKey: key, cost: frame.bytesPerRow * frame.height)
+                    }
+                }
+            }
+        }
+
+        deinit {
+            for task in prefetch.values { task.cancel() }
         }
 
         private func page(_ item: PhotoPage) -> PhotoPageController {
@@ -3125,6 +3187,7 @@ private struct PhotoPager: UIViewControllerRepresentable {
                 self.pending = nil
                 apply(PhotoPager(items: pending.items, selection: visible?.item.id ?? pending.selection,
                                      close: pending.close, canConfigureVideoAudio: pending.canConfigureVideoAudio,
+                                     preloadsAdjacentImages: pending.preloadsAdjacentImages,
                                      selected: pending.selected), to: controller)
             }
             if let current = controller.viewControllers?.first as? PhotoPageController,
@@ -3576,8 +3639,16 @@ private struct MessageBubble: View {
         return cache
     }()
 
+    static func cachedThumbnail(for id: UUID, account: SIPAccount?) -> UIImage? {
+        thumbnailCache.object(forKey: thumbnailKey(for: id, account: account))
+    }
+
+    private static func thumbnailKey(for id: UUID, account: SIPAccount?) -> NSString {
+        ((account?.identity ?? "") + "/" + id.uuidString) as NSString
+    }
+
     private var thumbnailKey: NSString {
-        ((model.account?.identity ?? "") + "/" + message.id.uuidString) as NSString
+        Self.thumbnailKey(for: message.id, account: model.account)
     }
 
     private var incoming: Bool { message.incoming == true }
