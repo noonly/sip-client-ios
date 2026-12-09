@@ -27,7 +27,7 @@ struct OutgoingMessage: Codable, Identifiable, Equatable {
     let recipient: String
     let text: String
     let sentAt: Date
-    let status: Int
+    var status: Int
     var incoming: Bool? = nil
     var attachment: ChatAttachment? = nil
     var delivery: DeliveryState? = nil
@@ -108,6 +108,37 @@ struct ChatHistoryStore {
                 }
                 try check(result, db, expected: SQLITE_DONE)
                 return messages
+            }
+        }
+    }
+
+    func insertSharedMessage(_ message: OutgoingMessage, account: String) throws {
+        try withDatabase { db in
+            try write(message, account: account, db: db, replace: false)
+        }
+    }
+
+    func markSharedMessageAccepted(id: UUID, account: String) throws {
+        try withDatabase { db in
+            try execute(db, "BEGIN IMMEDIATE")
+            do {
+                let record: OutgoingMessage? = try statement(db, "SELECT payload FROM messages WHERE account = ? AND id = ?") { query in
+                    try bind(account, at: 1, in: query, db: db)
+                    try bind(id.uuidString, at: 2, in: query, db: db)
+                    let status = sqlite3_step(query)
+                    if status == SQLITE_DONE { return nil }
+                    try check(status, db, expected: SQLITE_ROW)
+                    let bytes = Data(bytes: sqlite3_column_blob(query, 0), count: Int(sqlite3_column_bytes(query, 0)))
+                    return try JSONDecoder().decode(OutgoingMessage.self, from: bytes)
+                }
+                if var record {
+                    record.status = 202
+                    try write(record, account: account, db: db, replace: true)
+                }
+                try execute(db, "COMMIT")
+            } catch {
+                try? execute(db, "ROLLBACK")
+                throw error
             }
         }
     }

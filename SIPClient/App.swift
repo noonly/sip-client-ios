@@ -38,6 +38,7 @@ struct ExtensionApp: App {
                 if scenePhase == .active {
                     model.publishPhotoShareSession()
                     await model.restoreLogin()
+                    model.reloadSharedHistory()
                     model.importSharedSends()
                     showSharedPhotos()
                     await model.processSharedPhotoQueue()
@@ -355,13 +356,17 @@ final class PhoneModel: ObservableObject {
     }
 
     private func applyReceipt(id: UUID, state: DeliveryState, from sender: String, account: SIPAccount) {
-        if !history.contains(where: { $0.id == id }) { importSharedSends() }
+        if !history.contains(where: { $0.id == id }) {
+            reloadSharedHistory()
+            importSharedSends()
+        }
         let receipt = state == .read ? "Read" : "Delivered"
         voice.logActivity("RECEIPT Incoming id=\(id) from=\(sender) to=\(account.user) state=\(receipt)")
         if let index = history.firstIndex(where: {
             $0.incoming != true && $0.recipient == sender && $0.id == id
         }), state > (history[index].delivery ?? .submitted) {
             history[index].delivery = state
+            if history[index].status == 0 { history[index].status = 202 }
             persist(for: account)
         } else if let current = inFlight, current.id == id, current.recipient == sender,
                   state > current.state {
@@ -468,16 +473,29 @@ final class PhoneModel: ObservableObject {
         }
     }
 
+    func reloadSharedHistory() {
+        guard let key = account.map(historyKey) ?? rememberedLogin?.historyKey else { return }
+        history = loadHistory(key: key)
+    }
+
     func processSharedPhotoQueue() async {
-        guard let account, AccountSession.supports(account), voice.isRegistered, !processingSharedPhotos else { return }
+        guard let account, AccountSession.supports(account), !processingSharedPhotos else { return }
         let identity = account.identity
-        let key = ShareInbox.Session(host: account.host, port: account.port,
-                                     user: account.user, recipients: []).key
+        let snapshot = ShareInbox.Session(host: account.host, port: account.port, user: account.user, recipients: [])
+        let key = snapshot.key
         processingSharedPhotos = true
         defer { processingSharedPhotos = false }
 
         do {
             for (folder, pending) in ShareInbox.jobs(for: key) {
+                if pending.usesHTTPS == true {
+                    if let photoShareSession {
+                        try await ShareInbox.sendHTTPSJob(in: folder, snapshot: snapshot, session: photoShareSession)
+                        reloadSharedHistory()
+                    }
+                    continue
+                }
+                guard voice.isRegistered else { continue }
                 var job = pending
                 while job.nextIndex < job.messageIDs.count {
                     guard !Task.isCancelled, voice.isRegistered, self.account?.identity == identity else { return }
@@ -932,7 +950,8 @@ private struct Dashboard: View {
                                             .accessibilityLabel(AppLanguage.text("\(unreadCount) 条未读消息"))
                                     }
                                     if message.incoming != true {
-                                        DeliveryStatusIcon(state: message.delivery ?? .submitted)
+                                        DeliveryStatusIcon(state: message.delivery ?? .submitted,
+                                                           pending: message.status == 0 && message.delivery == nil)
                                             .font(.caption)
                                     }
                                 }
@@ -2995,11 +3014,12 @@ private struct PhotoAssetImage: View {
 
 private struct DeliveryStatusIcon: View {
     let state: DeliveryState
+    var pending = false
 
     var body: some View {
-        Image(systemName: state.symbol)
+        Image(systemName: pending ? "clock" : state.symbol)
             .foregroundStyle(state == .submitted ? Color.gray : .green)
-            .accessibilityLabel(Text(state.label))
+            .accessibilityLabel(Text(pending ? AppLanguage.text("发送中") : state.label))
     }
 }
 
@@ -3009,6 +3029,8 @@ enum ChatImageThumbnails {
 
     private static func file(for id: String) -> URL? {
         guard id.range(of: #"^[a-f0-9]{48}$"#, options: .regularExpression) != nil else { return nil }
+        if let shared = try? ShareInbox.sharedThumbnail(for: id),
+           FileManager.default.fileExists(atPath: shared.path) { return shared }
         return directory.appendingPathComponent(id).appendingPathExtension("jpg")
     }
 
@@ -3963,7 +3985,8 @@ private struct MessageBubble: View {
                 Text(message.sentAt.shortCommunicationTime)
                     .foregroundStyle(.secondary)
                 if !incoming {
-                    DeliveryStatusIcon(state: message.delivery ?? .submitted)
+                    DeliveryStatusIcon(state: message.delivery ?? .submitted,
+                                       pending: message.status == 0 && message.delivery == nil)
                 }
             }
             .font(.caption2)

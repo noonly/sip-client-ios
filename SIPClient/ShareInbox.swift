@@ -1,4 +1,5 @@
 import CryptoKit
+import Darwin
 import Foundation
 import UniformTypeIdentifiers
 
@@ -55,6 +56,7 @@ enum ShareInbox {
         let createdAt: Date
         var nextIndex = 0
         var uploadedImages: [UUID: ChatAttachment]? = nil
+        var usesHTTPS: Bool? = nil
     }
 
     private static func queueFolder() throws -> URL {
@@ -67,14 +69,14 @@ enum ShareInbox {
         return staging
     }
 
-    static func commitJob(in staging: URL, accountKey: String, recipients: [String], photos: [String],
-                          messageIDs: [UUID]? = nil, uploadedImages: [UUID: ChatAttachment]? = nil) throws {
-        let ids = messageIDs ?? (0..<(recipients.count * photos.count)).map { _ in UUID() }
+    static func commitJob(in staging: URL, accountKey: String, recipients: [String], photos: [String]) throws -> URL {
+        let ids = (0..<(recipients.count * photos.count)).map { _ in UUID() }
         try saveJob(.init(accountKey: accountKey, recipients: recipients, photos: photos,
-                          messageIDs: ids, createdAt: .now, uploadedImages: uploadedImages), in: staging)
+                          messageIDs: ids, createdAt: .now, usesHTTPS: true), in: staging)
         let ready = staging.deletingLastPathComponent()
             .appendingPathComponent(String(staging.lastPathComponent.dropFirst()), isDirectory: true)
         try FileManager.default.moveItem(at: staging, to: ready)
+        return ready
     }
 
     static func stagedThumbnail(for file: URL) -> URL {
@@ -100,6 +102,92 @@ enum ShareInbox {
                   (0...job.messageIDs.count).contains(job.nextIndex) else { return nil }
             return (folder, job)
         }.sorted { $0.1.createdAt < $1.1.createdAt }
+    }
+
+    static func sharedThumbnail(for id: String) throws -> URL {
+        try folder().deletingLastPathComponent().appendingPathComponent("ChatThumbnails", isDirectory: true)
+            .appendingPathComponent(id).appendingPathExtension("jpg")
+    }
+
+    @MainActor
+    static func sendHTTPSJob(in folder: URL, snapshot: Session, session: AccountSession) async throws {
+        let fd = open(folder.appendingPathComponent(".lock").path, O_CREAT | O_RDWR, S_IRUSR | S_IWUSR)
+        guard fd >= 0 else {
+            if !FileManager.default.fileExists(atPath: folder.path) { return }
+            throw CocoaError(.fileWriteUnknown)
+        }
+        defer { close(fd) }
+        guard flock(fd, LOCK_EX | LOCK_NB) == 0 else { throw CocoaError(.fileLocking) }
+        defer { flock(fd, LOCK_UN) }
+
+        guard let (_, queued) = jobs(for: snapshot.key).first(where: { $0.0 == folder }),
+              queued.usesHTTPS == true else { throw AttachmentError.configuration }
+        var job = queued
+        let account = SIPAccount(host: snapshot.host, port: snapshot.port, user: snapshot.user, password: "")
+        let outbox = try sentFolder(account)
+        let service = AttachmentService(account: account, session: session, outgoingRoot: outbox)
+        let history = try ChatHistoryStore.shared()
+        let historyKey = "messages.\(account.user)@\(account.host):\(account.port)"
+        let manager = FileManager.default
+
+        while job.nextIndex < job.messageIDs.count {
+            try Task.checkCancellation()
+            guard currentSession()?.key == snapshot.key else { throw CancellationError() }
+            let index = job.nextIndex
+            let id = job.messageIDs[index]
+            let recipient = job.recipients[index / job.photos.count]
+            let name = job.photos[index % job.photos.count]
+            guard !name.isEmpty, name != ".", name != "..", name == (name as NSString).lastPathComponent else {
+                throw AttachmentError.download
+            }
+            let file = folder.appendingPathComponent(name)
+            let text: String
+            var attachment = job.uploadedImages?[id]
+            if [textExtension, linkExtension].contains(file.pathExtension) {
+                text = try messageText(String(contentsOf: file, encoding: .utf8))
+            } else {
+                text = ""
+                if attachment == nil {
+                    if isVideo(named: name) {
+                        attachment = try await service.uploadVideo(file, name: name, recipient: recipient, retainLocalCopy: false)
+                    } else {
+                        let kind: MediaKind = UTType(filenameExtension: file.pathExtension)?.conforms(to: .image) == true ? .image : .file
+                        attachment = try await service.upload(Data(contentsOf: file), name: name, kind: kind,
+                                                             recipient: recipient, retainLocalCopy: false)
+                    }
+                    if job.uploadedImages == nil { job.uploadedImages = [:] }
+                    job.uploadedImages?[id] = attachment
+                    try saveJob(job, in: folder)
+                }
+                if let attachment {
+                    let original = try service.localFile(attachment, outgoing: true)
+                    if !manager.fileExists(atPath: original.path) {
+                        try manager.createDirectory(at: original.deletingLastPathComponent(), withIntermediateDirectories: true)
+                        do { try manager.linkItem(at: file, to: original) }
+                        catch { try manager.copyItem(at: file, to: original) }
+                    }
+                    let thumbnail = stagedThumbnail(for: file)
+                    if attachment.kind == .image, manager.fileExists(atPath: thumbnail.path) {
+                        let target = try sharedThumbnail(for: attachment.url.lastPathComponent)
+                        if !manager.fileExists(atPath: target.path) {
+                            try manager.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+                            do { try manager.linkItem(at: thumbnail, to: target) }
+                            catch { try manager.copyItem(at: thumbnail, to: target) }
+                        }
+                    }
+                }
+            }
+            let body = try attachment?.wireText(sentAt: job.createdAt) ?? text
+            guard currentSession()?.key == snapshot.key else { throw CancellationError() }
+            try history.insertSharedMessage(.init(id: id, recipient: recipient, text: text,
+                                                  sentAt: job.createdAt, status: 0, attachment: attachment),
+                                            account: historyKey)
+            try await session.sendSharedMessage(account, id: id, recipient: recipient, body: body)
+            try history.markSharedMessageAccepted(id: id, account: historyKey)
+            job.nextIndex += 1
+            try saveJob(job, in: folder)
+        }
+        try manager.removeItem(at: folder)
     }
 
     struct SentPhoto: Codable {

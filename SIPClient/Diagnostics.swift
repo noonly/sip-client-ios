@@ -213,6 +213,22 @@ final class AccountSession {
 
     #endif
 
+    func sendSharedMessage(_ account: SIPAccount, id: UUID, recipient: String, body: String) async throws {
+        let payload = try JSONEncoder().encode(["id": id.uuidString, "recipient": recipient, "body": body])
+        let (data, status) = try await authorized(account) { token in
+            var request = URLRequest(url: Self.auth.appendingPathComponent("message"), timeoutInterval: 20)
+            request.httpMethod = "POST"
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
+            return try await send(request, body: payload, stage: "SHARE_SEND")
+        }
+        guard status == 202,
+              let result = try? JSONDecoder().decode([String: String].self, from: data),
+              result["id"] == id.uuidString else {
+            throw DiagnosticSubmissionError.http("SHARE_SEND", status)
+        }
+    }
+
     func authorized<Value>(_ account: SIPAccount,
                            request: (String) async throws -> (Value, Int)) async throws -> (Value, Int) {
         guard Self.supports(account) else { throw DiagnosticSubmissionError.unsupportedAccount }

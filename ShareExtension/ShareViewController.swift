@@ -50,7 +50,7 @@ private struct MediaShareForm: View {
     @State private var selected: [String] = []
     @State private var sending = false
     @State private var queued = false
-    @State private var uploadedPhotos = false
+    @State private var pendingFolder: URL?
     @State private var error: String?
 
     private var typedNumber: String { number.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -59,17 +59,14 @@ private struct MediaShareForm: View {
         NavigationStack {
             Form {
                 if queued {
-                    if uploadedPhotos {
-                        Text("Photos uploaded. Open Crocodile Call to send the messages.")
-                    } else {
-                        Text("Ready to send. Open Crocodile Call to finish sending.")
-                    }
+                    Text("Accepted for delivery.")
                 } else if let snapshot {
                     Section {
                         HStack {
                             TextField("Extension Number", text: $number)
                                 .textInputAutocapitalization(.never)
                                 .autocorrectionDisabled()
+                                .disabled(pendingFolder != nil)
                             Button {
                                 selected.append(typedNumber)
                                 number = ""
@@ -79,7 +76,7 @@ private struct MediaShareForm: View {
                             }
                             .buttonStyle(.borderless)
                             .disabled(!SIPAccount.validUser(typedNumber) || typedNumber == snapshot.user ||
-                                      selected.contains(typedNumber))
+                                      selected.contains(typedNumber) || pendingFolder != nil)
                         }
                         if sending { ProgressView() }
                         if let error { Text(error).foregroundStyle(.red) }
@@ -110,7 +107,7 @@ private struct MediaShareForm: View {
                         Button("Cancel", action: close).disabled(sending)
                     }
                     ToolbarItem(placement: .confirmationAction) {
-                        Button("Send") {
+                        Button(pendingFolder == nil ? "Send" : "Retry") {
                             sending = true
                             error = nil
                             let recipients = selected
@@ -155,6 +152,7 @@ private struct MediaShareForm: View {
             }
             .contentShape(Rectangle())
         }
+        .disabled(pendingFolder != nil)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
@@ -166,6 +164,12 @@ private struct MediaShareForm: View {
             return
         }
         do {
+            guard let session = ShareInbox.attachmentSession() else { throw AttachmentError.configuration }
+            if let pendingFolder {
+                try await ShareInbox.sendHTTPSJob(in: pendingFolder, snapshot: snapshot, session: session)
+                queued = true
+                return
+            }
             let staging = try ShareInbox.stageJob()
             defer { try? FileManager.default.removeItem(at: staging) }
             var names: [String] = []
@@ -211,29 +215,9 @@ private struct MediaShareForm: View {
             }
             guard !names.isEmpty else { throw AttachmentError.download }
             guard ShareInbox.currentSession()?.key == snapshot.key else { throw CancellationError() }
-            let ids = (0..<(recipients.count * names.count)).map { _ in UUID() }
-            var uploaded: [UUID: ChatAttachment] = [:]
-            let photoNames = Set(names.filter {
-                UTType(filenameExtension: ($0 as NSString).pathExtension)?.conforms(to: .image) == true
-            })
-            if !photoNames.isEmpty {
-                guard let session = ShareInbox.attachmentSession() else { throw AttachmentError.configuration }
-                let account = SIPAccount(host: snapshot.host, port: snapshot.port, user: snapshot.user, password: "")
-                let service = AttachmentService(account: account, session: session)
-                for (index, id) in ids.enumerated() {
-                    let name = names[index % names.count]
-                    let file = staging.appendingPathComponent(name)
-                    guard photoNames.contains(name) else { continue }
-                    guard ShareInbox.currentSession()?.key == snapshot.key else { throw CancellationError() }
-                    uploaded[id] = try await service.upload(Data(contentsOf: file), name: name, kind: .image,
-                                                            recipient: recipients[index / names.count],
-                                                            retainLocalCopy: false)
-                }
-            }
-            guard ShareInbox.currentSession()?.key == snapshot.key else { throw CancellationError() }
-            try ShareInbox.commitJob(in: staging, accountKey: snapshot.key, recipients: recipients, photos: names,
-                                     messageIDs: ids, uploadedImages: uploaded)
-            uploadedPhotos = !uploaded.isEmpty
+            let folder = try ShareInbox.commitJob(in: staging, accountKey: snapshot.key, recipients: recipients, photos: names)
+            pendingFolder = folder
+            try await ShareInbox.sendHTTPSJob(in: folder, snapshot: snapshot, session: session)
             queued = true
         } catch DiagnosticSubmissionError.credentialsRejected {
             self.error = String(localized: "Open Crocodile Call once to renew sharing access, then retry.")

@@ -109,12 +109,13 @@ struct AttachmentService {
         return try saveOutgoing(id: id, name: name, kind: kind, data: data)
     }
 
-    func uploadVideo(_ file: URL, name: String, recipient: String) async throws -> ChatAttachment {
+    func uploadVideo(_ file: URL, name: String, recipient: String,
+                     retainLocalCopy: Bool = true) async throws -> ChatAttachment {
         guard SIPAccount.validUser(recipient) else { throw AttachmentError.recipient }
         let size = try file.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
         guard (1...ShareInbox.maxVideoBytes).contains(size) else { throw AttachmentError.videoSize }
         if size <= Self.maxSize {
-            return try await upload(Data(contentsOf: file), name: name, kind: .file, recipient: recipient)
+            return try await upload(Data(contentsOf: file), name: name, kind: .file, recipient: recipient, retainLocalCopy: retainLocalCopy)
         }
 
         let root = Self.base.appendingPathComponent("upload").appendingPathComponent("video")
@@ -142,6 +143,9 @@ struct AttachmentService {
         } catch {
             if !Task.isCancelled { _ = try? await videoRequest(upload, method: "DELETE", expecting: 204) }
             throw error
+        }
+        if !retainLocalCopy {
+            return ChatAttachment(kind: .file, name: name, url: Self.base.appendingPathComponent("files").appendingPathComponent(id))
         }
         return try saveOutgoing(id: id, name: name, kind: .file, file: file)
     }
@@ -195,7 +199,14 @@ struct AttachmentService {
     }
 
     func localFile(_ attachment: ChatAttachment, outgoing: Bool) throws -> URL {
-        try localFile(attachment, outgoing: outgoing, legacy: false)
+        let local = try localFile(attachment, outgoing: outgoing, legacy: false)
+        if outgoing, outgoingRoot == nil, !FileManager.default.fileExists(atPath: local.path),
+           let sharedRoot = try? ShareInbox.sentFolder(account) {
+            let shared = AttachmentService(account: account, session: session, outgoingRoot: sharedRoot)
+            let sharedFile = try shared.localFile(attachment, outgoing: true, legacy: false)
+            if FileManager.default.fileExists(atPath: sharedFile.path) { return sharedFile }
+        }
+        return local
     }
 
     private func localFile(_ attachment: ChatAttachment, outgoing: Bool, legacy: Bool) throws -> URL {

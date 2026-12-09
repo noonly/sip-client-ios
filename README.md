@@ -47,3 +47,9 @@ npx wrangler secret put DIAGNOSTICS_READ_TOKEN
 ```
 
 管理页使用诊断编号和读取令牌查看提交者 ID 与报告，也可下载 `.txt`。报告超过 72 小时就无法通过 Worker 读取，R2 生命周期规则负责删除对象。iOS 用户用 tt.amazonberry.win 的 SIP 账号正常登录后，在「设置 → 本机记录 → 消息日志」预览并提交。App 按需获取和续期访问令牌，成功后可复制或分享诊断编号。
+
+### iOS 系统分享
+
+分享扩展在用户选择收件人后，使用共享钥匙串里的独立刷新令牌。主 App 登录时为扩展准备这份会话。扩展先上传媒体到附件 Worker，再调用 `https://auth.amazonberry.win/auth/token/message`。文字和链接直接提交消息。收到 `202 Accepted` 后，分享页显示已提交，主 App 可从 App Group 的 SQLite 读取发送记录。SIP 投递与已读回执沿用同一消息 ID。分享上传需要扩展保持运行，未完成的任务保存在共享队列中，可重试。
+
+上线时先部署配套服务端 `feature/shared-chat-sharing` 的 SIP 进程、令牌 CGI 和 Nginx 新路由，再发布此版本。附件 Worker 使用现有上传端点。

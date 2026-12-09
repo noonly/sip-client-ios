@@ -38,7 +38,8 @@ private enum AppStorageFiles {
             URL.applicationSupportDirectory.appendingPathComponent("SIPAttachments", isDirectory: true),
             URL.applicationSupportDirectory.appendingPathComponent("SIPReceivedAttachments", isDirectory: true),
             URL.cachesDirectory.appendingPathComponent("SIPAttachments", isDirectory: true)
-        ]
+        ] + ((try? ShareInbox.folder().deletingLastPathComponent()
+            .appendingPathComponent("ShareOutbox", isDirectory: true)).map { [$0] } ?? [])
     }
 
     static func snapshot(home: URL, bundle: URL, group: URL?) -> StorageSnapshot {
