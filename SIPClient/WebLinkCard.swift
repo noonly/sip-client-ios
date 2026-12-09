@@ -22,7 +22,7 @@ struct WebLinkCard: View {
 
     var body: some View {
         let preview = metadata ?? WebLinkMetadata.cached(for: url)
-        let isVideo = preview?.isVideo == true || WebLinkMetadata.isDirectVideo(url)
+        let isVideo = preview?.isVideo == true || WebLinkMetadata.isVideoLink(url)
         VStack(alignment: .leading, spacing: 4) {
             let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
             if ShareInbox.webURL(trimmed)?.absoluteString != url.absoluteString {
@@ -128,6 +128,42 @@ private final class WebLinkMetadata {
         ["mp4", "m4v", "mov", "m3u8"].contains(url.pathExtension.lowercased())
     }
 
+    static func isVideoLink(_ url: URL) -> Bool {
+        isDirectVideo(url) || youtubeVideoID(url) != nil || isDouyinVideo(url)
+    }
+
+    private static func youtubeVideoID(_ url: URL) -> String? {
+        let path = url.path.split(separator: "/")
+        let id: String?
+        switch url.host?.lowercased() {
+        case "youtu.be", "www.youtu.be":
+            id = path.count == 1 ? path.first.map(String.init) : nil
+        case "youtube.com", "www.youtube.com", "m.youtube.com":
+            if url.path == "/watch" {
+                id = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+                    .queryItems?.first(where: { $0.name == "v" })?.value
+            } else if path.count == 2, ["shorts", "live", "embed"].contains(path[0]) {
+                id = String(path[1])
+            } else {
+                id = nil
+            }
+        default:
+            id = nil
+        }
+        guard let id, id.range(of: #"^[A-Za-z0-9_-]{11}$"#, options: .regularExpression) != nil,
+              id.utf8.count == 11 else { return nil }
+        return id
+    }
+
+    private static func isDouyinVideo(_ url: URL) -> Bool {
+        switch url.host?.lowercased() {
+        case "v.douyin.com": return !url.path.split(separator: "/").isEmpty
+        case "douyin.com", "www.douyin.com", "m.douyin.com", "www.iesdouyin.com":
+            return url.path.hasPrefix("/video/") || url.path.hasPrefix("/share/video/")
+        default: return false
+        }
+    }
+
     static func cached(for url: URL) -> WebLinkMetadata? {
         guard WebPreviewRedirects.allows(url) else { return nil }
         let key = url as NSURL
@@ -148,7 +184,7 @@ private final class WebLinkMetadata {
         if let pending = inFlight[url] { return await pending.value }
         let task = Task {
             let metadata = await fetchPreview(for: url) ?? .init(
-                title: nil, image: nil, isVideo: isDirectVideo(url), expiresAt: .now.addingTimeInterval(3600)
+                title: nil, image: nil, isVideo: isVideoLink(url), expiresAt: .now.addingTimeInterval(3600)
             )
             remember(metadata, for: url)
             save(metadata, for: url)
@@ -160,7 +196,8 @@ private final class WebLinkMetadata {
     }
 
     private static func cacheFile(for url: URL) -> URL {
-        let digest = SHA256.hash(data: Data(url.absoluteString.utf8))
+        let key = youtubeVideoID(url) != nil || isDouyinVideo(url) ? "video-preview-v2:" + url.absoluteString : url.absoluteString
+        let digest = SHA256.hash(data: Data(key.utf8))
         let name = digest.map { String(format: "%02x", $0) }.joined()
         return directory.appendingPathComponent(name).appendingPathExtension("json")
     }
@@ -198,34 +235,46 @@ private final class WebLinkMetadata {
             let image = try? await generator.image(at: .zero).image
             metadata = .init(title: url.lastPathComponent, image: image.map { UIImage(cgImage: $0) }, isVideo: true)
         } else {
-            guard let (data, pageURL) = try? await fetch(url, limit: 256 * 1024, mimePrefix: "text/html"),
-                  !Task.isCancelled else { return nil }
-            let html = String(decoding: data, as: UTF8.self)
-            let tags = PageMetadata(html: html)
-            let poster = tags.values["og:image:secure_url"] ?? tags.values["og:image"] ?? tags.values["twitter:image"]
-            var image: UIImage?
-            if let poster, let url = URL(string: poster, relativeTo: pageURL)?.absoluteURL,
-               let (bytes, _) = try? await fetch(url, limit: 1024 * 1024, mimePrefix: "image/") {
-                let frame = await Task.detached(priority: .utility) {
-                    let settings = [
-                        kCGImageSourceCreateThumbnailFromImageAlways: true,
-                        kCGImageSourceCreateThumbnailWithTransform: true,
-                        kCGImageSourceThumbnailMaxPixelSize: 484
-                    ] as CFDictionary
-                    return CGImageSourceCreateWithData(bytes as CFData, nil).flatMap {
-                        CGImageSourceCreateThumbnailAtIndex($0, 0, settings)
-                    }
-                }.value
-                image = frame.map { UIImage(cgImage: $0) }
-            }
-            metadata = .init(title: tags.values["og:title"] ?? tags.values["twitter:title"] ?? tags.title,
-                             description: tags.values["og:description"] ?? tags.values["description"]
-                                ?? tags.values["twitter:description"],
-                             image: image,
-                             isVideo: tags.values["og:type"]?.hasPrefix("video") == true
-                                || tags.values["og:video"] != nil || tags.values["twitter:player"] != nil)
+            let page = try? await fetch(url, limit: 256 * 1024, mimePrefix: "text/html")
+            guard !Task.isCancelled else { return nil }
+            let pageURL = page?.1 ?? url
+            let tags = page.map { PageMetadata(html: String(decoding: $0.0, as: UTF8.self)) }
+            let values = tags?.values ?? [:]
+            let poster = values["og:image:secure_url"] ?? values["og:image"]
+                ?? values["twitter:image"] ?? values["twitter:image:src"] ?? values["thumbnailurl"]
+            let videoID = youtubeVideoID(pageURL) ?? youtubeVideoID(url)
+            let youtubePoster = videoID.flatMap { URL(string: "https://i.ytimg.com/vi/\($0)/hqdefault.jpg") }
+            let pagePoster = poster.flatMap { URL(string: $0, relativeTo: pageURL)?.absoluteURL }
+            var image = await thumbnail(from: youtubePoster ?? pagePoster)
+            if image == nil, youtubePoster != nil { image = await thumbnail(from: pagePoster) }
+            guard page != nil || image != nil else { return nil }
+            let isVideo = isVideoLink(url) || isVideoLink(pageURL)
+                || values["og:type"]?.hasPrefix("video") == true
+                || values["og:video"] != nil || values["twitter:player"] != nil
+            metadata = .init(title: values["og:title"] ?? values["twitter:title"] ?? tags?.title,
+                             description: values["og:description"] ?? values["description"]
+                                ?? values["twitter:description"],
+                             image: image, isVideo: isVideo,
+                             expiresAt: isVideo && image == nil ? .now.addingTimeInterval(3600) : nil)
         }
         return metadata
+    }
+
+    private static func thumbnail(from url: URL?) async -> UIImage? {
+        guard let url, let (bytes, _) = try? await fetch(url, limit: 1024 * 1024, mimePrefix: "image/") else {
+            return nil
+        }
+        let frame = await Task.detached(priority: .utility) {
+            let settings = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: 484
+            ] as CFDictionary
+            return CGImageSourceCreateWithData(bytes as CFData, nil).flatMap {
+                CGImageSourceCreateThumbnailAtIndex($0, 0, settings)
+            }
+        }.value
+        return frame.map { UIImage(cgImage: $0) }
     }
 
     private static func fetch(_ url: URL, limit: Int, mimePrefix: String) async throws -> (Data, URL) {
@@ -284,7 +333,7 @@ private struct PageMetadata {
                       let value = (2...4).compactMap({ Range(attribute.range(at: $0), in: tag) }).first else { continue }
                 attributes[tag[name].lowercased()] = Self.clean(String(tag[value]))
             }
-            if let name = (attributes["property"] ?? attributes["name"])?.lowercased(),
+            if let name = (attributes["property"] ?? attributes["name"] ?? attributes["itemprop"])?.lowercased(),
                let content = attributes["content"], !content.isEmpty, values[name] == nil {
                 values[name] = content
             }
