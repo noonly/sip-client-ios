@@ -3024,10 +3024,14 @@ private struct PhotoAssetImage: View {
 private struct DeliveryStatusIcon: View {
     let state: DeliveryState
     var pending = false
+    @ScaledMetric(relativeTo: .caption2) private var iconWidth: CGFloat = 18
+    @ScaledMetric(relativeTo: .caption2) private var iconHeight: CGFloat = 15
 
     var body: some View {
         Image(systemName: pending ? "clock" : state.symbol)
             .foregroundStyle(state == .submitted ? Color.gray : .green)
+            .frame(width: iconWidth, height: iconHeight)
+            .transaction { $0.animation = nil }
             .accessibilityLabel(Text(pending ? AppLanguage.text("发送中") : state.label))
     }
 }
