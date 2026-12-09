@@ -3717,47 +3717,18 @@ private struct MessageBubble: View {
 
     var body: some View {
         VStack(alignment: incoming ? .leading : .trailing, spacing: 3) {
-            Group {
-                if let attachment = message.attachment {
-                    switch attachment.kind {
-                    case .image:
-                        imageAttachment(attachment)
-                    case .voice:
-                        voiceAttachment(attachment)
-                    case .file:
-                        if attachment.isVideo {
-                            videoAttachment(attachment)
-                        } else {
-                            Button { openFile(attachment) } label: {
-                                if downloading { ProgressView() }
-                                else { Label(attachment.name, systemImage: attachment.kind.icon) }
-                            }
-                            .buttonStyle(.plain)
-                            .disabled(downloading)
-                        }
-                    }
-                } else {
-                    Text(message.text)
-                }
-            }
-            .padding(.horizontal, hasVisualPreview ? 0 : 14)
-            .padding(.vertical, hasVisualPreview ? 0 : 9)
-            .foregroundStyle(incoming || hasVisualPreview ? Color.primary : .white)
-            .background(hasVisualPreview ? Color.clear :
-                        (incoming ? Color(uiColor: .secondarySystemBackground) : .accentColor),
-                        in: RoundedRectangle(cornerRadius: 18))
-            .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 12))
-            .contextMenu {
-                Button(AppLanguage.text("转发"), systemImage: "arrowshape.turn.up.right", action: forward)
-                    .disabled(model.account == nil || model.sending)
-                if message.attachment == nil {
-                    Button(AppLanguage.text("复制"), systemImage: "doc.on.doc") {
-                        UIPasteboard.general.string = message.text
-                    }
-                }
-                Button(role: .destructive, action: delete) {
-                    Label(AppLanguage.text("删除消息"), systemImage: "trash")
-                }
+            if let attachment = message.attachment, attachment.kind == .image {
+                imageAttachment(attachment)
+            } else {
+                withMessageMenu(
+                    otherContent
+                        .padding(.horizontal, hasVisualPreview ? 0 : 14)
+                        .padding(.vertical, hasVisualPreview ? 0 : 9)
+                        .foregroundStyle(incoming || hasVisualPreview ? Color.primary : .white)
+                        .background(hasVisualPreview ? Color.clear :
+                                    (incoming ? Color(uiColor: .secondarySystemBackground) : .accentColor),
+                                    in: RoundedRectangle(cornerRadius: 18))
+                )
             }
             HStack(spacing: 5) {
                 Text(message.sentAt.shortCommunicationTime)
@@ -3777,26 +3748,70 @@ private struct MessageBubble: View {
         }
     }
 
+    @ViewBuilder
+    private var otherContent: some View {
+        if let attachment = message.attachment {
+            if attachment.kind == .voice {
+                voiceAttachment(attachment)
+            } else if attachment.isVideo {
+                videoAttachment(attachment)
+            } else {
+                Button { openFile(attachment) } label: {
+                    if downloading { ProgressView() }
+                    else { Label(attachment.name, systemImage: attachment.kind.icon) }
+                }
+                .buttonStyle(.plain)
+                .disabled(downloading)
+            }
+        } else {
+            Text(message.text)
+        }
+    }
+
+    private func withMessageMenu<Content: View>(_ content: Content) -> some View {
+        content
+            .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 8))
+            .contextMenu {
+                Button(AppLanguage.text("转发"), systemImage: "arrowshape.turn.up.right", action: forward)
+                    .disabled(model.account == nil || model.sending)
+                if message.attachment == nil {
+                    Button(AppLanguage.text("复制"), systemImage: "doc.on.doc") {
+                        UIPasteboard.general.string = message.text
+                    }
+                }
+                Button(role: .destructive, action: delete) {
+                    Label(AppLanguage.text("删除消息"), systemImage: "trash")
+                }
+            }
+    }
+
     private func imageAttachment(_ attachment: ChatAttachment) -> some View {
         ZStack(alignment: incoming ? .leading : .trailing) {
-            if let thumbnail = thumbnail ?? Self.thumbnailCache.object(forKey: thumbnailKey) {
-                Button { openGallery(thumbnail) } label: {
-                    Image(uiImage: thumbnail)
-                        .resizable()
-                        .scaledToFit()
-                        .clipShape(.rect(cornerRadius: 8))
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(attachment.name)
+            if let thumbnail = thumbnail ?? Self.thumbnailCache.object(forKey: thumbnailKey),
+               thumbnail.size.width > 0, thumbnail.size.height > 0 {
+                let scale = 220 / max(thumbnail.size.width, thumbnail.size.height)
+                withMessageMenu(
+                    Button { openGallery(thumbnail) } label: {
+                        Image(uiImage: thumbnail)
+                            .resizable()
+                            .frame(width: thumbnail.size.width * scale, height: thumbnail.size.height * scale)
+                            .clipShape(.rect(cornerRadius: 8))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(attachment.name)
+                )
             } else if imageUnavailable {
-                Button { thumbnailRetry += 1 } label: {
-                    Label(attachment.name, systemImage: "arrow.clockwise")
-                        .lineLimit(2)
-                }
-                .buttonStyle(.plain)
+                withMessageMenu(
+                    Button { thumbnailRetry += 1 } label: {
+                        Label(attachment.name, systemImage: "arrow.clockwise")
+                            .lineLimit(2)
+                    }
+                    .buttonStyle(.plain)
+                )
                 .frame(maxWidth: .infinity)
             } else {
-                ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+                withMessageMenu(ProgressView().padding(12))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
         .frame(width: 220, height: 220, alignment: incoming ? .leading : .trailing)
