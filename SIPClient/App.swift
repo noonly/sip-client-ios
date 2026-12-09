@@ -1014,6 +1014,7 @@ private struct Dashboard: View {
                     .presentationDetents([.medium])
                 }
             }
+            .toolbar(conversations.isEmpty ? .visible : .hidden, for: .tabBar)
             .tabItem { Label(AppLanguage.text("信息"), systemImage: "message") }
             .badge(model.unreadMessageCount)
             .tag(Page.messages)
@@ -2194,7 +2195,6 @@ struct Conversation: View {
         }
         .navigationTitle(contact?.displayName(fallback: recipient) ?? recipient)
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar(.hidden, for: .tabBar)
         .toolbar {
             ToolbarItem(placement: .principal) {
                 Button {
@@ -2225,7 +2225,6 @@ struct Conversation: View {
                 showingContactDetails = false
                 if number != recipient { openMessages(number) }
             }
-            .toolbar(.hidden, for: .tabBar)
         }
         .confirmationDialog(AppLanguage.text("启用标准回执？"), isPresented: $confirmCPIM, titleVisibility: .visible) {
             Button(AppLanguage.text("启用")) { setCPIM(true) }
