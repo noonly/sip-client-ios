@@ -2957,7 +2957,13 @@ private struct PhotoPager: UIViewControllerRepresentable {
             guard let item else { return }
             let visible = controller.viewControllers?.first as? PhotoPageController
             guard visible?.item.id != item.id || visible?.item.source != item.source else { return }
-            controller.setViewControllers([page(item)], direction: .forward, animated: false)
+            let next = page(item)
+            visible?.setPlaybackVisible(false)
+            controller.setViewControllers([next], direction: .forward, animated: false) { [weak controller, weak next] _ in
+                guard let controller, let next, controller.viewIfLoaded?.window != nil,
+                      controller.viewControllers?.first === next else { return }
+                next.setPlaybackVisible(true)
+            }
         }
 
         private func page(_ item: PhotoPage) -> PhotoPageController {
@@ -2994,13 +3000,17 @@ private struct PhotoPager: UIViewControllerRepresentable {
                 apply(PhotoPager(items: pending.items, selection: visible?.item.id ?? pending.selection,
                                      close: pending.close, selected: pending.selected), to: controller)
             }
+            if let current = controller.viewControllers?.first as? PhotoPageController,
+               controller.viewIfLoaded?.window != nil {
+                current.setPlaybackVisible(true)
+            }
             if completed, let visible { pager.selected(visible.item.id) }
         }
     }
 }
 
 @MainActor
-private final class PhotoPageController: UIViewController, UIScrollViewDelegate {
+private final class PhotoPageController: UIViewController, UIScrollViewDelegate, UIGestureRecognizerDelegate {
     let item: PhotoPage
     private let cache: NSCache<NSString, UIImage>
     private let close: () -> Void
@@ -3090,6 +3100,11 @@ private final class PhotoPageController: UIViewController, UIScrollViewDelegate 
             button.widthAnchor.constraint(equalToConstant: 44),
             button.heightAnchor.constraint(equalToConstant: 44)
         ])
+        if case .video = item.source {
+            let tap = UITapGestureRecognizer(target: self, action: #selector(closeOnTap))
+            tap.delegate = self
+            surface.addGestureRecognizer(tap)
+        }
         playButton = button
         updateVideoButton(playing: false)
         NotificationCenter.default.addObserver(self, selector: #selector(videoFinished(_:)),
@@ -3098,8 +3113,21 @@ private final class PhotoPageController: UIViewController, UIScrollViewDelegate 
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
-        isVisible = true
-        if let player, player.currentItem != nil {
+        setPlaybackVisible(true)
+    }
+
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        setPlaybackVisible(false)
+    }
+
+    func setPlaybackVisible(_ visible: Bool) {
+        guard let player, visible != isVisible else { return }
+        isVisible = visible
+        if !visible {
+            player.pause()
+            updateVideoButton(playing: false)
+        } else if player.currentItem != nil {
             player.play()
             updateVideoButton(playing: true)
         } else {
@@ -3107,11 +3135,9 @@ private final class PhotoPageController: UIViewController, UIScrollViewDelegate 
         }
     }
 
-    override func viewWillDisappear(_ animated: Bool) {
-        super.viewWillDisappear(animated)
-        isVisible = false
-        player?.pause()
-        updateVideoButton(playing: false)
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        guard let playButton, let hit = touch.view else { return true }
+        return hit !== playButton && !hit.isDescendant(of: playButton)
     }
 
     private func updateVideoButton(playing: Bool) {
@@ -3449,6 +3475,7 @@ private struct MessageBubble: View {
             }
             .frame(width: 220, height: 150)
             .clipShape(.rect(cornerRadius: 8))
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .disabled(downloading)
