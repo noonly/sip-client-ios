@@ -1,6 +1,7 @@
 import AVFoundation
 import ImageIO
 import Photos
+import PhotosUI
 import QuickLook
 import SwiftUI
 import UniformTypeIdentifiers
@@ -2031,9 +2032,9 @@ struct Conversation: View {
             Text(AppLanguage.text("只有确认对方客户端支持 CPIM 时才启用。否则对方可能看到消息封装内容。"))
         }
         .sheet(isPresented: $choosingPhoto) {
-            ChatPhotoPicker { assets in
+            ChatPhotoPicker { items in
                 choosingPhoto = false
-                sendLibraryMedia(assets)
+                sendLibraryMedia(items)
             }
         }
         .fileImporter(isPresented: $importingFile, allowedContentTypes: [.item]) { result in
@@ -2074,7 +2075,7 @@ struct Conversation: View {
         withTransaction(transaction) { gallery = selection }
     }
 
-    private func sendLibraryMedia(_ assets: [PHAsset]) {
+    private func sendLibraryMedia(_ items: [LibraryMediaSelection]) {
         guard !loadingMedia else { return }
         loadingMedia = true
         Task {
@@ -2082,9 +2083,9 @@ struct Conversation: View {
                 loadingMedia = false
             }
             var failure: String?
-            for asset in assets {
+            for item in items {
                 do {
-                    let media = try await ChatPhotoPicker.media(for: asset)
+                    let media = try await item.media()
                     guard await model.send(to: recipient, text: "", media: media) else { break }
                 } catch {
                     if failure == nil { failure = error.localizedDescription }
@@ -2206,59 +2207,127 @@ private struct ChatBottomPin: UIViewRepresentable {
     }
 }
 
+private enum LibraryMediaSelection {
+    case asset(PHAsset)
+    case provider(NSItemProvider)
+
+    func media() async throws -> DraftMedia {
+        switch self {
+        case .asset(let asset):
+            return try await ChatPhotoPicker.media(for: asset)
+        case .provider(let provider):
+            return try await Self.readProvider(provider)
+        }
+    }
+
+    private static func readProvider(_ provider: NSItemProvider) async throws -> DraftMedia {
+        let isVideo = !provider.hasItemConformingToTypeIdentifier(UTType.image.identifier)
+        let expected: UTType = isVideo ? .movie : .image
+        let type = provider.registeredTypeIdentifiers.compactMap { UTType($0) }
+            .first { $0.conforms(to: expected) } ?? expected
+        return try await withCheckedThrowingContinuation { continuation in
+            provider.loadFileRepresentation(forTypeIdentifier: type.identifier) { file, error in
+                do {
+                    guard let file else { throw error ?? AttachmentError.download }
+                    let suffix: String
+                    if isVideo {
+                        let fileSuffix = file.pathExtension
+                        let candidate = ShareInbox.isVideo(named: file.lastPathComponent)
+                            ? fileSuffix : type.preferredFilenameExtension ?? ""
+                        guard ShareInbox.isVideo(named: "Video." + candidate) else { throw AttachmentError.download }
+                        suffix = candidate
+                    } else {
+                        guard let source = CGImageSourceCreateWithURL(file as CFURL, nil),
+                              let identifier = CGImageSourceGetType(source),
+                              let extensionName = UTType(identifier as String)?.preferredFilenameExtension else {
+                            throw AttachmentError.download
+                        }
+                        suffix = extensionName
+                    }
+                    let name = AppLanguage.text(isVideo ? "视频" : "图片") + "." + suffix
+                    let media = try DraftMedia.read(file, kind: isVideo ? .file : .image, name: name)
+                    continuation.resume(returning: media)
+                } catch {
+                    continuation.resume(throwing: error)
+                }
+            }
+        }
+    }
+}
+
+private struct SystemChatMediaPicker: UIViewControllerRepresentable {
+    let finish: ([LibraryMediaSelection]) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(finish: finish) }
+
+    func makeUIViewController(context: Context) -> PHPickerViewController {
+        var configuration = PHPickerConfiguration()
+        configuration.filter = .any(of: [.images, .videos])
+        configuration.selection = .ordered
+        configuration.selectionLimit = 0
+        configuration.preferredAssetRepresentationMode = .current
+        let picker = PHPickerViewController(configuration: configuration)
+        picker.delegate = context.coordinator
+        return picker
+    }
+
+    func updateUIViewController(_ picker: PHPickerViewController, context: Context) {
+        context.coordinator.finish = finish
+    }
+
+    final class Coordinator: NSObject, PHPickerViewControllerDelegate {
+        var finish: ([LibraryMediaSelection]) -> Void
+
+        init(finish: @escaping ([LibraryMediaSelection]) -> Void) { self.finish = finish }
+
+        func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
+            finish(results.map { .provider($0.itemProvider) })
+        }
+    }
+}
+
 private struct ChatPhotoPicker: View {
-    let send: ([PHAsset]) -> Void
+    let send: ([LibraryMediaSelection]) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var assets: [PHAsset] = []
     @State private var selection: [PHAsset] = []
     @State private var previewID: String?
     @State private var sendingSelection = false
-    @State private var access: PHAuthorizationStatus = .notDetermined
+    @State private var showingSystemPicker = PHPhotoLibrary.authorizationStatus(for: .readWrite) != .authorized
 
     var body: some View {
-        NavigationStack {
-            Group {
-                if access == .authorized || access == .limited {
-                    if assets.isEmpty {
-                        ContentUnavailableView(AppLanguage.text("图片"), systemImage: "photo")
-                    } else {
-                        GeometryReader { geometry in
-                            let side = floor((geometry.size.width - 4) / 3)
-                            ScrollView {
-                                LazyVGrid(columns: Array(repeating: GridItem(.fixed(side), spacing: 2), count: 3), spacing: 2) {
-                                    ForEach(assets, id: \.localIdentifier) { asset in
-                                        photoCell(asset, side: side)
-                                    }
+        Group {
+            if showingSystemPicker {
+                SystemChatMediaPicker { items in
+                    if items.isEmpty { dismiss() }
+                    else { send(items) }
+                }
+            } else {
+                NavigationStack {
+                    GeometryReader { geometry in
+                        let side = floor((geometry.size.width - 4) / 3)
+                        ScrollView {
+                            LazyVGrid(columns: Array(repeating: GridItem(.fixed(side), spacing: 2), count: 3), spacing: 2) {
+                                ForEach(assets, id: \.localIdentifier) { asset in
+                                    photoCell(asset, side: side)
                                 }
                             }
                         }
                     }
-                } else if access == .notDetermined {
-                    ProgressView()
-                } else {
-                    Button(AppLanguage.text("设置"), systemImage: "gear") {
-                        if let url = URL(string: UIApplication.openSettingsURLString) {
-                            UIApplication.shared.open(url)
+                    .navigationTitle(AppLanguage.text("图片"))
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button(AppLanguage.text("取消")) { dismiss() }
                         }
-                    }
-                }
-            }
-            .navigationTitle(AppLanguage.text("图片"))
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button(AppLanguage.text("取消")) { dismiss() }
-                }
-                if access == .limited {
-                    ToolbarItem(placement: .bottomBar) {
-                        Button(AppLanguage.text("设置"), systemImage: "gear") {
-                            if let url = URL(string: UIApplication.openSettingsURLString) {
-                                UIApplication.shared.open(url)
+                        ToolbarItem(placement: .bottomBar) {
+                            Button(AppLanguage.text("系统相册"), systemImage: "photo.on.rectangle") {
+                                showingSystemPicker = true
                             }
                         }
+                        ToolbarItem(placement: .confirmationAction) { sendButton }
                     }
                 }
-                ToolbarItem(placement: .confirmationAction) { sendButton }
             }
         }
         .task { await loadLibrary() }
@@ -2392,15 +2461,13 @@ private struct ChatPhotoPicker: View {
         guard !selection.isEmpty, !sendingSelection else { return }
         sendingSelection = true
         previewID = nil
-        send(selection)
+        send(selection.map { .asset($0) })
     }
 
     private func loadLibrary() async {
-        let current = PHPhotoLibrary.authorizationStatus(for: .readWrite)
-        access = current == .notDetermined ? await PHPhotoLibrary.requestAuthorization(for: .readWrite) : current
-        guard access == .authorized || access == .limited else {
-            assets = []
-            selection = []
+        guard !showingSystemPicker else { return }
+        guard PHPhotoLibrary.authorizationStatus(for: .readWrite) == .authorized else {
+            showingSystemPicker = true
             return
         }
         let options = PHFetchOptions()
@@ -2410,6 +2477,10 @@ private struct ChatPhotoPicker: View {
             PHAsset.fetchAssets(with: kind, options: options).enumerateObjects { asset, _, _ in
                 media.append(asset)
             }
+        }
+        guard media.contains(where: { $0.mediaType == .video }) else {
+            showingSystemPicker = true
+            return
         }
         assets = media.sorted {
             let lhs = $0.creationDate ?? .distantPast
