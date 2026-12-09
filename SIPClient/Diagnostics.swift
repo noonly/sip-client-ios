@@ -214,7 +214,8 @@ final class AccountSession {
     #endif
 
     func sendSharedMessage(_ account: SIPAccount, id: UUID, recipient: String, body: String) async throws {
-        let payload = try JSONEncoder().encode(["id": id.uuidString, "recipient": recipient, "body": body])
+        let payload = try JSONEncoder().encode(["id": id.uuidString, "recipient": recipient,
+                                                "body": body, "format": "cpim"])
         let (data, status) = try await authorized(account) { token in
             var request = URLRequest(url: Self.auth.appendingPathComponent("message"), timeoutInterval: 20)
             request.httpMethod = "POST"

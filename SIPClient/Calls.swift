@@ -612,10 +612,13 @@ final class VoiceCall: NSObject, ObservableObject {
     func message(to user: String, body: String, contentType: String = "text/plain",
                  messageID: UUID? = nil) async throws -> Int {
         guard let core, let configuration, let sdkAccount else { throw SIPError.connection }
-        guard body.utf8.count <= 1000 else { throw SIPError.tooLong }
         let room = try chatRoom(for: user, core: core, configuration: configuration)
         let textCPIM = contentType == CPIMMessage.type ? CPIMMessage(body) : nil
         let nativeCPIM = textCPIM?.contentType == "text/plain"
+        let limit = contentType == CPIMMessage.type && !nativeCPIM ? 4096 : 1000
+        guard (nativeCPIM ? textCPIM?.body.utf8.count ?? 0 : body.utf8.count) <= limit else {
+            throw SIPError.tooLong
+        }
         let id = messageID ?? UUID()
         if let params = sdkAccount.params?.clone(), params.cpimInBasicChatRoomEnabled != nativeCPIM {
             params.cpimInBasicChatRoomEnabled = nativeCPIM

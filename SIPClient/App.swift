@@ -261,7 +261,7 @@ final class PhoneModel: ObservableObject {
     }
 
     func send(to recipient: String, text: String, media: DraftMedia? = nil,
-              useCPIM: Bool = false, messageID id: UUID = UUID(), sharedThumbnail: URL? = nil,
+              messageID id: UUID = UUID(), sharedThumbnail: URL? = nil,
               uploadedAttachment: ChatAttachment? = nil) async -> Bool {
         guard let client, let account, !sending else { return false }
         sending = true
@@ -282,20 +282,14 @@ final class PhoneModel: ObservableObject {
             voice.logActivity("MESSAGE Outgoing id=\(id) type=\(type) from=\(account.user) to=\(recipient)")
             inFlight = (id, recipient, .submitted)
             defer { inFlight = nil }
+            let cpim = CPIMMessage.text(body, id: id, from: account.identity,
+                                        to: "sip:\(recipient)@\(account.host)")
             let status: Int
-            if attachment == nil && useCPIM {
-                let cpim = CPIMMessage.text(body, id: id, from: account.identity,
-                                            to: "sip:\(recipient)@\(account.host)")
-                do {
-                    status = try await client.message(to: recipient, body: cpim, contentType: CPIMMessage.type, messageID: id)
-                } catch SIPError.response(415) {
-                    status = try await client.message(to: recipient, body: body, messageID: id)
-                }
-            } else if attachment == nil {
-                status = try await client.message(to: recipient, body: body, messageID: id)
-            } else {
-                let tracked = TrackedMessage(id: id, text: body)
-                status = try await client.message(to: recipient, body: tracked.body, messageID: id)
+            do {
+                status = try await client.message(to: recipient, body: cpim, contentType: CPIMMessage.type, messageID: id)
+            } catch SIPError.response(415) {
+                let fallback = attachment == nil ? body : TrackedMessage(id: id, text: body).body
+                status = try await client.message(to: recipient, body: fallback, messageID: id)
             }
             voice.logActivity("MESSAGE Sent id=\(id) status=\(status) from=\(account.user) to=\(recipient)")
             if let attachment, attachment.kind == .image, let sharedThumbnail,
@@ -1912,25 +1906,6 @@ struct Conversation: View {
 
     private let emoji = ["😀", "😂", "😊", "😍", "🤔", "😢", "😅", "👍", "👏", "🙏", "❤️", "🎉", "👋", "👌", "🔥", "✅"]
 
-    @AppStorage("cpimEnabledConversations") private var cpimEnabledConversations = ""
-    @State private var confirmCPIM = false
-
-    private var conversationKey: String {
-        guard let account = model.account else { return recipient }
-        return "\(account.user)@\(account.host):\(account.port)/\(recipient)"
-    }
-
-    private var useCPIM: Bool {
-        cpimEnabledConversations.split(separator: ",").contains(Substring(conversationKey))
-    }
-
-    private func setCPIM(_ enabled: Bool) {
-        var entries = Set(cpimEnabledConversations.split(separator: ",").map(String.init))
-        if enabled { entries.insert(conversationKey) }
-        else { entries.remove(conversationKey) }
-        cpimEnabledConversations = entries.sorted().joined(separator: ",")
-    }
-
     var body: some View {
         let newest = model.history.lazy.filter { $0.recipient == recipient }
         let window = Array(newest.prefix(messageLimit + 1))
@@ -2231,27 +2206,12 @@ struct Conversation: View {
                 .buttonStyle(.plain)
                 .accessibilityHint(AppLanguage.text("好友详情"))
             }
-            ToolbarItem(placement: .topBarTrailing) {
-                Menu(AppLanguage.text("消息选项"), systemImage: "ellipsis.circle") {
-                    if useCPIM {
-                        Button(AppLanguage.text("关闭标准回执"), systemImage: "text.bubble") { setCPIM(false) }
-                    } else {
-                        Button(AppLanguage.text("启用标准回执"), systemImage: "checkmark.bubble") { confirmCPIM = true }
-                    }
-                }
-            }
         }
         .navigationDestination(isPresented: $showingContactDetails) {
             ContactDetails(id: contact?.id, fallbackRecipient: recipient, account: model.account, dial: dial) { number in
                 showingContactDetails = false
                 if number != recipient { openMessages(number) }
             }
-        }
-        .confirmationDialog(AppLanguage.text("启用标准回执？"), isPresented: $confirmCPIM, titleVisibility: .visible) {
-            Button(AppLanguage.text("启用")) { setCPIM(true) }
-            Button(AppLanguage.text("取消"), role: .cancel) {}
-        } message: {
-            Text(AppLanguage.text("只有确认对方客户端支持 CPIM 时才启用。否则对方可能看到消息封装内容。"))
         }
         .fullScreenCover(isPresented: $showingCamera) {
             ChatCamera { image in
@@ -2393,9 +2353,8 @@ struct Conversation: View {
         let original = draft
         let body = original.trimmingCharacters(in: .whitespacesAndNewlines)
         let media = pendingMedia
-        let standardReceipts = useCPIM
         Task {
-            if await model.send(to: recipient, text: body, media: media, useCPIM: standardReceipts) {
+            if await model.send(to: recipient, text: body, media: media) {
                 if media != nil { pendingMedia = nil }
                 else if draft == original { draft = "" }
             }
