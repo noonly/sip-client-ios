@@ -7,7 +7,8 @@ enum ShareInbox {
     static let maxBytes = 10 * 1024 * 1024
 
     static func isVideo(named name: String) -> Bool {
-        let suffix = (name as NSString).pathExtension
+        let suffix = (name as NSString).pathExtension.lowercased()
+        if ["mov", "mp4", "m4v"].contains(suffix) { return true }
         return UTType(filenameExtension: suffix)?.conforms(to: .movie) == true
     }
 
