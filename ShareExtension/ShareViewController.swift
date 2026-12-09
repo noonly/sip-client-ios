@@ -221,6 +221,8 @@ private struct MediaShareForm: View {
             queued = true
         } catch DiagnosticSubmissionError.credentialsRejected {
             self.error = String(localized: "Open Crocodile Call once to renew sharing access, then retry.")
+        } catch let failure as DiagnosticSubmissionError {
+            self.error = failure.diagnosticCode
         } catch {
             self.error = error.localizedDescription
         }

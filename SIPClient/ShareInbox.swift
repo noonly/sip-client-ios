@@ -94,14 +94,19 @@ enum ShareInbox {
                 at: root, includingPropertiesForKeys: nil, options: .skipsHiddenFiles
               ) else { return [] }
         return folders.compactMap { folder -> (URL, SendJob)? in
-            guard let data = try? Data(contentsOf: folder.appendingPathComponent("job.json")),
-                  let job = try? JSONDecoder().decode(SendJob.self, from: data),
-                  job.accountKey == accountKey,
-                  (1...10).contains(job.photos.count), !job.recipients.isEmpty,
-                  job.messageIDs.count == job.photos.count * job.recipients.count,
-                  (0...job.messageIDs.count).contains(job.nextIndex) else { return nil }
+            guard let job = loadJob(in: folder, accountKey: accountKey) else { return nil }
             return (folder, job)
         }.sorted { $0.1.createdAt < $1.1.createdAt }
+    }
+
+    private static func loadJob(in folder: URL, accountKey: String) -> SendJob? {
+        guard let data = try? Data(contentsOf: folder.appendingPathComponent("job.json")),
+              let job = try? JSONDecoder().decode(SendJob.self, from: data),
+              job.accountKey == accountKey,
+              (1...10).contains(job.photos.count), !job.recipients.isEmpty,
+              job.messageIDs.count == job.photos.count * job.recipients.count,
+              (0...job.messageIDs.count).contains(job.nextIndex) else { return nil }
+        return job
     }
 
     static func sharedThumbnail(for id: String) throws -> URL {
@@ -120,7 +125,7 @@ enum ShareInbox {
         guard flock(fd, LOCK_EX | LOCK_NB) == 0 else { throw CocoaError(.fileLocking) }
         defer { flock(fd, LOCK_UN) }
 
-        guard let (_, queued) = jobs(for: snapshot.key).first(where: { $0.0 == folder }),
+        guard let queued = loadJob(in: folder, accountKey: snapshot.key),
               queued.usesHTTPS == true else { throw AttachmentError.configuration }
         var job = queued
         let account = SIPAccount(host: snapshot.host, port: snapshot.port, user: snapshot.user, password: "")
