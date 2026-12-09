@@ -89,27 +89,6 @@ private struct IconBadgeUpdate: Equatable {
     }
 }
 
-enum DeliveryState: Int, Codable, Comparable {
-    case submitted, received, read
-
-    static func < (lhs: Self, rhs: Self) -> Bool { lhs.rawValue < rhs.rawValue }
-
-    var symbol: String {
-        switch self {
-        case .submitted, .received: "envelope"
-        case .read: "envelope.open"
-        }
-    }
-
-    var label: String {
-        switch self {
-        case .submitted: AppLanguage.text("已投送")
-        case .received: AppLanguage.text("已接收")
-        case .read: AppLanguage.text("已读")
-        }
-    }
-}
-
 private struct MessageReceipt {
     static let prefix = "SIPCLIENT-RECEIPT:"
     let id: UUID
@@ -129,49 +108,6 @@ private struct MessageReceipt {
               let value = Int(fields[1]), let state = DeliveryState(rawValue: value),
               state > .submitted else { return nil }
         self.init(id: id, state: state)
-    }
-}
-
-struct OutgoingMessage: Codable, Identifiable {
-    var id = UUID()
-    let recipient: String
-    let text: String
-    let sentAt: Date
-    let status: Int
-    var incoming: Bool? = nil
-    var attachment: ChatAttachment? = nil
-    var delivery: DeliveryState? = nil
-    var remoteID: UUID? = nil
-    var transportID: String? = nil
-    var acknowledged: DeliveryState? = nil
-    var cpimID: String? = nil
-    var dispositions: Set<String>? = nil
-
-    var hasVisualPreview: Bool {
-        attachment?.kind == .image || attachment?.isVideo == true
-    }
-
-    var isUnread: Bool { incoming == true && delivery == .received }
-
-    var receiptDue: DeliveryState? {
-        guard incoming == true, remoteID != nil || cpimID != nil else { return nil }
-        let state = delivery ?? .received
-        let requested: DeliveryState
-        if let dispositions {
-            if state == .read, dispositions.contains("display") { requested = .read }
-            else if dispositions.contains("positive-delivery") { requested = .received }
-            else { return nil }
-        } else {
-            requested = state
-        }
-        return requested > (acknowledged ?? .submitted) ? requested : nil
-    }
-
-    var summary: String {
-        guard let attachment else { return text }
-        if attachment.isVideo { return "[\(AppLanguage.text("视频"))]" }
-        let label = "[\(attachment.kind.label)]"
-        return attachment.kind == .file ? label + " " + attachment.name : label
     }
 }
 
@@ -221,14 +157,27 @@ final class PhoneModel: ObservableObject {
         RememberedSIPLogin(host: account.host, port: account.port, user: account.user).historyKey
     }
 
+    private var persistedHistoryKey: String?
+    private var persistedHistory: [UUID: OutgoingMessage] = [:]
+
     private func loadHistory(key: String) -> [OutgoingMessage] {
-        guard let data = UserDefaults.standard.data(forKey: key),
-              let stored = try? JSONDecoder().decode([OutgoingMessage].self, from: data) else { return [] }
-        var history = stored
-        for index in history.indices where history[index].incoming == true && history[index].attachment == nil {
-            history[index].attachment = ChatAttachment.decode(history[index].text)
+        let defaults = UserDefaults.standard
+        let data = defaults.data(forKey: key)
+        var legacy = data.flatMap { try? JSONDecoder().decode([OutgoingMessage].self, from: $0) } ?? []
+        for index in legacy.indices where legacy[index].incoming == true && legacy[index].attachment == nil {
+            legacy[index].attachment = ChatAttachment.decode(legacy[index].text)
         }
-        return history
+        do {
+            let stored = try ChatHistoryStore.shared().load(account: key, migrating: legacy)
+            persistedHistoryKey = key
+            persistedHistory = Dictionary(stored.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            if data != nil, !legacy.isEmpty { defaults.removeObject(forKey: key) }
+            return stored
+        } catch {
+            self.error = error.localizedDescription
+            if persistedHistoryKey == key { return history }
+            return legacy
+        }
     }
 
     func restoreLogin() async {
@@ -310,7 +259,7 @@ final class PhoneModel: ObservableObject {
     }
 
     func send(to recipient: String, text: String, media: DraftMedia? = nil,
-              useCPIM: Bool = false, messageID id: UUID = UUID()) async -> Bool {
+              useCPIM: Bool = false, messageID id: UUID = UUID(), sharedThumbnail: URL? = nil) async -> Bool {
         guard let client, let account, !sending else { return false }
         sending = true
         defer { sending = false }
@@ -346,6 +295,10 @@ final class PhoneModel: ObservableObject {
                 status = try await client.message(to: recipient, body: tracked.body, messageID: id)
             }
             voice.logActivity("MESSAGE Sent id=\(id) status=\(status) from=\(account.user) to=\(recipient)")
+            if let attachment, attachment.kind == .image, let sharedThumbnail,
+               let thumbnail = UIImage(contentsOfFile: sharedThumbnail.path) {
+                try? ChatImageThumbnails.save(thumbnail, for: attachment.url.lastPathComponent)
+            }
             save(OutgoingMessage(id: id, recipient: recipient, text: text, sentAt: sentAt, status: status,
                                  attachment: attachment, delivery: inFlight?.state), for: account)
             return true
@@ -537,7 +490,9 @@ final class PhoneModel: ObservableObject {
                         } else {
                             let kind: MediaKind = ShareInbox.isVideo(named: name) ? .file : .image
                             let media = try DraftMedia.read(file, kind: kind, name: name, copyVideo: false)
-                            guard await send(to: recipient, text: "", media: media, messageID: id) else { return }
+                            guard await send(to: recipient, text: "", media: media, messageID: id,
+                                             sharedThumbnail: kind == .image ? ShareInbox.stagedThumbnail(for: file) : nil)
+                            else { return }
                         }
                     }
                     job.nextIndex += 1
@@ -593,8 +548,20 @@ final class PhoneModel: ObservableObject {
     }
 
     private func persistHistory(key: String) {
-        if let data = try? JSONEncoder().encode(history) {
-            UserDefaults.standard.set(data, forKey: key)
+        let current = Dictionary(history.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        do {
+            let store = try ChatHistoryStore.shared()
+            if persistedHistoryKey != key {
+                let previous = try store.load(account: key, migrating: [])
+                persistedHistoryKey = key
+                persistedHistory = Dictionary(previous.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            }
+            let changed = current.values.filter { persistedHistory[$0.id] != $0 }
+            let deleted = Set(persistedHistory.keys).subtracting(current.keys)
+            try store.save(account: key, changed: changed, deleted: deleted)
+            persistedHistory = current
+        } catch {
+            self.error = error.localizedDescription
         }
     }
 
@@ -619,8 +586,7 @@ final class PhoneModel: ObservableObject {
     }
 
     var localChatHistoryBytes: Int64 {
-        guard let key = account.map(historyKey) ?? rememberedLogin?.historyKey else { return 0 }
-        let messageBytes = Int64(UserDefaults.standard.data(forKey: key)?.count ?? 0)
+        let messageBytes = Int64((try? JSONEncoder().encode(history))?.count ?? 0)
         return messageBytes + localChatMediaBytes(for: history)
     }
 
@@ -663,7 +629,7 @@ final class PhoneModel: ObservableObject {
         client.clearChatHistory()
         removeImageThumbnails(from: history)
         history.removeAll()
-        UserDefaults.standard.removeObject(forKey: historyKey(account))
+        persist(for: account)
     }
 
     func logout() async {

@@ -324,6 +324,9 @@ private struct MediaShareForm: View {
                     let destination = staging.appendingPathComponent(prefix + String(format: "-%02d", index + 1))
                         .appendingPathExtension(suffix)
                     try FileManager.default.copyItem(at: url, to: destination)
+                    if isImage {
+                        Self.prepareThumbnail(from: destination)
+                    }
                     try FileManager.default.setAttributes([.protectionKey: FileProtectionType.complete],
                                                           ofItemAtPath: destination.path)
                     continuation.resume(returning: destination)
@@ -331,4 +334,19 @@ private struct MediaShareForm: View {
             }
         }
     }
+
+    private nonisolated static func prepareThumbnail(from file: URL) {
+        let options = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: 660
+        ] as CFDictionary
+        guard let source = CGImageSourceCreateWithURL(file as CFURL, nil),
+              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options),
+              let output = CGImageDestinationCreateWithURL(ShareInbox.stagedThumbnail(for: file) as CFURL,
+                                                           UTType.jpeg.identifier as CFString, 1, nil) else { return }
+        CGImageDestinationAddImage(output, image, [kCGImageDestinationLossyCompressionQuality: 0.84] as CFDictionary)
+        CGImageDestinationFinalize(output)
+    }
+
 }

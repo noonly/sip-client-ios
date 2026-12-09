@@ -24,7 +24,7 @@ enum MediaKind: String, Codable {
     }
 }
 
-struct ChatAttachment: Codable {
+struct ChatAttachment: Codable, Equatable {
     let kind: MediaKind
     let name: String
     let url: URL

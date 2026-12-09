@@ -75,6 +75,10 @@ enum ShareInbox {
         try FileManager.default.moveItem(at: staging, to: ready)
     }
 
+    static func stagedThumbnail(for file: URL) -> URL {
+        file.deletingLastPathComponent().appendingPathComponent("." + file.lastPathComponent + ".preview.jpg")
+    }
+
     static func saveJob(_ job: SendJob, in folder: URL) throws {
         try JSONEncoder().encode(job).write(to: folder.appendingPathComponent("job.json"),
                                            options: [.atomic, .completeFileProtection])
