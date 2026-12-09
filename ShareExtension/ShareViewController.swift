@@ -1,3 +1,4 @@
+import AVFoundation
 import Foundation
 import ImageIO
 import SwiftUI
@@ -12,9 +13,12 @@ final class ShareViewController: UIViewController {
         preferredContentSize = CGSize(width: 360, height: 520)
         let providers = (extensionContext?.inputItems as? [NSExtensionItem] ?? [])
             .flatMap { $0.attachments ?? [] }
-            .filter { $0.hasItemConformingToTypeIdentifier(UTType.image.identifier) }
+            .filter {
+                $0.hasItemConformingToTypeIdentifier(UTType.image.identifier) ||
+                $0.hasItemConformingToTypeIdentifier(UTType.movie.identifier)
+            }
         let snapshot = ShareInbox.currentSession()
-        let content = PhotoShareForm(providers: providers, snapshot: snapshot) { [weak self] in
+        let content = MediaShareForm(providers: providers, snapshot: snapshot) { [weak self] in
             self?.extensionContext?.completeRequest(returningItems: nil)
         }
         let host = UIHostingController(rootView: content)
@@ -31,7 +35,7 @@ final class ShareViewController: UIViewController {
     }
 }
 
-private struct PhotoShareForm: View {
+private struct MediaShareForm: View {
     let providers: [NSItemProvider]
     let snapshot: ShareInbox.Session?
     let close: () -> Void
@@ -48,7 +52,7 @@ private struct PhotoShareForm: View {
         NavigationStack {
             Form {
                 if queued {
-                    Text("Photos queued. Open Crocodile Call to finish sending.")
+                    Text("Ready to send. Open Crocodile Call to finish sending.")
                 } else if let snapshot {
                     Section {
                         HStack {
@@ -79,11 +83,11 @@ private struct PhotoShareForm: View {
                         }
                     }
                 } else {
-                    Text("Open Crocodile Call and sign in before sharing photos.")
+                    Text("Open Crocodile Call and sign in before sharing.")
                 }
             }
             .disabled(sending)
-            .navigationTitle("Share Photos")
+            .navigationTitle("Share Photos and Videos")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 if queued {
@@ -99,7 +103,7 @@ private struct PhotoShareForm: View {
                             sending = true
                             error = nil
                             let recipients = selected
-                            Task { await queuePhotos(for: recipients) }
+                            Task { await queueMedia(for: recipients) }
                         }
                         .disabled(sending || snapshot == nil || selected.isEmpty ||
                                   !(1...10).contains(providers.count))
@@ -144,45 +148,64 @@ private struct PhotoShareForm: View {
     }
 
     @MainActor
-    private func queuePhotos(for recipients: [String]) async {
+    private func queueMedia(for recipients: [String]) async {
         defer { sending = false }
         guard let snapshot, ShareInbox.currentSession()?.key == snapshot.key else {
-            error = String(localized: "Open Crocodile Call and sign in before sharing photos.")
+            error = String(localized: "Open Crocodile Call and sign in before sharing.")
             return
         }
         do {
             let staging = try ShareInbox.stageJob()
             defer { try? FileManager.default.removeItem(at: staging) }
-            var photos: [String] = []
+            var names: [String] = []
             for (index, provider) in providers.enumerated() {
-                photos.append(try await stagePhoto(provider, index: index, in: staging).lastPathComponent)
+                let file = try await stageMedia(provider, index: index, in: staging)
+                if ShareInbox.isVideo(named: file.lastPathComponent) {
+                    let tracks = try await AVURLAsset(url: file).loadTracks(withMediaType: .video)
+                    guard !tracks.isEmpty else { throw AttachmentError.download }
+                }
+                names.append(file.lastPathComponent)
             }
             guard ShareInbox.currentSession()?.key == snapshot.key else { throw CancellationError() }
-            try ShareInbox.commitJob(in: staging, accountKey: snapshot.key, recipients: recipients, photos: photos)
+            try ShareInbox.commitJob(in: staging, accountKey: snapshot.key, recipients: recipients, photos: names)
             queued = true
         } catch {
             self.error = error.localizedDescription
         }
     }
 
-    private func stagePhoto(_ provider: NSItemProvider, index: Int, in staging: URL) async throws -> URL {
+    private func stageMedia(_ provider: NSItemProvider, index: Int, in staging: URL) async throws -> URL {
         try await withCheckedThrowingContinuation { continuation in
-            let type = provider.registeredTypeIdentifiers.first {
-                UTType($0)?.conforms(to: .image) == true
-            } ?? UTType.image.identifier
-            provider.loadFileRepresentation(forTypeIdentifier: type) { url, error in
+            let isImage = provider.hasItemConformingToTypeIdentifier(UTType.image.identifier)
+            let expected: UTType = isImage ? .image : .movie
+            let type = provider.registeredTypeIdentifiers.compactMap { UTType($0) }.first {
+                $0.conforms(to: expected)
+            } ?? expected
+            provider.loadFileRepresentation(forTypeIdentifier: type.identifier) { url, error in
                 do {
                     guard let url else { throw error ?? AttachmentError.download }
                     let resource = try url.resourceValues(forKeys: [.fileSizeKey])
                     guard (1...ShareInbox.maxBytes).contains(resource.fileSize ?? 0) else {
                         throw AttachmentError.size
                     }
-                    guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
-                          let imageType = CGImageSourceGetType(source),
-                          let suffix = UTType(imageType as String)?.preferredFilenameExtension else {
+                    let suffix: String
+                    if isImage {
+                        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+                              let imageType = CGImageSourceGetType(source),
+                              let extensionName = UTType(imageType as String)?.preferredFilenameExtension else {
+                            throw AttachmentError.download
+                        }
+                        suffix = extensionName
+                    } else if ShareInbox.isVideo(named: url.lastPathComponent) {
+                        suffix = url.pathExtension
+                    } else if let extensionName = type.preferredFilenameExtension,
+                              ShareInbox.isVideo(named: "Video." + extensionName) {
+                        suffix = extensionName
+                    } else {
                         throw AttachmentError.download
                     }
-                    let destination = staging.appendingPathComponent(String(format: "Photo-%02d", index + 1))
+                    let prefix = isImage ? "Photo" : "Video"
+                    let destination = staging.appendingPathComponent(prefix + String(format: "-%02d", index + 1))
                         .appendingPathExtension(suffix)
                     try FileManager.default.copyItem(at: url, to: destination)
                     try FileManager.default.setAttributes([.protectionKey: FileProtectionType.complete],

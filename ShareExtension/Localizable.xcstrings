@@ -81,86 +81,6 @@
         }
       }
     },
-    "Photos queued. Open Crocodile Call to finish sending.": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "照片已加入发送队列。打开鳄鱼通话即可完成发送。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "照片已加入傳送佇列。開啟鱷魚通話即可完成傳送。"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "写真を送信待ちに追加しました。送信するには鳄鱼通话を開いてください。"
-          }
-        },
-        "vi": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Ảnh đang chờ gửi. Mở Crocodile Call để gửi."
-          }
-        },
-        "my": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "ဓာတ်ပုံများ ပို့ရန် စောင့်ဆိုင်းနေသည်။ ပို့ရန် Crocodile Call ကို ဖွင့်ပါ။"
-          }
-        },
-        "ne": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "फोटोहरू पठाउन तयार छन्। पठाउन Crocodile Call खोल्नुहोस्।"
-          }
-        }
-      }
-    },
-    "Share Photos": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "分享照片"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "分享照片"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "写真を共有"
-          }
-        },
-        "vi": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Chia sẻ ảnh"
-          }
-        },
-        "my": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "ဓာတ်ပုံ မျှဝေရန်"
-          }
-        },
-        "ne": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "फोटो साझा गर्नुहोस्"
-          }
-        }
-      }
-    },
     "Extension Number": {
       "localizations": {
         "zh-Hans": {
@@ -321,42 +241,122 @@
         }
       }
     },
-    "Open Crocodile Call and sign in before sharing photos.": {
+    "Share Photos and Videos": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "请先打开鳄鱼通话并登录，再分享照片。"
+            "value": "分享照片和视频"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "請先開啟鱷魚通話並登入，再分享照片。"
+            "value": "分享照片和影片"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "写真を共有するには、Crocodile Call を開いてログインしてください。"
+            "value": "写真と動画を共有"
           }
         },
         "vi": {
           "stringUnit": {
             "state": "translated",
-            "value": "Hãy mở Crocodile Call và đăng nhập trước khi chia sẻ ảnh."
+            "value": "Chia sẻ ảnh và video"
           }
         },
         "my": {
           "stringUnit": {
             "state": "translated",
-            "value": "ဓာတ်ပုံမျှဝေမီ Crocodile Call ကို ဖွင့်ပြီး ဝင်ရောက်ပါ။"
+            "value": "ဓာတ်ပုံနှင့် ဗီဒီယို မျှဝေရန်"
           }
         },
         "ne": {
           "stringUnit": {
             "state": "translated",
-            "value": "फोटो साझा गर्नुअघि Crocodile Call खोलेर साइन इन गर्नुहोस्।"
+            "value": "फोटो र भिडियो साझा गर्नुहोस्"
+          }
+        }
+      }
+    },
+    "Open Crocodile Call and sign in before sharing.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请先打开鳄鱼通话并登录。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "請先開啟鱷魚通話並登入。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "共有する前に鳄鱼通话を開いてログインしてください。"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mở Crocodile Call và đăng nhập trước khi chia sẻ."
+          }
+        },
+        "my": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "မျှဝေမီ Crocodile Call ကိုဖွင့်ပြီး အကောင့်ဝင်ပါ။"
+          }
+        },
+        "ne": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "साझा गर्नुअघि Crocodile Call खोलेर साइन इन गर्नुहोस्।"
+          }
+        }
+      }
+    },
+    "Ready to send. Open Crocodile Call to finish sending.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已加入发送队列。打开鳄鱼通话即可完成发送。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已加入傳送佇列。開啟鱷魚通話即可完成傳送。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "送信待ちに追加しました。送信するには鳄鱼通话を開いてください。"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Đã thêm vào hàng đợi. Mở Crocodile Call để gửi."
+          }
+        },
+        "my": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ပို့ရန် စောင့်ဆိုင်းနေသည်။ ပို့ရန် Crocodile Call ကို ဖွင့်ပါ။"
+          }
+        },
+        "ne": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "पठाउन तयार छ। पठाउन Crocodile Call खोल्नुहोस्।"
           }
         }
       }

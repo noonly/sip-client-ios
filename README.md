@@ -8,7 +8,7 @@
 
 上传端点为 `POST /upload`，请求体是文件，`X-SIP-Recipient` 是收件人的 SIP 用户名。Worker 从 JWT 的 `sip_address` 确认发送者，并把发送者与收件人的完整 SIP 地址随文件存入私有 R2。返回的附件编号为 48 个十六进制字符。SIP 消息以 `SIPCLIENT-ATTACHMENT:` 开头，随后是 Base64 编码的 UTF-8 JSON，字段为 `id`、`kind`（`image`、`voice` 或 `file`）和 `name`。下载端点是 `GET /files/{id}`，只有指定收件人可以下载。收件端完整保存后调用 `POST /files/{id}/received`，Worker 校验收件人并删除文件。若确认中断，App 打开本地副本时会重试确认。发送者直接使用本机副本。各端点使用 HTTPS Bearer JWT。
 
-从 iOS「照片」打开系统分享菜单并选择「鳄鱼通话」，可以在弹窗中查看好友头像和姓名、多选收件人，最多分享 10 张图片（每张最多 10 MB）。先在主 App 登录一次。点「发送」后，分享扩展会把已确认的照片和收件人保存到 App Group。打开主 App 后，它在 SIP 注册成功后发送照片。
+从 iOS「照片」打开系统分享菜单并选择「鳄鱼通话」，可以在弹窗中查看好友头像和姓名、多选收件人，照片和视频合计最多分享 10 个（每个最多 10 MB）。先在主 App 登录一次。点「发送」后，分享扩展会把已确认的媒体和收件人保存到 App Group。打开主 App 后，它在 SIP 注册成功后发送。收到视频后，可在聊天中点开播放。
 
 ## 部署附件 Worker
 

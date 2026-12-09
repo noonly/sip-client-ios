@@ -163,6 +163,7 @@ struct OutgoingMessage: Codable, Identifiable {
 
     var summary: String {
         guard let attachment else { return text }
+        if attachment.isVideo { return "[\(AppLanguage.text("视频"))]" }
         let label = "[\(attachment.kind.label)]"
         return attachment.kind == .file ? label + " " + attachment.name : label
     }
@@ -499,7 +500,8 @@ final class PhoneModel: ObservableObject {
                         let file = folder.appendingPathComponent(name)
                         let data = try Data(contentsOf: file)
                         guard (1...ShareInbox.maxBytes).contains(data.count) else { throw AttachmentError.size }
-                        let media = DraftMedia(name: name, kind: .image, data: data)
+                        let kind: MediaKind = ShareInbox.isVideo(named: name) ? .file : .image
+                        let media = DraftMedia(name: name, kind: kind, data: data)
                         guard await send(to: recipient, text: "", media: media, messageID: id) else { return }
                     }
                     job.nextIndex += 1
@@ -3009,7 +3011,11 @@ private struct MessageBubble: View {
                     case .file:
                         Button { openFile(attachment) } label: {
                             if downloading { ProgressView() }
-                            else { Label(attachment.name, systemImage: attachment.kind.icon) }
+                            else if attachment.isVideo {
+                                Label(AppLanguage.text("视频"), systemImage: "play.rectangle")
+                            } else {
+                                Label(attachment.name, systemImage: attachment.kind.icon)
+                            }
                         }
                         .buttonStyle(.plain)
                         .disabled(downloading)

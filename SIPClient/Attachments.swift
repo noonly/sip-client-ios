@@ -31,6 +31,8 @@ struct ChatAttachment: Codable {
     var duration: Double? = nil
     var sentAtUnix: Double? = nil
 
+    var isVideo: Bool { kind == .file && ShareInbox.isVideo(named: name) }
+
     static let prefix = "SIPCLIENT-ATTACHMENT:"
 
     private struct Wire: Codable {

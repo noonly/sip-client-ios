@@ -1,9 +1,15 @@
 import CryptoKit
 import Foundation
+import UniformTypeIdentifiers
 
 enum ShareInbox {
     static let group = "group.win.amazonberry.sipclient"
     static let maxBytes = 10 * 1024 * 1024
+
+    static func isVideo(named name: String) -> Bool {
+        let suffix = (name as NSString).pathExtension
+        return UTType(filenameExtension: suffix)?.conforms(to: .movie) == true
+    }
 
     struct Recipient: Codable, Identifiable {
         var id: String { number }
