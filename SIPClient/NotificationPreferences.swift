@@ -138,10 +138,12 @@ enum AutoReplyPreferences {
     static let excludeDeclinedKey = "autoReply.excludeDeclined"
     static let textKey = "autoReply.text"
     static let limit = 1000
+    static let minimumRingingSeconds = 30
 
-    static func reply(userDeclined: Bool) -> String? {
+    static func reply(userDeclined: Bool, ringingDuration: Duration) -> String? {
         let defaults = UserDefaults.standard
-        guard defaults.bool(forKey: enabledKey) else { return nil }
+        guard defaults.bool(forKey: enabledKey),
+              ringingDuration >= .seconds(minimumRingingSeconds) else { return nil }
         let excludeDeclined = defaults.object(forKey: excludeDeclinedKey) as? Bool ?? true
         guard !userDeclined || !excludeDeclined,
               let text = defaults.string(forKey: textKey)?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -160,6 +162,8 @@ struct AutoReplySettingsPage: View {
             Section {
                 Toggle(AppLanguage.text("未接来电自动回复"), isOn: $enabled)
                 Toggle(AppLanguage.text("排除我主动挂断的来电"), isOn: $excludeDeclined)
+            } footer: {
+                Text(AppLanguage.text("来电响铃至少 \(AutoReplyPreferences.minimumRingingSeconds) 秒且未接通才会回复。"))
             }
             Section(AppLanguage.text("回复内容")) {
                 TextField(AppLanguage.text("输入自动回复内容"), text: $text, axis: .vertical)

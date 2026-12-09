@@ -285,7 +285,7 @@ final class VoiceCall: NSObject, ObservableObject {
     var onMessage: ((String, String, UUID?, String, String) -> Void)?
     var onReceipt: ((String, UUID, DeliveryState) -> Void)?
     var onTyping: ((String, Bool) -> Void)?
-    var onUnansweredIncoming: ((String, Bool) -> Void)?
+    var onUnansweredIncoming: ((String, Bool, Duration) -> Void)?
 
     private static let usesCallKit: Bool = {
         #if targetEnvironment(simulator)
@@ -322,6 +322,7 @@ final class VoiceCall: NSObject, ObservableObject {
     private var attempt: UUID?
     private var connectedAt: ContinuousClock.Instant?
     private var userHungUpBeforeAnswer = false
+    private var incomingRangAt: ContinuousClock.Instant?
     private var hangUpsByCallID: [String: Bool] = [:]
     private var seenMissedCallIDs: Set<String> = []
     private var missedCallsBadgeKey: String?
@@ -906,6 +907,7 @@ final class VoiceCall: NSObject, ObservableObject {
                 call = eventCall
                 endedConnectedSeconds = nil
                 incoming = true
+                incomingRangAt = .now
                 number = eventCall.remoteAddress?.username ?? AppLanguage.text("未知分机")
                 error = nil
                 if Self.usesCallKit { reportIncomingCall(eventCall) }
@@ -954,6 +956,7 @@ final class VoiceCall: NSObject, ObservableObject {
         let unanswered = incoming && connectedAt == nil
         let replyRecipient = unanswered && call != nil ? call?.remoteAddress?.username : nil
         let userDeclined = userHungUpBeforeAnswer
+        let ringingDuration = incomingRangAt.map { $0.duration(to: .now) }
         let dismissUnansweredIncoming = unanswered && (self.phase == .incoming || phase == .ended)
         let defaultReason: CXCallEndedReason = phase == .failed ? .failed : unanswered ? .unanswered : .remoteEnded
         endSystemCall(reason: systemReason ?? defaultReason)
@@ -968,9 +971,9 @@ final class VoiceCall: NSObject, ObservableObject {
             self.error = error
             self.phase = phase
         }
-        if let replyRecipient, SIPAccount.validUser(replyRecipient),
+        if let replyRecipient, let ringingDuration, SIPAccount.validUser(replyRecipient),
            replyRecipient != configuration?.user {
-            onUnansweredIncoming?(replyRecipient, userDeclined)
+            onUnansweredIncoming?(replyRecipient, userDeclined, ringingDuration)
         }
     }
 
@@ -979,6 +982,7 @@ final class VoiceCall: NSObject, ObservableObject {
         call = nil
         connectedAt = nil
         userHungUpBeforeAnswer = false
+        incomingRangAt = nil
         if audioActive {
             try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
             audioActive = false

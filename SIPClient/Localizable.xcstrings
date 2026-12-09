@@ -1,6 +1,47 @@
 {
   "sourceLanguage" : "zh-Hans",
   "strings" : {
+    "来电响铃至少 %lld 秒且未接通才会回复。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Replies are sent only for unanswered calls that ring for at least %lld seconds."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld秒以上着信し、応答されなかった場合にのみ返信します。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "來電響鈴至少 %lld 秒且未接通才會回覆。"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Chỉ trả lời cuộc gọi nhỡ đã đổ chuông ít nhất %lld giây."
+          }
+        },
+        "my": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "အနည်းဆုံး %lld စက္ကန့် မြည်ပြီး ဖြေကြားခြင်း မရှိသည့် ခေါ်ဆိုမှုကိုသာ ပြန်စာပို့ပါမည်။"
+          }
+        },
+        "ne": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "कम्तीमा %lld सेकेन्ड घण्टी बजेर नउठेका कलमा मात्र जवाफ पठाइन्छ।"
+          }
+        }
+      }
+    },
     "自动回复": {
       "extractionState": "manual",
       "localizations": {

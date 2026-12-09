@@ -270,8 +270,9 @@ final class PhoneModel: ObservableObject {
                 guard let self, let account = self.account else { return }
                 self.applyReceipt(id: id, state: state, from: sender, account: account)
             }
-            transport.onUnansweredIncoming = { [weak self] recipient, userDeclined in
-                self?.replyToUnansweredCall(from: recipient, userDeclined: userDeclined)
+            transport.onUnansweredIncoming = { [weak self] recipient, userDeclined, ringingDuration in
+                self?.replyToUnansweredCall(from: recipient, userDeclined: userDeclined,
+                                             ringingDuration: ringingDuration)
             }
             flushReceipts()
             return true
@@ -286,8 +287,10 @@ final class PhoneModel: ObservableObject {
         }
     }
 
-    private func replyToUnansweredCall(from recipient: String, userDeclined: Bool) {
-        guard let account, let reply = AutoReplyPreferences.reply(userDeclined: userDeclined) else { return }
+    private func replyToUnansweredCall(from recipient: String, userDeclined: Bool, ringingDuration: Duration) {
+        guard let account,
+              let reply = AutoReplyPreferences.reply(userDeclined: userDeclined, ringingDuration: ringingDuration)
+        else { return }
         Task { @MainActor [weak self] in
             let deadline = ContinuousClock.now + .seconds(15)
             while !Task.isCancelled, ContinuousClock.now < deadline,
