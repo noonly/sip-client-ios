@@ -138,7 +138,7 @@ struct StorageManagementPage: View {
             }
 
             Section {
-                ForEach(StorageCategory.allCases) { category in
+                ForEach(StorageCategory.allCases.filter { $0 != .messages }) { category in
                     let size = size(for: category)
                     HStack {
                         Text(category.title)
@@ -148,8 +148,18 @@ struct StorageManagementPage: View {
                             .monospacedDigit()
                         Button(AppLanguage.text("清理"), role: .destructive) { pending = category }
                             .buttonStyle(.borderless)
-                            .disabled(cleaning || model.sending || size == nil ||
-                                      (category == .messages ? model.history.isEmpty || model.account == nil : size == 0))
+                            .disabled(cleaning || model.sending || size == nil || size == 0)
+                    }
+                }
+                NavigationLink {
+                    ChatHistoryStoragePage(model: model)
+                } label: {
+                    HStack {
+                        Text(StorageCategory.messages.title)
+                        Spacer()
+                        Text(bytes(model.localChatHistoryBytes))
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
                     }
                 }
             } footer: {
@@ -159,7 +169,7 @@ struct StorageManagementPage: View {
         }
         .navigationTitle(AppLanguage.text("存储空间"))
         .navigationBarTitleDisplayMode(.inline)
-        .task { await refresh() }
+        .task(id: model.history.count) { await refresh() }
         .refreshable { await refresh() }
         .alert(AppLanguage.text("清理存储空间"), isPresented: Binding(
             get: { pending != nil }, set: { if !$0 { pending = nil } }
@@ -169,10 +179,8 @@ struct StorageManagementPage: View {
                 Task { await clean(category) }
             }
             Button(AppLanguage.text("取消"), role: .cancel) {}
-        } message: { category in
-            Text(category == .messages
-                 ? AppLanguage.text("将删除当前 SIP 账号在这台设备上的对应记录，删除后无法恢复。")
-                 : AppLanguage.text("附件的本机副本将被删除，清理后可能无法再次打开。"))
+        } message: { _ in
+            Text(AppLanguage.text("附件的本机副本将被删除，清理后可能无法再次打开。"))
         }
         .alert(AppLanguage.text("清理失败"), isPresented: Binding(
             get: { failure != nil }, set: { if !$0 { failure = nil } }
@@ -209,16 +217,116 @@ struct StorageManagementPage: View {
     private func clean(_ category: StorageCategory) async {
         defer { cleaning = false }
         guard !model.sending else { return }
-        if category == .messages {
-            model.clearChatHistory()
-        } else {
-            do {
-                try await Task.detached(priority: .utility) { try AppStorageFiles.clear(category) }.value
-            } catch {
-                failure = error.localizedDescription
-            }
-            model.attachmentCacheDidClear()
+        do {
+            try await Task.detached(priority: .utility) { try AppStorageFiles.clear(category) }.value
+        } catch {
+            failure = error.localizedDescription
         }
+        model.attachmentCacheDidClear()
         await refresh()
+    }
+}
+
+private struct ChatHistoryStoragePage: View {
+    @ObservedObject var model: PhoneModel
+    @AppStorage(SIPContact.storageKey) private var savedContacts = Data()
+    @State private var selected: Set<String> = []
+    @State private var pending: Set<String> = []
+
+    private struct Row: Identifiable {
+        let id: String
+        let title: String
+        let avatar: Data?
+        let bytes: Int64
+    }
+
+    private var rows: [Row] {
+        let contacts = SIPContact.byRecipient(savedContacts, account: model.account)
+        return Dictionary(grouping: model.history, by: \.recipient).map { entry in
+            let (recipient, messages) = entry
+            let contact = contacts[recipient]
+            let messageBytes = Int64((try? JSONEncoder().encode(messages))?.count ?? 0)
+            let imageIDs = Set(messages.compactMap { message -> String? in
+                guard let attachment = message.attachment, attachment.kind == .image else { return nil }
+                return attachment.url.lastPathComponent
+            })
+            let bytes = imageIDs.reduce(messageBytes) { $0 + ChatImageThumbnails.size(for: $1) }
+            return Row(id: recipient, title: contact?.displayName(fallback: recipient) ?? recipient,
+                       avatar: contact?.avatar, bytes: bytes)
+        }.sorted {
+            $0.bytes == $1.bytes ? $0.id < $1.id : $0.bytes > $1.bytes
+        }
+    }
+
+    var body: some View {
+        let rows = self.rows
+        let all = Set(rows.map(\.id))
+        let effectiveSelection = selected.intersection(all)
+        List(rows) { row in
+            Button {
+                if selected.contains(row.id) { selected.remove(row.id) }
+                else { selected.insert(row.id) }
+            } label: {
+                HStack(spacing: 10) {
+                    Image(systemName: selected.contains(row.id) ? "checkmark.circle.fill" : "circle")
+                        .foregroundStyle(Color.accentColor)
+                        .accessibilityHidden(true)
+                    ContactAvatar(data: row.avatar, size: 32)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(row.title).foregroundStyle(.primary)
+                        if row.title != row.id {
+                            Text(row.id).font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    Spacer()
+                    Text(row.bytes.formatted(.byteCount(style: .file, spellsOutZero: false)))
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityAddTraits(selected.contains(row.id) ? .isSelected : [])
+            .swipeActions(allowsFullSwipe: false) {
+                Button(role: .destructive) { pending = [row.id] } label: {
+                    Label(AppLanguage.text("删除聊天"), systemImage: "trash")
+                }
+                .disabled(model.sending || model.account == nil)
+            }
+        }
+        .overlay {
+            if rows.isEmpty {
+                ContentUnavailableView(AppLanguage.text("暂无聊天记录"), systemImage: "bubble.left.and.bubble.right")
+            }
+        }
+        .navigationTitle(AppLanguage.text("聊天记录"))
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button(AppLanguage.text(effectiveSelection == all ? "取消全选" : "全选")) {
+                    selected = effectiveSelection == all ? [] : all
+                }
+                .disabled(all.isEmpty)
+            }
+            ToolbarItem(placement: .bottomBar) {
+                Button(role: .destructive) { pending = effectiveSelection } label: {
+                    Label(AppLanguage.text("删除聊天"), systemImage: "trash")
+                }
+                .disabled(effectiveSelection.isEmpty || model.sending || model.account == nil)
+            }
+        }
+        .alert(AppLanguage.text("删除聊天"), isPresented: Binding(
+            get: { !pending.isEmpty }, set: { if !$0 { pending = [] } }
+        ), presenting: pending) { recipients in
+            Button(AppLanguage.text("删除聊天"), role: .destructive) {
+                guard !model.sending, model.account != nil else { return }
+                model.deleteConversations(recipients)
+                selected.subtract(recipients)
+            }
+            Button(AppLanguage.text("取消"), role: .cancel) {}
+        } message: { _ in
+            Text(AppLanguage.text("将删除当前 SIP 账号在这台设备上的对应记录，删除后无法恢复。"))
+        }
     }
 }

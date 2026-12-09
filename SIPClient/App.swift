@@ -582,11 +582,15 @@ final class PhoneModel: ObservableObject {
     }
 
     func deleteConversation(_ recipient: String) {
-        guard let account, let client, !sending else { return }
-        client.deleteConversation(recipient)
-        removeImageThumbnails(from: history.filter { $0.recipient == recipient })
-        history.removeAll { $0.recipient == recipient }
-        typingPeers.remove(recipient)
+        deleteConversations([recipient])
+    }
+
+    func deleteConversations(_ recipients: Set<String>) {
+        guard let account, let client, !sending, !recipients.isEmpty else { return }
+        for recipient in recipients { client.deleteConversation(recipient) }
+        removeImageThumbnails(from: history.filter { recipients.contains($0.recipient) })
+        history.removeAll { recipients.contains($0.recipient) }
+        typingPeers.subtract(recipients)
         persist(for: account)
     }
 
