@@ -576,6 +576,7 @@ final class PhoneModel: ObservableObject {
 
     func deleteLocalMessage(_ id: UUID) {
         guard let key = account.map(historyKey) ?? rememberedLogin?.historyKey else { return }
+        removeImageThumbnails(from: history.filter { $0.id == id })
         history.removeAll { $0.id == id }
         persistHistory(key: key)
     }
@@ -583,6 +584,7 @@ final class PhoneModel: ObservableObject {
     func deleteConversation(_ recipient: String) {
         guard let account, let client, !sending else { return }
         client.deleteConversation(recipient)
+        removeImageThumbnails(from: history.filter { $0.recipient == recipient })
         history.removeAll { $0.recipient == recipient }
         typingPeers.remove(recipient)
         persist(for: account)
@@ -590,7 +592,19 @@ final class PhoneModel: ObservableObject {
 
     var localChatHistoryBytes: Int64 {
         guard let key = account.map(historyKey) ?? rememberedLogin?.historyKey else { return 0 }
-        return Int64(UserDefaults.standard.data(forKey: key)?.count ?? 0)
+        let messageBytes = Int64(UserDefaults.standard.data(forKey: key)?.count ?? 0)
+        let ids = Set(history.compactMap { message -> String? in
+            guard let attachment = message.attachment, attachment.kind == .image else { return nil }
+            return attachment.url.lastPathComponent
+        })
+        return ids.reduce(messageBytes) { $0 + ChatImageThumbnails.size(for: $1) }
+    }
+
+    private func removeImageThumbnails(from messages: [OutgoingMessage]) {
+        for message in messages {
+            guard let attachment = message.attachment, attachment.kind == .image else { continue }
+            ChatImageThumbnails.remove(attachment.url.lastPathComponent)
+        }
     }
 
     func attachmentCacheDidClear() {
@@ -601,6 +615,7 @@ final class PhoneModel: ObservableObject {
     func clearChatHistory() {
         guard let account, let client, !sending else { return }
         client.clearChatHistory()
+        removeImageThumbnails(from: history)
         history.removeAll()
         UserDefaults.standard.removeObject(forKey: historyKey(account))
     }
@@ -2926,6 +2941,45 @@ private struct DeliveryStatusIcon: View {
     }
 }
 
+enum ChatImageThumbnails {
+    private static let directory = URL.applicationSupportDirectory
+        .appendingPathComponent("ChatImageThumbnails", isDirectory: true)
+
+    private static func file(for id: String) -> URL? {
+        guard id.range(of: #"^[a-f0-9]{48}$"#, options: .regularExpression) != nil else { return nil }
+        return directory.appendingPathComponent(id).appendingPathExtension("jpg")
+    }
+
+    static func image(for id: String) -> UIImage? {
+        file(for: id).flatMap { UIImage(contentsOfFile: $0.path) }
+    }
+
+    static func size(for id: String) -> Int64 {
+        guard let file = file(for: id),
+              let size = try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize else { return 0 }
+        return Int64(size)
+    }
+
+    static func remove(_ id: String) {
+        if let file = file(for: id) { try? FileManager.default.removeItem(at: file) }
+    }
+
+    static func save(_ image: UIImage, for id: String) throws {
+        guard let file = file(for: id), let data = image.jpegData(compressionQuality: 0.84) else {
+            throw AttachmentError.download
+        }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try data.write(to: file, options: [.atomic, .completeFileProtection])
+    }
+
+    static func preserve(from original: URL) throws {
+        let id = original.deletingLastPathComponent().lastPathComponent
+        if image(for: id) != nil { return }
+        guard let thumbnail = chatPhotoImage(original, maxPixels: 660) else { throw AttachmentError.download }
+        try save(thumbnail, for: id)
+    }
+}
+
 private func chatPhotoImage(_ file: URL, maxPixels: Int) -> UIImage? {
     let options = [
         kCGImageSourceCreateThumbnailFromImageAlways: true,
@@ -3959,12 +4013,18 @@ private struct MessageBubble: View {
     }
 
     private func loadThumbnail(_ attachment: ChatAttachment) async {
-        guard thumbnail == nil, model.account != nil, !Task.isCancelled else { return }
+        guard thumbnail == nil, !Task.isCancelled else { return }
         let key = thumbnailKey
+        let attachmentID = attachment.url.lastPathComponent
         if let cached = Self.thumbnailCache.object(forKey: key) {
             thumbnail = cached
             return
         }
+        if attachment.kind == .image, let stored = ChatImageThumbnails.image(for: attachmentID) {
+            thumbnail = stored
+            return
+        }
+        guard model.account != nil else { return }
         imageUnavailable = false
         do {
             let file = try await attachmentFile(attachment)
@@ -3988,6 +4048,7 @@ private struct MessageBubble: View {
             }
             try Task.checkCancellation()
             guard let image else { throw AttachmentError.download }
+            if attachment.kind == .image { try? ChatImageThumbnails.save(image, for: attachmentID) }
             if let pixels = image.cgImage {
                 Self.thumbnailCache.setObject(image, forKey: key, cost: pixels.bytesPerRow * pixels.height)
             }

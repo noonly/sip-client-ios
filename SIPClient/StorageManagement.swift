@@ -1,13 +1,15 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 private enum StorageCategory: CaseIterable, Identifiable, Sendable {
-    case videos, files, messages
+    case videos, images, files, messages
 
     var id: Self { self }
 
     var title: String {
         switch self {
         case .videos: AppLanguage.text("视频缓存")
+        case .images: AppLanguage.text("图片缓存")
         case .files: AppLanguage.text("文件和其他附件")
         case .messages: AppLanguage.text("聊天记录")
         }
@@ -19,6 +21,7 @@ private struct StorageSnapshot: Sendable {
     let available: Int64
     let app: Int64
     let videos: Int64
+    let images: Int64
     let files: Int64
 
     var used: Int64 { max(0, capacity - available) }
@@ -46,21 +49,27 @@ private enum AppStorageFiles {
             total + regularFiles(in: root, includeHidden: true).reduce(Int64(0)) { $0 + $1.size }
         }
         var videos: Int64 = 0
+        var images: Int64 = 0
         var files: Int64 = 0
         for item in attachments() {
-            if ShareInbox.isVideo(named: item.url.lastPathComponent) { videos += item.size }
-            else { files += item.size }
+            switch category(of: item.url) {
+            case .videos: videos += item.size
+            case .images: images += item.size
+            default: files += item.size
+            }
         }
-        return StorageSnapshot(capacity: capacity, available: free, app: appSize, videos: videos, files: files)
+        return StorageSnapshot(capacity: capacity, available: free, app: appSize, videos: videos, images: images, files: files)
     }
 
     static func clear(_ category: StorageCategory) throws {
         guard category != .messages else { return }
-        let videosOnly = category == .videos
         let manager = FileManager.default
         var firstError: Error?
-        for item in attachments() where ShareInbox.isVideo(named: item.url.lastPathComponent) == videosOnly {
+        for item in attachments() where Self.category(of: item.url) == category {
             do {
+                if category == .images {
+                    try ChatImageThumbnails.preserve(from: item.url)
+                }
                 try manager.removeItem(at: item.url)
                 let folder = item.url.deletingLastPathComponent()
                 if (try? manager.contentsOfDirectory(atPath: folder.path).isEmpty) == true {
@@ -74,6 +83,14 @@ private enum AppStorageFiles {
             }
         }
         if let firstError { throw firstError }
+    }
+
+    private static func category(of file: URL) -> StorageCategory {
+        let suffix = file.pathExtension.lowercased()
+        if ShareInbox.isVideo(named: file.lastPathComponent) { return .videos }
+        if ["heic", "heif", "jpg", "jpeg", "png", "gif", "webp", "tiff", "bmp", "avif"].contains(suffix)
+            || UTType(filenameExtension: suffix)?.conforms(to: .image) == true { return .images }
+        return .files
     }
 
     private static func attachments() -> [(url: URL, size: Int64)] {
@@ -169,6 +186,7 @@ struct StorageManagementPage: View {
     private func size(for category: StorageCategory) -> Int64? {
         switch category {
         case .videos: snapshot?.videos
+        case .images: snapshot?.images
         case .files: snapshot?.files
         case .messages: model.localChatHistoryBytes
         }
