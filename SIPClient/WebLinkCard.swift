@@ -79,6 +79,23 @@ struct WebLinkCard: View {
     }
 }
 
+struct WebLinkSummary: View {
+    let url: URL
+    @State private var resolvedURL: URL?
+    @State private var resolvedTitle: String?
+
+    var body: some View {
+        let title = resolvedURL == url ? resolvedTitle : WebLinkMetadata.cached(for: url)?.title
+        Text("[\(AppLanguage.text("链接"))] " + (title ?? url.host ?? url.absoluteString))
+            .task(id: url) {
+                let preview = await WebLinkMetadata.preview(for: url)
+                guard !Task.isCancelled else { return }
+                resolvedTitle = preview?.title
+                resolvedURL = url
+            }
+    }
+}
+
 @MainActor
 private final class WebLinkMetadata {
     let title: String?

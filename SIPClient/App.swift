@@ -925,10 +925,16 @@ private struct Dashboard: View {
                                         .font(.caption).foregroundStyle(.secondary)
                                 }
                                 HStack(spacing: 8) {
-                                    Text(message.summary)
-                                        .fontWeight(unreadCount > 0 ? .bold : .regular)
-                                        .lineLimit(1)
-                                        .foregroundStyle(.secondary)
+                                    Group {
+                                        if message.attachment == nil, let url = WebLinkCard.firstURL(in: message.text) {
+                                            WebLinkSummary(url: url)
+                                        } else {
+                                            Text(message.summary)
+                                        }
+                                    }
+                                    .fontWeight(unreadCount > 0 ? .bold : .regular)
+                                    .lineLimit(1)
+                                    .foregroundStyle(.secondary)
                                     Spacer(minLength: 0)
                                     if unreadCount > 0 {
                                         Text(unreadCount.formatted())
