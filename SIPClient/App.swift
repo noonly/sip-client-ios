@@ -3009,6 +3009,7 @@ private struct ChatImageGallery: View {
     @State private var closing = false
     @State private var files: [UUID: URL] = [:]
     @State private var failedID: UUID?
+    @State private var storedThumbnails: [UUID: UIImage] = [:]
     @State private var retry = 0
     @State private var currentID: UUID?
     @State private var forwarding: ChatPhotoPreviewItem?
@@ -3039,8 +3040,9 @@ private struct ChatImageGallery: View {
             } else {
                 source = .waiting(item.id)
             }
-            let thumbnail = item.id == selection.id ? selection.thumbnail
-                : neighboring.contains(item.id) ? MessageBubble.cachedThumbnail(for: item.id, account: model.account) : nil
+            let thumbnail = storedThumbnails[item.id]
+                ?? (item.id == selection.id ? selection.thumbnail : nil)
+                ?? (neighboring.contains(item.id) ? MessageBubble.cachedThumbnail(for: item.id, account: model.account) : nil)
             return PhotoPage(id: item.id.uuidString, source: source, placeholder: thumbnail)
         }
     }
@@ -3076,7 +3078,7 @@ private struct ChatImageGallery: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .overlay {
-                if files[selectedID] == nil {
+                if files[selectedID] == nil, storedThumbnails[selectedID] == nil {
                     if failedID == selectedID {
                         Button { retry += 1 } label: {
                             Image(systemName: "arrow.clockwise")
@@ -3147,6 +3149,14 @@ private struct ChatImageGallery: View {
         guard let service = model.attachmentService else { return }
         let neighbors = adjacentPhotos(to: id)
         let nearby = neighbors + selection.media.filter { $0.id == id }
+        var thumbnails: [UUID: UIImage] = [:]
+        for item in nearby {
+            guard let attachment = item.attachment, attachment.kind == .image,
+                  let image = storedThumbnails[item.id]
+                    ?? ChatImageThumbnails.image(for: attachment.url.lastPathComponent) else { continue }
+            thumbnails[item.id] = image
+        }
+        storedThumbnails = thumbnails
         for item in nearby where files[item.id] == nil {
             guard let attachment = item.attachment,
                   let url = try? service.localFile(attachment, outgoing: item.incoming != true),
@@ -3154,7 +3164,7 @@ private struct ChatImageGallery: View {
             files[item.id] = url
         }
         await loadSelected(id)
-        for item in neighbors where files[item.id] == nil {
+        for item in neighbors where files[item.id] == nil && storedThumbnails[item.id] == nil {
             guard !Task.isCancelled, let attachment = item.attachment else { return }
             let file = try? await service.file(attachment, outgoing: item.incoming != true)
             if Task.isCancelled { return }
@@ -3167,6 +3177,7 @@ private struct ChatImageGallery: View {
               files[id] == nil || message.incoming == true,
               let attachment = message.attachment, let service = model.attachmentService else { return }
         failedID = nil
+        if files[id] == nil, storedThumbnails[id] != nil { return }
         do {
             let file = try await service.file(attachment, outgoing: message.incoming != true)
             try Task.checkCancellation()
@@ -3273,7 +3284,10 @@ private struct PhotoPager: UIViewControllerRepresentable {
             guard let item else { return }
             preloadPhotos(around: item.id)
             let visible = controller.viewControllers?.first as? PhotoPageController
-            guard visible?.item.id != item.id || visible?.item.source != item.source else { return }
+            if let visible, visible.item.id == item.id, visible.item.source == item.source {
+                visible.updateWaitingThumbnail(item.placeholder)
+                return
+            }
             let next = page(item)
             visible?.setPlaybackVisible(false)
             controller.setViewControllers([next], direction: .forward, animated: false) { [weak controller, weak next] _ in
@@ -3386,6 +3400,11 @@ private final class PhotoPageController: UIViewController, UIScrollViewDelegate,
     }
 
     required init?(coder: NSCoder) { nil }
+
+    func updateWaitingThumbnail(_ image: UIImage?) {
+        guard case .waiting = item.source, let image else { return }
+        photo.image = image
+    }
 
     override func loadView() {
         if case .video(let file) = item.source {
