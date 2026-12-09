@@ -53,3 +53,5 @@ npx wrangler secret put DIAGNOSTICS_READ_TOKEN
 分享扩展在用户选择收件人后，使用共享钥匙串里的独立刷新令牌。主 App 登录时为扩展准备这份会话。扩展先上传媒体到附件 Worker，再调用 `https://auth.amazonberry.win/auth/token/message`。文字和链接直接提交消息。收到 `202 Accepted` 后，分享页显示已提交，主 App 可从 App Group 的 SQLite 读取发送记录。SIP 投递与已读回执沿用同一消息 ID。分享上传需要扩展保持运行，未完成的任务保存在共享队列中，可重试。
 
 上线时先部署配套服务端 `feature/shared-chat-sharing` 的 SIP 进程、令牌 CGI 和 Nginx 新路由，再发布此版本。附件 Worker 使用现有上传端点。
+
+系统分享同一张照片给多位好友时，`POST /upload/group` 接收 `X-SIP-Recipients` JSON 数组，最多 50 位。每张照片只创建一个 R2 对象，各条消息共享附件 ID，Worker 按对象的收件人名单授权下载。部署时先更新附件 Worker，再安装新版客户端。

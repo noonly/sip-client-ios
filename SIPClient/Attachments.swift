@@ -87,13 +87,29 @@ struct AttachmentService {
     func upload(_ data: Data, name: String, kind: MediaKind, recipient: String,
                 retainLocalCopy: Bool = true) async throws -> ChatAttachment {
         guard SIPAccount.validUser(recipient) else { throw AttachmentError.recipient }
+        return try await upload(data, name: name, kind: kind, route: "upload",
+                                header: ("X-SIP-Recipient", recipient), retainLocalCopy: retainLocalCopy)
+    }
+
+    func uploadSharedPhoto(_ data: Data, name: String, recipients: [String]) async throws -> ChatAttachment {
+        guard (1...ShareInbox.maxPhotoRecipients).contains(recipients.count),
+              recipients.allSatisfy(SIPAccount.validUser),
+              let value = String(data: try JSONEncoder().encode(recipients), encoding: .utf8) else {
+            throw AttachmentError.recipient
+        }
+        return try await upload(data, name: name, kind: .image, route: "upload/group",
+                                header: ("X-SIP-Recipients", value), retainLocalCopy: false)
+    }
+
+    private func upload(_ data: Data, name: String, kind: MediaKind, route: String,
+                        header: (name: String, value: String), retainLocalCopy: Bool) async throws -> ChatAttachment {
         guard !data.isEmpty, data.count <= Self.maxSize else { throw AttachmentError.size }
         let (result, status) = try await session.authorized(account) { token in
-            var request = URLRequest(url: Self.base.appendingPathComponent("upload"), timeoutInterval: 45)
+            var request = URLRequest(url: Self.base.appendingPathComponent(route), timeoutInterval: 45)
             request.httpMethod = "POST"
             request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
             request.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
-            request.setValue(recipient, forHTTPHeaderField: "X-SIP-Recipient")
+            request.setValue(header.value, forHTTPHeaderField: header.name)
             let (result, response) = try await URLSession.shared.upload(
                 for: request, from: data, delegate: RejectRedirects()
             )

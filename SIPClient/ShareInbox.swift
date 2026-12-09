@@ -5,6 +5,7 @@ import UniformTypeIdentifiers
 
 enum ShareInbox {
     static let group = "group.win.amazonberry.sipclient"
+    static let maxPhotoRecipients = 50
     static let maxBytes = 10 * 1024 * 1024
     static let maxVideoBytes = 500 * 1024 * 1024
     static let linkExtension = "weblink"
@@ -57,6 +58,7 @@ enum ShareInbox {
         var nextIndex = 0
         var uploadedImages: [UUID: ChatAttachment]? = nil
         var usesHTTPS: Bool? = nil
+        var sharedPhotos: [String: ChatAttachment]? = nil
     }
 
     private static func queueFolder() throws -> URL {
@@ -154,21 +156,31 @@ enum ShareInbox {
             }
             let file = folder.appendingPathComponent(name)
             let text: String
-            var attachment = job.uploadedImages?[id]
+            var attachment = job.sharedPhotos?[name] ?? job.uploadedImages?[id]
             if [textExtension, linkExtension].contains(file.pathExtension) {
                 text = try messageText(String(contentsOf: file, encoding: .utf8))
             } else {
                 text = ""
                 if attachment == nil {
-                    if isVideo(named: name) {
-                        attachment = try await service.uploadVideo(file, name: name, recipient: recipient, retainLocalCopy: false)
+                    let isImage = UTType(filenameExtension: file.pathExtension)?.conforms(to: .image) == true
+                    let hasLegacyUpload = stride(from: index % job.photos.count, to: job.messageIDs.count, by: job.photos.count)
+                        .contains { job.uploadedImages?[job.messageIDs[$0]] != nil }
+                    if isImage, job.recipients.count > 1, !hasLegacyUpload {
+                        attachment = try await service.uploadSharedPhoto(Data(contentsOf: file), name: name,
+                                                                         recipients: job.recipients)
+                        if job.sharedPhotos == nil { job.sharedPhotos = [:] }
+                        job.sharedPhotos?[name] = attachment
                     } else {
-                        let kind: MediaKind = UTType(filenameExtension: file.pathExtension)?.conforms(to: .image) == true ? .image : .file
-                        attachment = try await service.upload(Data(contentsOf: file), name: name, kind: kind,
-                                                             recipient: recipient, retainLocalCopy: false)
+                        if isVideo(named: name) {
+                            attachment = try await service.uploadVideo(file, name: name, recipient: recipient, retainLocalCopy: false)
+                        } else {
+                            attachment = try await service.upload(Data(contentsOf: file), name: name,
+                                                                 kind: isImage ? .image : .file, recipient: recipient,
+                                                                 retainLocalCopy: false)
+                        }
+                        if job.uploadedImages == nil { job.uploadedImages = [:] }
+                        job.uploadedImages?[id] = attachment
                     }
-                    if job.uploadedImages == nil { job.uploadedImages = [:] }
-                    job.uploadedImages?[id] = attachment
                     try saveJob(job, in: folder)
                 }
                 if let attachment {

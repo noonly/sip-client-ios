@@ -18,6 +18,31 @@ function response(status, body = null, extraHeaders = {}) {
   return new Response(body, { status, headers: { ...headers, ...extraHeaders } });
 }
 
+function photoRecipients(request, sender) {
+  const input = request.headers.get("X-SIP-Recipients");
+  if (!input || input.length > 8_192) return null;
+  let names;
+  try { names = JSON.parse(input); } catch { return null; }
+  if (!Array.isArray(names) || !names.length || names.length > 50 ||
+      names.some(name => typeof name !== "string" || !USERNAME.test(name))) return null;
+  const addresses = [...new Set(names)].map(name => name + "@" + SIP_DOMAIN);
+  if (addresses.includes(sender)) return null;
+  const recipients = JSON.stringify(addresses);
+  if (new TextEncoder().encode("sender" + sender + "recipients" + recipients).byteLength > 8_192) return null;
+  return { sender, recipients };
+}
+
+function canReceive(metadata, address) {
+  if (!metadata || address === metadata.sender) return false;
+  if (metadata.recipients === undefined) return address === metadata.recipient;
+  try {
+    const recipients = JSON.parse(metadata.recipients);
+    return Array.isArray(recipients) && recipients.includes(address);
+  } catch {
+    return false;
+  }
+}
+
 async function readAttachment(request, limit = MAX_BYTES) {
   const sizeHeader = request.headers.get("Content-Length");
   if (sizeHeader !== null && Number(sizeHeader) > limit) {
@@ -127,21 +152,28 @@ export default {
   async fetch(request, env) {
     const path = new URL(request.url).pathname;
     if (path === "/upload/video" || path.startsWith("/upload/video/")) return videoUpload(request, env, path);
-    if (request.method === "POST" && path === "/upload") {
+    if (request.method === "POST" && (path === "/upload" || path === "/upload/group")) {
       const auth = await authorizeJWT(request, env, "attachments:write");
       if (auth.status !== 200) return response(auth.status);
       if (typeof auth.sipAddress !== "string" || !SIP_ADDRESS.test(auth.sipAddress)) return response(401);
-      const recipient = request.headers.get("X-SIP-Recipient");
-      if (!recipient || !USERNAME.test(recipient)) return response(400);
-      const recipientAddress = recipient + "@" + SIP_DOMAIN;
-      if (recipientAddress === auth.sipAddress) return response(422);
+      let metadata;
+      if (path === "/upload/group") {
+        metadata = photoRecipients(request, auth.sipAddress);
+        if (!metadata) return response(400);
+      } else {
+        const recipient = request.headers.get("X-SIP-Recipient");
+        if (!recipient || !USERNAME.test(recipient)) return response(400);
+        const address = recipient + "@" + SIP_DOMAIN;
+        if (address === auth.sipAddress) return response(422);
+        metadata = { sender: auth.sipAddress, recipient: address };
+      }
       const bytes = await readAttachment(request);
       if (!bytes) return response(413);
       if (!bytes.byteLength) return response(400);
       const id = attachmentID();
       await env.ATTACHMENTS.put(PREFIX + id, bytes, {
         httpMetadata: { contentType: "application/octet-stream" },
-        customMetadata: { sender: auth.sipAddress, recipient: recipientAddress },
+        customMetadata: metadata,
       });
       return response(201, id, { "Content-Type": "text/plain; charset=utf-8" });
     }
@@ -152,11 +184,9 @@ export default {
     if (auth.status !== 200) return response(auth.status);
     if (typeof auth.sipAddress !== "string" || !SIP_ADDRESS.test(auth.sipAddress)) return response(401);
     const key = PREFIX + file[1];
-    const canReceive = (object) => auth.sipAddress === object.customMetadata?.recipient &&
-                                   auth.sipAddress !== object.customMetadata?.sender;
     const object = await env.ATTACHMENTS.get(key);
     if (!object) return response(404);
-    if (Date.now() - object.uploaded.getTime() >= MAX_AGE_MS || !canReceive(object)) {
+    if (Date.now() - object.uploaded.getTime() >= MAX_AGE_MS || !canReceive(object.customMetadata, auth.sipAddress)) {
       await object.body.cancel();
       return response(404);
     }

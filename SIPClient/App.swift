@@ -658,9 +658,13 @@ final class PhoneModel: ObservableObject {
     }
 
     private func removeImageThumbnails(from messages: [OutgoingMessage]) {
+        let removed = Set(messages.map(\.id))
+        let retained = Set(history.lazy.filter { !removed.contains($0.id) }
+            .compactMap { $0.attachment?.url.lastPathComponent })
         for message in messages {
             guard let attachment = message.attachment, attachment.kind == .image else { continue }
-            ChatImageThumbnails.remove(attachment.url.lastPathComponent)
+            let id = attachment.url.lastPathComponent
+            if !retained.contains(id) { ChatImageThumbnails.remove(id) }
         }
     }
 

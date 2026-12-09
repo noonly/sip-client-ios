@@ -73,7 +73,8 @@ private struct MediaShareForm: View {
                             }
                             .buttonStyle(.borderless)
                             .disabled(!SIPAccount.validUser(typedNumber) || typedNumber == snapshot.user ||
-                                      selected.contains(typedNumber) || pendingFolder != nil)
+                                      selected.contains(typedNumber) || pendingFolder != nil ||
+                                      selected.count >= ShareInbox.maxPhotoRecipients)
                         }
                         if sending { ProgressView() }
                         if let error { Text(error).foregroundStyle(.red) }
@@ -143,7 +144,7 @@ private struct MediaShareForm: View {
             }
             .contentShape(Rectangle())
         }
-        .disabled(pendingFolder != nil)
+        .disabled(pendingFolder != nil || (!isSelected && selected.count >= ShareInbox.maxPhotoRecipients))
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
