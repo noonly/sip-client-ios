@@ -56,7 +56,10 @@ struct WebLinkCard: View {
                         if let description = preview?.description {
                             Text(description).font(.footnote).foregroundStyle(.secondary).lineLimit(3)
                         }
-                        Text(url.host ?? url.absoluteString)
+                        if let byline = preview?.details?.byline {
+                            Text(byline).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                        }
+                        Text(preview?.details?.site ?? url.host ?? url.absoluteString)
                             .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                     }
                     .padding(10)
@@ -82,11 +85,13 @@ private final class WebLinkMetadata {
     let description: String?
     let image: UIImage?
     let isVideo: Bool
+    let details: LinkDetails?
     private let expiresAt: Date?
 
     private struct Stored: Codable {
         let title: String?
         let description: String?
+        let details: LinkDetails?
         let thumbnail: Data?
         let isVideo: Bool
         let expiresAt: Date?
@@ -114,10 +119,11 @@ private final class WebLinkMetadata {
     }()
 
     private init(title: String?, description: String? = nil, image: UIImage?, isVideo: Bool,
-                 expiresAt: Date? = nil) {
+                 details: LinkDetails? = nil, expiresAt: Date? = nil) {
         self.title = title
         self.description = description
         self.image = image
+        self.details = details
         self.isVideo = isVideo
         self.expiresAt = expiresAt
     }
@@ -172,7 +178,7 @@ private final class WebLinkMetadata {
               let entry = try? JSONDecoder().decode(Stored.self, from: data) else { return nil }
         let metadata = WebLinkMetadata(title: entry.title, description: entry.description,
                                        image: entry.thumbnail.flatMap { UIImage(data: $0) },
-                                       isVideo: entry.isVideo, expiresAt: entry.expiresAt)
+                                       isVideo: entry.isVideo, details: entry.details, expiresAt: entry.expiresAt)
         guard metadata.isCurrent else { return nil }
         remember(metadata, for: url)
         return metadata
@@ -196,7 +202,7 @@ private final class WebLinkMetadata {
     }
 
     private static func cacheFile(for url: URL) -> URL {
-        let key = youtubeVideoID(url) != nil || isDouyinVideo(url) ? "video-preview-v2:" + url.absoluteString : url.absoluteString
+        let key = "rich-link-v3:" + url.absoluteString
         let digest = SHA256.hash(data: Data(key.utf8))
         let name = digest.map { String(format: "%02x", $0) }.joined()
         return directory.appendingPathComponent(name).appendingPathExtension("json")
@@ -209,7 +215,7 @@ private final class WebLinkMetadata {
 
     private static func save(_ metadata: WebLinkMetadata, for url: URL) {
         let stored = Stored(title: metadata.title, description: metadata.description,
-                            thumbnail: metadata.image?.jpegData(compressionQuality: 0.8),
+                            details: metadata.details, thumbnail: metadata.image?.jpegData(compressionQuality: 0.8),
                             isVideo: metadata.isVideo, expiresAt: metadata.expiresAt)
         let manager = FileManager.default
         do {
@@ -238,26 +244,85 @@ private final class WebLinkMetadata {
             let page = try? await fetch(url, limit: 256 * 1024, mimePrefix: "text/html")
             guard !Task.isCancelled else { return nil }
             let pageURL = page?.1 ?? url
-            let tags = page.map { PageMetadata(html: String(decoding: $0.0, as: UTF8.self)) }
+            let tags: PageMetadata?
+            if let data = page?.0 {
+                tags = await Task.detached(priority: .utility) {
+                    PageMetadata(html: String(decoding: data, as: UTF8.self))
+                }.value
+            } else {
+                tags = nil
+            }
             let values = tags?.values ?? [:]
-            let poster = values["og:image:secure_url"] ?? values["og:image"]
-                ?? values["twitter:image"] ?? values["twitter:image:src"] ?? values["thumbnailurl"]
             let videoID = youtubeVideoID(pageURL) ?? youtubeVideoID(url)
-            let youtubePoster = videoID.flatMap { URL(string: "https://i.ytimg.com/vi/\($0)/hqdefault.jpg") }
-            let pagePoster = poster.flatMap { URL(string: $0, relativeTo: pageURL)?.absoluteURL }
-            var image = await thumbnail(from: youtubePoster ?? pagePoster)
-            if image == nil, youtubePoster != nil { image = await thumbnail(from: pagePoster) }
-            guard page != nil || image != nil else { return nil }
+            let youtubePoster = videoID.map { "https://i.ytimg.com/vi/\($0)/hqdefault.jpg" }
             let isVideo = isVideoLink(url) || isVideoLink(pageURL)
                 || values["og:type"]?.hasPrefix("video") == true
                 || values["og:video"] != nil || values["twitter:player"] != nil
-            metadata = .init(title: values["og:title"] ?? values["twitter:title"] ?? tags?.title,
-                             description: values["og:description"] ?? values["description"]
-                                ?? values["twitter:description"],
-                             image: image, isVideo: isVideo,
-                             expiresAt: isVideo && image == nil ? .now.addingTimeInterval(3600) : nil)
+            let schema = tags?.structured(preferVideo: isVideo)
+            let pageTitle = values["og:title"] ?? values["twitter:title"] ?? schema?.title
+            let pagePoster = values["og:image:secure_url"] ?? values["og:image"] ?? values["twitter:image"]
+            let alternatePoster = values["twitter:image:src"] ?? values["thumbnailurl"] ?? schema?.poster
+            let site = values["og:site_name"] ?? schema?.site
+            let author = schema?.author ?? values["author"]
+            let embed: EmbedMetadata?
+            if (pageTitle == nil || (isVideo && author == nil) || (pagePoster == nil && alternatePoster == nil)),
+               let endpoint = embedEndpoint(for: pageURL, youtubeID: videoID),
+               let (data, _) = try? await fetch(endpoint, limit: 64 * 1024, mimePrefix: "application/json") {
+                embed = try? JSONDecoder().decode(EmbedMetadata.self, from: data)
+            } else {
+                embed = nil
+            }
+            let candidates = [pagePoster, alternatePoster, embed?.thumbnail_url, youtubePoster].compactMap { $0 }
+            var image: UIImage?
+            var attempted = Set<URL>()
+            for candidate in candidates {
+                guard let posterURL = URL(string: candidate, relativeTo: pageURL)?.absoluteURL,
+                      attempted.insert(posterURL).inserted else { continue }
+                image = await thumbnail(from: posterURL)
+                if image != nil { break }
+            }
+            guard page != nil || embed != nil || image != nil else { return nil }
+            let details = LinkDetails(site: site ?? embed?.provider_name, author: author ?? embed?.author_name,
+                                      published: LinkDetails.date(values["article:published_time"] ?? schema?.published),
+                                      duration: schema?.duration ?? Int(values["video:duration"] ?? ""))
+            let description = values["og:description"] ?? values["twitter:description"]
+                ?? schema?.description ?? values["description"]
+            let video = isVideo || schema?.isVideo == true || embed?.type == "video"
+            metadata = .init(title: pageTitle ?? embed?.title ?? tags?.title, description: description,
+                             image: image, isVideo: video, details: details,
+                             expiresAt: video && image == nil ? .now.addingTimeInterval(3600) : nil)
         }
         return metadata
+    }
+
+    private struct EmbedMetadata: Decodable {
+        let type: String?
+        let title: String?
+        let author_name: String?
+        let provider_name: String?
+        let thumbnail_url: String?
+    }
+
+    private static func embedEndpoint(for page: URL, youtubeID: String?) -> URL? {
+        let endpoint: String
+        let resource: String
+        if let youtubeID {
+            endpoint = "https://www.youtube.com/oembed"
+            resource = "https://www.youtube.com/watch?v=\(youtubeID)"
+        } else if ["www.tiktok.com", "tiktok.com", "m.tiktok.com"].contains(page.host?.lowercased() ?? ""),
+                  page.path.contains("/video/") {
+            endpoint = "https://www.tiktok.com/oembed"
+            var components = URLComponents(url: page, resolvingAgainstBaseURL: false)
+            components?.query = nil
+            components?.fragment = nil
+            guard let canonical = components?.url else { return nil }
+            resource = canonical.absoluteString
+        } else {
+            return nil
+        }
+        var components = URLComponents(string: endpoint)
+        components?.queryItems = [URLQueryItem(name: "url", value: resource), URLQueryItem(name: "format", value: "json")]
+        return components?.url
     }
 
     private static func thumbnail(from url: URL?) async -> UIImage? {
@@ -311,6 +376,76 @@ private final class WebPreviewRedirects: NSObject, URLSessionTaskDelegate {
     }
 }
 
+private struct LinkDetails: Codable {
+    let site: String?
+    let author: String?
+    let published: Date?
+    let duration: Int?
+
+    var byline: String? {
+        var parts = [author, published?.formatted(date: .abbreviated, time: .omitted)].compactMap { $0 }
+        if let duration, duration > 0 {
+            let hours = duration / 3600
+            let minutes = duration / 60 % 60
+            let seconds = duration % 60
+            parts.append(hours > 0 ? String(format: "%d:%02d:%02d", hours, minutes, seconds)
+                                   : String(format: "%d:%02d", minutes, seconds))
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    static func date(_ value: String?) -> Date? {
+        guard let value else { return nil }
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions.insert(.withFractionalSeconds)
+        if let date = formatter.date(from: value) { return date }
+        formatter.formatOptions = [.withInternetDateTime]
+        if let date = formatter.date(from: value) { return date }
+        formatter.formatOptions = [.withFullDate, .withDashSeparatorInDate]
+        return formatter.date(from: value)
+    }
+}
+
+private struct StructuredLinkMetadata: @unchecked Sendable {
+    let fields: [String: Any]
+
+    private var types: [String] {
+        (fields["@type"] as? [String] ?? (fields["@type"] as? String).map { [$0] } ?? [])
+            .map { $0.split(separator: "/").last.map(String.init) ?? $0 }
+    }
+
+    var isVideo: Bool { types.contains("VideoObject") }
+    var isArticle: Bool { types.contains { $0.hasSuffix("Article") || $0 == "BlogPosting" } }
+    var title: String? { text(fields["headline"]) ?? text(fields["name"]) }
+    var description: String? { text(fields["description"]) }
+    var published: String? { text(fields["datePublished"]) ?? text(fields["uploadDate"]) }
+    var poster: String? { text(fields["thumbnailUrl"]) ?? text(fields["image"], key: "url") }
+    var author: String? { text(fields["author"], key: "name") ?? text(fields["creator"], key: "name") }
+    var site: String? { text(fields["publisher"], key: "name") }
+
+    var duration: Int? {
+        guard let raw = text(fields["duration"]),
+              let match = raw.wholeMatch(of: /PT(?:(\d{1,4})H)?(?:(\d{1,4})M)?(?:(\d{1,4})(?:\.\d+)?S)?/) else { return nil }
+        let seconds = (match.1.flatMap { Int($0) } ?? 0) * 3600
+            + (match.2.flatMap { Int($0) } ?? 0) * 60 + (match.3.flatMap { Int($0) } ?? 0)
+        return seconds > 0 ? seconds : nil
+    }
+
+    private func text(_ value: Any?, key: String? = nil) -> String? {
+        let raw: String?
+        if let list = value as? [Any] {
+            return list.lazy.compactMap { text($0, key: key) }.first
+        } else if let key, let object = value as? [String: Any] {
+            raw = object[key] as? String ?? (key == "url" ? object["contentUrl"] as? String : nil)
+        } else {
+            raw = value as? String
+        }
+        guard let raw else { return nil }
+        let cleaned = PageMetadata.clean(raw)
+        return cleaned.isEmpty ? nil : cleaned
+    }
+}
+
 private struct PageMetadata {
     private static let meta = try? NSRegularExpression(pattern: #"<meta\b[^>]*>"#, options: .caseInsensitive)
     private static let attribute = try? NSRegularExpression(pattern: #"([\w:.-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))"#)
@@ -318,6 +453,11 @@ private struct PageMetadata {
                                                           options: [.caseInsensitive, .dotMatchesLineSeparators])
     private static let entity = try? NSRegularExpression(pattern: #"&(#(?:x[0-9a-f]+|[0-9]+)|amp|quot|apos|lt|gt|nbsp);"#,
                                                         options: .caseInsensitive)
+    private static let jsonLD = try? NSRegularExpression(
+        pattern: #"<script\b[^>]*\btype\s*=\s*["']application/ld\+json["'][^>]*>(.*?)</script\s*>"#,
+        options: [.caseInsensitive, .dotMatchesLineSeparators]
+    )
+    private var entities: [StructuredLinkMetadata] = []
     var values: [String: String] = [:]
     let title: String?
 
@@ -338,6 +478,18 @@ private struct PageMetadata {
                 values[name] = content
             }
         }
+        for match in Self.jsonLD?.matches(in: html, range: range) ?? [] {
+            guard let jsonRange = Range(match.range(at: 1), in: html),
+                  let json = try? JSONSerialization.jsonObject(with: Data(html[jsonRange].utf8)) else { continue }
+            let roots = json as? [[String: Any]] ?? (json as? [String: Any]).map { [$0] } ?? []
+            for root in roots {
+                let entries = [root] + (root["@graph"] as? [[String: Any]] ?? [])
+                entities += entries.flatMap { entry in
+                    let primary = entry["mainEntity"] as? [String: Any]
+                    return [primary, entry].compactMap { $0 }.map(StructuredLinkMetadata.init)
+                }
+            }
+        }
         if let match = Self.titleTag?.firstMatch(in: html, range: range),
            let titleRange = Range(match.range(at: 1), in: html) {
             title = Self.clean(String(html[titleRange]))
@@ -346,7 +498,14 @@ private struct PageMetadata {
         }
     }
 
-    private static func clean(_ text: String) -> String {
+    func structured(preferVideo: Bool) -> StructuredLinkMetadata? {
+        let articles = entities.filter(\.isArticle)
+        let videos = entities.filter(\.isVideo)
+        if preferVideo { return videos.first }
+        return articles.first ?? (videos.count == 1 ? videos.first : nil)
+    }
+
+    static func clean(_ text: String) -> String {
         let value = NSMutableString(string: text)
         let matches = entity?.matches(in: text, range: NSRange(text.startIndex..<text.endIndex, in: text)) ?? []
         let named = ["amp": "&", "quot": "\"","apos": "'", "lt": "<", "gt": ">", "nbsp": " "]
