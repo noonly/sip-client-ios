@@ -17,7 +17,8 @@ final class ShareViewController: UIViewController {
                 $0.hasItemConformingToTypeIdentifier(UTType.image.identifier) ||
                 $0.hasItemConformingToTypeIdentifier(UTType.movie.identifier) ||
                 $0.hasItemConformingToTypeIdentifier(UTType.url.identifier) ||
-                $0.hasItemConformingToTypeIdentifier(UTType.text.identifier)
+                $0.hasItemConformingToTypeIdentifier(UTType.text.identifier) ||
+                $0.hasItemConformingToTypeIdentifier(UTType.pdf.identifier)
             }
         let fallbackText = items.compactMap { $0.attributedContentText?.string }
             .filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
@@ -169,6 +170,8 @@ private struct MediaShareForm: View {
                 if provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) ||
                     provider.hasItemConformingToTypeIdentifier(UTType.movie.identifier) {
                     file = try await stageMedia(provider, index: index, in: staging)
+                } else if let type = documentType(for: provider) {
+                    file = try await stageDocument(provider, type: type, index: index, in: staging)
                 } else {
                     do {
                         sharedText.append(try await message(from: provider))
@@ -246,6 +249,42 @@ private struct MediaShareForm: View {
                 } else {
                     continuation.resume(throwing: error ?? AttachmentError.download)
                 }
+            }
+        }
+    }
+
+    private func documentType(for provider: NSItemProvider) -> UTType? {
+        if provider.hasItemConformingToTypeIdentifier(UTType.pdf.identifier) { return .pdf }
+        if provider.hasItemConformingToTypeIdentifier(UTType.plainText.identifier),
+           (provider.suggestedName as NSString?)?.pathExtension.lowercased() == "txt" ||
+            provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
+            return .plainText
+        }
+        return nil
+    }
+
+    private func stageDocument(_ provider: NSItemProvider, type: UTType, index: Int, in staging: URL) async throws -> URL {
+        let suffix = type == .pdf ? "pdf" : "txt"
+        let suggested = ((provider.suggestedName ?? "Document") as NSString).lastPathComponent
+        let stem = (suggested as NSString).pathExtension.lowercased() == suffix
+            ? (suggested as NSString).deletingPathExtension : suggested
+        let safeStem = stem.isEmpty || stem == "." || stem == ".." || stem.utf8.count > 200 ? "Document" : stem
+        // Queue filenames are flat, so disambiguate only when the original name is already staged.
+        let original = staging.appendingPathComponent(safeStem).appendingPathExtension(suffix)
+        let destination = FileManager.default.fileExists(atPath: original.path)
+            ? staging.appendingPathComponent("Document-\(index + 1)-" + safeStem).appendingPathExtension(suffix)
+            : original
+        return try await withCheckedThrowingContinuation { continuation in
+            provider.loadFileRepresentation(forTypeIdentifier: type.identifier) { source, error in
+                do {
+                    guard let source else { throw error ?? AttachmentError.download }
+                    let size = try source.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+                    guard (1...ShareInbox.maxBytes).contains(size) else { throw AttachmentError.size }
+                    try FileManager.default.copyItem(at: source, to: destination)
+                    try FileManager.default.setAttributes([.protectionKey: FileProtectionType.complete],
+                                                          ofItemAtPath: destination.path)
+                    continuation.resume(returning: destination)
+                } catch { continuation.resume(throwing: error) }
             }
         }
     }

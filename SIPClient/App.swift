@@ -3,6 +3,7 @@ import ImageIO
 import Photos
 import PhotosUI
 import QuickLook
+import QuickLookThumbnailing
 import SwiftUI
 import UniformTypeIdentifiers
 import UIKit
@@ -3936,6 +3937,14 @@ private struct MessageBubble: View {
     }
 
     private var incoming: Bool { message.incoming == true }
+    @State private var documentText: String?
+
+    private var documentSuffix: String? {
+        guard let attachment = message.attachment, attachment.kind == .file else { return nil }
+        let suffix = (attachment.name as NSString).pathExtension.lowercased()
+        return ["pdf", "txt"].contains(suffix) ? suffix : nil
+    }
+
     private var hasVisualPreview: Bool { message.hasVisualPreview }
 
     var body: some View {
@@ -3969,12 +3978,17 @@ private struct MessageBubble: View {
         .padding(incoming ? .trailing : .leading, 42)
         .task(id: ThumbnailRequest(accountAndMessage: thumbnailKey as String, retry: thumbnailRetry,
                                    cacheRevision: model.attachmentCacheRevision)) {
-            guard let attachment = message.attachment, hasVisualPreview else { return }
+            guard let attachment = message.attachment, hasVisualPreview || documentSuffix != nil else { return }
             if thumbnailRevision != model.attachmentCacheRevision {
                 thumbnailRevision = model.attachmentCacheRevision
                 thumbnail = nil
+                documentText = nil
             }
-            await loadThumbnail(attachment)
+            if documentSuffix == "txt" {
+                await loadDocumentText(attachment)
+            } else {
+                await loadThumbnail(attachment)
+            }
         }
     }
 
@@ -3985,6 +3999,8 @@ private struct MessageBubble: View {
                 voiceAttachment(attachment)
             } else if attachment.isVideo {
                 videoAttachment(attachment)
+            } else if let documentSuffix {
+                documentAttachment(attachment, suffix: documentSuffix)
             } else {
                 Button { openFile(attachment) } label: {
                     if downloading { ProgressView() }
@@ -4105,6 +4121,50 @@ private struct MessageBubble: View {
         }
     }
 
+    private func documentAttachment(_ attachment: ChatAttachment, suffix: String) -> some View {
+        Button { openFile(attachment) } label: {
+            VStack(alignment: .leading, spacing: 7) {
+                Group {
+                    if let thumbnail = thumbnail ?? Self.thumbnailCache.object(forKey: thumbnailKey) {
+                        Image(uiImage: thumbnail).resizable().scaledToFit()
+                    } else if let documentText {
+                        Text(documentText)
+                            .font(.caption.monospaced())
+                            .lineLimit(6)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(8)
+                    } else {
+                        Image(systemName: suffix == "pdf" ? "doc.richtext" : "doc.plaintext")
+                            .font(.title2)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .frame(width: 180, height: 112)
+                .background(Color(uiColor: .systemBackground), in: RoundedRectangle(cornerRadius: 6))
+                .foregroundStyle(Color.primary)
+                Label(attachment.name, systemImage: "doc")
+                    .font(.caption.weight(.semibold))
+                    .lineLimit(1)
+                if downloading { ProgressView().controlSize(.small) }
+            }
+        }
+        .buttonStyle(.plain)
+        .disabled(downloading)
+    }
+
+    private func loadDocumentText(_ attachment: ChatAttachment) async {
+        guard documentText == nil, let file = try? await attachmentFile(attachment), !Task.isCancelled else { return }
+        let text = await Task.detached(priority: .utility) {
+            guard let handle = try? FileHandle(forReadingFrom: file) else { return nil as String? }
+            defer { try? handle.close() }
+            guard let bytes = try? handle.read(upToCount: 4096) else { return nil }
+            let utf16 = bytes.starts(with: [0xFF, 0xFE]) || bytes.starts(with: [0xFE, 0xFF])
+            let value = utf16 ? String(data: bytes, encoding: .utf16) : String(decoding: bytes, as: UTF8.self)
+            return value.map { String($0.prefix(600)).trimmingCharacters(in: .whitespacesAndNewlines) }
+        }.value
+        if !Task.isCancelled, let text, !text.isEmpty { documentText = text }
+    }
+
     private func loadThumbnail(_ attachment: ChatAttachment) async {
         guard thumbnail == nil, !Task.isCancelled else { return }
         let key = thumbnailKey
@@ -4128,6 +4188,10 @@ private struct MessageBubble: View {
                 generator.appliesPreferredTrackTransform = true
                 generator.maximumSize = CGSize(width: 660, height: 660)
                 image = try await UIImage(cgImage: generator.image(at: .zero).image)
+            } else if documentSuffix == "pdf" {
+                let request = QLThumbnailGenerator.Request(fileAt: file, size: CGSize(width: 360, height: 224),
+                                                           scale: 1, representationTypes: .thumbnail)
+                image = try await QLThumbnailGenerator.shared.generateBestRepresentation(for: request).uiImage
             } else {
                 let decode = Task.detached(priority: .utility) {
                     guard !Task.isCancelled else { return nil as UIImage? }
