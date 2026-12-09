@@ -29,6 +29,7 @@
         AA0000000000000000000059 = {isa = PBXBuildFile; fileRef = AA0000000000000000000018; };
         AA000000000000000000005A = {isa = PBXBuildFile; fileRef = AA0000000000000000000037; };
 		AA000000000000000000005C /* WebLinkCard.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA000000000000000000005D /* WebLinkCard.swift */; };
+		AA000000000000000000005E /* StorageManagement.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA000000000000000000005F /* StorageManagement.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -52,6 +53,7 @@
         AA0000000000000000000053 = {isa = PBXFileReference; lastKnownFileType = text.json.xcstrings; path = Localizable.xcstrings; sourceTree = "<group>"; };
         AA0000000000000000000055 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SharedSIP.swift; sourceTree = "<group>"; };
 		AA000000000000000000005D /* WebLinkCard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebLinkCard.swift; sourceTree = "<group>"; };
+		AA000000000000000000005F /* StorageManagement.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StorageManagement.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -101,6 +103,7 @@
                 AA000000000000000000004D /* ShareInbox.entitlements */,
                 AA0000000000000000000055 /* SharedSIP.swift */,
 				AA000000000000000000005D /* WebLinkCard.swift */,
+				AA000000000000000000005F /* StorageManagement.swift */,
 			);
 			path = SIPClient;
 			sourceTree = "<group>";
@@ -260,6 +263,7 @@
                 AA0000000000000000000040 /* ShareInbox.swift in Sources */,
                 AA0000000000000000000056 /* SharedSIP.swift in Sources */,
 				AA000000000000000000005C /* WebLinkCard.swift in Sources */,
+				AA000000000000000000005E /* StorageManagement.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

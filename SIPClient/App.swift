@@ -179,6 +179,7 @@ final class PhoneModel: ObservableObject {
     private var processingSharedPhotos = false
     @Published private(set) var connecting = false
     @Published private(set) var history: [OutgoingMessage] = []
+    @Published private(set) var attachmentCacheRevision = 0
     @Published private(set) var typingPeers = Set<String>()
 
     var unreadMessageCount: Int { history.reduce(0) { $0 + ($1.isUnread ? 1 : 0) } }
@@ -587,6 +588,16 @@ final class PhoneModel: ObservableObject {
         persist(for: account)
     }
 
+    var localChatHistoryBytes: Int64 {
+        guard let key = account.map(historyKey) ?? rememberedLogin?.historyKey else { return 0 }
+        return Int64(UserDefaults.standard.data(forKey: key)?.count ?? 0)
+    }
+
+    func attachmentCacheDidClear() {
+        MessageBubble.clearThumbnailCache()
+        attachmentCacheRevision += 1
+    }
+
     func clearChatHistory() {
         guard let account, let client, !sending else { return }
         client.clearChatHistory()
@@ -966,6 +977,9 @@ private struct Dashboard: View {
                         LanguagePicker(language: $language)
                     }
                     Section(AppLanguage.text("本机记录")) {
+                        NavigationLink(AppLanguage.text("存储空间")) {
+                            StorageManagementPage(model: model)
+                        }
                         NavigationLink(AppLanguage.text("消息日志")) {
                             MessageLogPage(model: model)
                         }
@@ -3706,10 +3720,12 @@ private struct MessageBubble: View {
     @State private var measuredDuration: Double?
     @State private var imageUnavailable = false
     @State private var thumbnailRetry = 0
+    @State private var thumbnailRevision: Int?
 
     private struct ThumbnailRequest: Hashable {
         let accountAndMessage: String
         let retry: Int
+        let cacheRevision: Int
     }
 
     private static let thumbnailCache: NSCache<NSString, UIImage> = {
@@ -3717,6 +3733,8 @@ private struct MessageBubble: View {
         cache.totalCostLimit = 32 * 1024 * 1024
         return cache
     }()
+
+    static func clearThumbnailCache() { thumbnailCache.removeAllObjects() }
 
     static func cachedThumbnail(for id: UUID, account: SIPAccount?) -> UIImage? {
         thumbnailCache.object(forKey: thumbnailKey(for: id, account: account))
@@ -3764,8 +3782,13 @@ private struct MessageBubble: View {
         }
         .frame(maxWidth: .infinity, alignment: incoming ? .leading : .trailing)
         .padding(incoming ? .trailing : .leading, 42)
-        .task(id: ThumbnailRequest(accountAndMessage: thumbnailKey as String, retry: thumbnailRetry)) {
+        .task(id: ThumbnailRequest(accountAndMessage: thumbnailKey as String, retry: thumbnailRetry,
+                                   cacheRevision: model.attachmentCacheRevision)) {
             guard let attachment = message.attachment, hasVisualPreview else { return }
+            if thumbnailRevision != model.attachmentCacheRevision {
+                thumbnailRevision = model.attachmentCacheRevision
+                thumbnail = nil
+            }
             await loadThumbnail(attachment)
         }
     }
