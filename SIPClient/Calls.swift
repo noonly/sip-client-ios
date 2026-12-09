@@ -3,6 +3,7 @@ import CallKit
 import CryptoKit
 import OSLog
 import SwiftUI
+import UIKit
 import linphonesw
 
 final class SIPActivityLog: @unchecked Sendable {
@@ -280,6 +281,8 @@ final class VoiceCall: NSObject, ObservableObject {
     @Published private(set) var recentCalls: [RecentCall] = []
     @Published private(set) var unreadMissedCalls = 0
     @Published private(set) var isRegistered = false
+    private var registrationPaused = false
+    private var unregisterTask: UIBackgroundTaskIdentifier = .invalid
     @Published private(set) var incoming = false
     @Published private(set) var number = ""
     @Published private(set) var muted = false
@@ -410,8 +413,15 @@ final class VoiceCall: NSObject, ObservableObject {
                     if state == .Ok || state == .Failed || state == .Cleared {
                         self.logActivity("REGISTER state=\(state) code=\(code) reason=\(String(describing: reason))")
                     }
-                    if self.isRegistered != (state == .Ok) { self.isRegistered = state == .Ok }
-                    if state == .Ok { self.finishRegistration(.success(())) }
+                    let registered = state == .Ok && !self.registrationPaused
+                    if self.isRegistered != registered { self.isRegistered = registered }
+                    if self.registrationPaused, state == .Cleared || state == .Failed {
+                        self.endUnregisterTask()
+                    }
+                    if state == .Ok {
+                        self.finishRegistration(.success(()))
+                        self.updateRegistrationAvailability()
+                    }
                     if state == .Failed {
                         let error: SIPError
                         if code == 408 || reason == .NoResponse || reason == .NotAnswered { error = .timeout }
@@ -578,7 +588,35 @@ final class VoiceCall: NSObject, ObservableObject {
         continuation?.resume(with: result)
     }
 
+    func setRegistrationPaused(_ paused: Bool) {
+        registrationPaused = paused
+        updateRegistrationAvailability()
+    }
+
+    private func updateRegistrationAvailability() {
+        guard registration == nil, let sdkAccount, let params = sdkAccount.params,
+              params.registerEnabled == registrationPaused, let updated = params.clone() else { return }
+        if registrationPaused {
+            endUnregisterTask()
+            unregisterTask = UIApplication.shared.beginBackgroundTask(withName: "SIP unregister") { [weak self] in
+                Task { @MainActor in self?.endUnregisterTask() }
+            }
+            isRegistered = false
+        } else {
+            endUnregisterTask()
+        }
+        updated.registerEnabled = !registrationPaused
+        sdkAccount.params = updated
+    }
+
+    private func endUnregisterTask() {
+        guard unregisterTask != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(unregisterTask)
+        unregisterTask = .invalid
+    }
+
     func stop() {
+        endUnregisterTask()
         finishRegistration(.failure(SIPError.connection))
         for continuation in pending.values { continuation.resume(throwing: SIPError.connection) }
         pending.removeAll()

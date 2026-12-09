@@ -34,6 +34,13 @@ struct ExtensionApp: App {
                 }
             }
             .environment(\.locale, language.locale)
+            .onChange(of: scenePhase, initial: true) { _, phase in
+                if phase == .background {
+                    model.voice.setRegistrationPaused(true)
+                } else if phase == .active {
+                    model.voice.setRegistrationPaused(false)
+                }
+            }
             .task(id: scenePhase) {
                 if scenePhase == .active {
                     model.publishPhotoShareSession()
