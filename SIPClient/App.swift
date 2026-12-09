@@ -490,8 +490,17 @@ final class PhoneModel: ObservableObject {
             for (folder, pending) in ShareInbox.jobs(for: key) {
                 if pending.usesHTTPS == true {
                     if let photoShareSession {
-                        try await ShareInbox.sendHTTPSJob(in: folder, snapshot: snapshot, session: photoShareSession)
-                        reloadSharedHistory()
+                        do {
+                            try await ShareInbox.sendHTTPSJob(in: folder, snapshot: snapshot,
+                                                              session: photoShareSession, skipIfBusy: true)
+                            reloadSharedHistory()
+                        } catch is CancellationError {
+                            return
+                        } catch {
+                            let code = (error as? DiagnosticSubmissionError)?.diagnosticCode
+                                ?? "\((error as NSError).domain) \((error as NSError).code)"
+                            voice.logActivity("SHARE Retry failed: \(code)")
+                        }
                     }
                     continue
                 }

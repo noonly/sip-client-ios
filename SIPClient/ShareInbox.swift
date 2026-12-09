@@ -115,18 +115,25 @@ enum ShareInbox {
     }
 
     @MainActor
-    static func sendHTTPSJob(in folder: URL, snapshot: Session, session: AccountSession) async throws {
+    static func sendHTTPSJob(in folder: URL, snapshot: Session, session: AccountSession,
+                             skipIfBusy: Bool = false) async throws {
         let fd = open(folder.appendingPathComponent(".lock").path, O_CREAT | O_RDWR, S_IRUSR | S_IWUSR)
         guard fd >= 0 else {
             if !FileManager.default.fileExists(atPath: folder.path) { return }
             throw CocoaError(.fileWriteUnknown)
         }
         defer { close(fd) }
-        guard flock(fd, LOCK_EX | LOCK_NB) == 0 else { throw CocoaError(.fileLocking) }
+        guard flock(fd, LOCK_EX | LOCK_NB) == 0 else {
+            if skipIfBusy, errno == EWOULDBLOCK { return }
+            throw CocoaError(.fileLocking)
+        }
         defer { flock(fd, LOCK_UN) }
 
         guard let queued = loadJob(in: folder, accountKey: snapshot.key),
-              queued.usesHTTPS == true else { throw AttachmentError.configuration }
+              queued.usesHTTPS == true else {
+            if !FileManager.default.fileExists(atPath: folder.path) { return }
+            throw AttachmentError.configuration
+        }
         var job = queued
         let account = SIPAccount(host: snapshot.host, port: snapshot.port, user: snapshot.user, password: "")
         let outbox = try sentFolder(account)
