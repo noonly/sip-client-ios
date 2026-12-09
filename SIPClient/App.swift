@@ -2461,8 +2461,13 @@ private struct ChatPhotoPicker: View {
     @State private var albumAssets: [PHAsset] = []
     @State private var assets: [PHAsset] = []
     @State private var selection: [PHAsset] = []
+    private struct Preview: Identifiable {
+        let id: String
+        let thumbnail: UIImage?
+    }
+
     @State private var previewID: String?
-    @State private var reviewing = false
+    @State private var preview: Preview?
     @State private var sendingSelection = false
     @State private var showingSystemPicker = PHPhotoLibrary.authorizationStatus(for: .readWrite) != .authorized
 
@@ -2543,17 +2548,16 @@ private struct ChatPhotoPicker: View {
             Task { await loadLibrary() }
         }
         .onChange(of: albumID) { _, _ in loadAlbum() }
-        .fullScreenCover(isPresented: $reviewing, onDismiss: { previewID = nil }) {
-            if let previewID {
-                photoReview(currentID: previewID)
-            }
+        .fullScreenCover(item: $preview, onDismiss: { previewID = nil }) { initial in
+            photoReview(currentID: previewID ?? initial.id, initial: initial)
+                .presentationBackground(.black)
         }
     }
 
-    private func photoReview(currentID: String) -> some View {
+    private func photoReview(currentID: String, initial: Preview) -> some View {
         VStack(spacing: 0) {
             HStack {
-                Button { reviewing = false } label: {
+                Button { preview = nil } label: {
                     Image(systemName: "chevron.left").frame(width: 48, height: 44)
                 }
                 .accessibilityLabel(AppLanguage.text("关闭"))
@@ -2565,8 +2569,11 @@ private struct ChatPhotoPicker: View {
             }
             .frame(height: 52)
 
-            PhotoPager(items: reviewAssets.map { PhotoPage(id: $0.localIdentifier, source: .library($0)) },
-                       selection: currentID, close: { reviewing = false },
+            PhotoPager(items: reviewAssets.map { asset in
+                let placeholder = asset.localIdentifier == initial.id ? initial.thumbnail : nil
+                return PhotoPage(id: asset.localIdentifier, source: .library(asset), placeholder: placeholder)
+            },
+                       selection: currentID, close: { preview = nil },
                        canConfigureVideoAudio: canConfigureVideoAudio, selected: { previewID = $0 })
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 
@@ -2611,14 +2618,15 @@ private struct ChatPhotoPicker: View {
         .foregroundStyle(.white)
         .background(Color.black.ignoresSafeArea())
         .environment(\.colorScheme, .dark)
-        .accessibilityAction(.escape) { reviewing = false }
+        .accessibilityAction(.escape) { preview = nil }
     }
 
     private func photoCell(_ asset: PHAsset, side: CGFloat) -> some View {
         ZStack(alignment: .topTrailing) {
             Button {
-                previewID = asset.localIdentifier
-                reviewing = true
+                previewID = nil
+                preview = Preview(id: asset.localIdentifier,
+                                  thumbnail: PhotoAssetImage.cachedThumbnail(for: asset))
             } label: {
                 PhotoAssetImage(asset: asset, showsVideoDuration: true)
                     .frame(width: side, height: side)
@@ -2671,7 +2679,7 @@ private struct ChatPhotoPicker: View {
     private func sendSelection() {
         guard !selection.isEmpty, !sendingSelection else { return }
         sendingSelection = true
-        reviewing = false
+        preview = nil
         send(selection.map { .asset($0) })
     }
 
@@ -2783,6 +2791,10 @@ private struct PhotoAssetImage: View {
         return cache
     }()
 
+    static func cachedThumbnail(for asset: PHAsset) -> UIImage? {
+        cache.object(forKey: asset.localIdentifier as NSString)
+    }
+
     var body: some View {
         Group {
             if let image { Image(uiImage: image).resizable().scaledToFill() }
@@ -2828,7 +2840,7 @@ private struct PhotoAssetImage: View {
                     guard requestToken == token else { return }
                     if let result {
                         image = result
-                        if !degraded, let frame = result.cgImage {
+                        if let frame = result.cgImage, !degraded || Self.cache.object(forKey: key) == nil {
                             Self.cache.setObject(result, forKey: key, cost: frame.bytesPerRow * frame.height)
                         }
                     }
