@@ -2249,6 +2249,7 @@ private struct ChatBottomPin: UIViewRepresentable {
 private enum LibraryMediaSelection {
     case asset(PHAsset)
     case provider(NSItemProvider)
+    case prepared(DraftMedia)
 
     func media() async throws -> DraftMedia {
         switch self {
@@ -2256,6 +2257,8 @@ private enum LibraryMediaSelection {
             return try await ChatPhotoPicker.media(for: asset)
         case .provider(let provider):
             return try await Self.readProvider(provider)
+        case .prepared(let media):
+            return media
         }
     }
 
@@ -2325,6 +2328,120 @@ private struct SystemChatMediaPicker: UIViewControllerRepresentable {
     }
 }
 
+private struct SystemChatMediaReview: View {
+    let items: [LibraryMediaSelection]
+    let canConfigureVideoAudio: () -> Bool
+    let chooseAgain: () -> Void
+    let send: ([LibraryMediaSelection]) -> Void
+
+    private struct Page: Identifiable {
+        let id = UUID()
+        let item: LibraryMediaSelection
+    }
+
+    private struct Preview {
+        let id: UUID
+        let media: DraftMedia
+        let source: PhotoPage.Source
+    }
+
+    private struct Request: Equatable {
+        let id: UUID?
+        let retry: Int
+    }
+
+    @State private var pages: [Page] = []
+    @State private var selectedID: UUID?
+    @State private var preview: Preview?
+    @State private var failure: String?
+    @State private var retry = 0
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Button(action: chooseAgain) {
+                    Image(systemName: "chevron.left").frame(width: 48, height: 44)
+                }
+                .accessibilityLabel(AppLanguage.text("返回"))
+                Spacer()
+                if let index = pages.firstIndex(where: { $0.id == selectedID }) {
+                    Text("\(index + 1) / \(pages.count)")
+                        .monospacedDigit()
+                }
+                Spacer()
+                Button(AppLanguage.text("发送")) {
+                    send(pages.map { page in
+                        if let preview, preview.id == page.id { return .prepared(preview.media) }
+                        return page.item
+                    })
+                }
+                .padding(.trailing, 14)
+                .disabled(pages.isEmpty)
+            }
+            .frame(height: 52)
+
+            PhotoPager(items: pages.map { page in
+                let source = preview?.id == page.id ? preview?.source : nil
+                return PhotoPage(id: page.id.uuidString, source: source ?? .waiting(page.id))
+            }, selection: selectedID?.uuidString ?? "", close: {},
+               canConfigureVideoAudio: canConfigureVideoAudio) { id in
+                selectedID = UUID(uuidString: id)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .overlay {
+                if let failure {
+                    VStack(spacing: 10) {
+                        Text(failure).multilineTextAlignment(.center)
+                        Button { retry += 1 } label: {
+                            Image(systemName: "arrow.clockwise").frame(width: 44, height: 44)
+                        }
+                    }
+                    .padding(18)
+                } else if selectedID != nil, preview?.id != selectedID {
+                    ProgressView().tint(.white).allowsHitTesting(false)
+                }
+            }
+        }
+        .foregroundStyle(.white)
+        .background(Color.black.ignoresSafeArea())
+        .environment(\.colorScheme, .dark)
+        .onAppear {
+            guard pages.isEmpty else { return }
+            pages = items.map { Page(item: $0) }
+            selectedID = pages.first?.id
+        }
+        .task(id: Request(id: selectedID, retry: retry)) {
+            guard let id = selectedID else { return }
+            await loadPreview(id)
+        }
+    }
+
+    private func loadPreview(_ id: UUID) async {
+        failure = nil
+        guard preview?.id != id, let page = pages.first(where: { $0.id == id }) else { return }
+        do {
+            let media = try await page.item.media()
+            let source: PhotoPage.Source
+            if let file = media.videoFile {
+                source = .video(file.url)
+            } else {
+                let data = media.data
+                let image = await Task.detached(priority: .userInitiated) {
+                    let options = [kCGImageSourceShouldCache: false] as CFDictionary
+                    return CGImageSourceCreateWithData(data as CFData, options)
+                        .flatMap { chatPhotoThumbnail($0, maxPixels: 2000) }
+                }.value
+                guard let image else { throw AttachmentError.download }
+                source = .photo(id, image)
+            }
+            try Task.checkCancellation()
+            preview = Preview(id: id, media: media, source: source)
+        } catch {
+            if !Task.isCancelled { failure = error.localizedDescription }
+        }
+    }
+}
+
 private struct ChatPhotoPicker: View {
     let canConfigureVideoAudio: () -> Bool
     let send: ([LibraryMediaSelection]) -> Void
@@ -2355,6 +2472,7 @@ private struct ChatPhotoPicker: View {
     @State private var previewID: String?
     @State private var reviewing = false
     @State private var sendingSelection = false
+    @State private var systemSelection: [LibraryMediaSelection]?
     @State private var showingSystemPicker = PHPhotoLibrary.authorizationStatus(for: .readWrite) != .authorized
 
     private var filteredAssets: [PHAsset] {
@@ -2374,10 +2492,13 @@ private struct ChatPhotoPicker: View {
 
     var body: some View {
         Group {
-            if showingSystemPicker {
+            if let systemSelection {
+                SystemChatMediaReview(items: systemSelection, canConfigureVideoAudio: canConfigureVideoAudio,
+                                      chooseAgain: { self.systemSelection = nil }, send: send)
+            } else if showingSystemPicker {
                 SystemChatMediaPicker { items in
                     if items.isEmpty { dismiss() }
-                    else { send(items) }
+                    else { systemSelection = items }
                 }
             } else {
                 VStack(spacing: 0) {
@@ -2819,15 +2940,19 @@ private struct DeliveryStatusIcon: View {
 }
 
 private func chatPhotoImage(_ file: URL, maxPixels: Int) -> UIImage? {
+    let sourceOptions = [kCGImageSourceShouldCache: false] as CFDictionary
+    guard let source = CGImageSourceCreateWithURL(file as CFURL, sourceOptions) else { return nil }
+    return chatPhotoThumbnail(source, maxPixels: maxPixels)
+}
+
+private func chatPhotoThumbnail(_ source: CGImageSource, maxPixels: Int) -> UIImage? {
     let options = [
         kCGImageSourceCreateThumbnailFromImageAlways: true,
         kCGImageSourceCreateThumbnailWithTransform: true,
         kCGImageSourceShouldCacheImmediately: true,
         kCGImageSourceThumbnailMaxPixelSize: maxPixels
     ] as CFDictionary
-    let sourceOptions = [kCGImageSourceShouldCache: false] as CFDictionary
-    guard let source = CGImageSourceCreateWithURL(file as CFURL, sourceOptions),
-          let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options) else { return nil }
+    guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options) else { return nil }
     return UIImage(cgImage: image)
 }
 
@@ -2994,12 +3119,13 @@ private struct PhotoPage {
         case file(URL)
         case video(URL)
         case waiting(UUID)
+        case photo(UUID, UIImage)
         case library(PHAsset)
 
         var cacheKey: String {
             switch self {
             case .file(let url), .video(let url): return url.absoluteString
-            case .waiting(let id): return id.uuidString
+            case .waiting(let id), .photo(let id, _): return id.uuidString
             case .library(let asset): return asset.localIdentifier
             }
         }
@@ -3008,6 +3134,7 @@ private struct PhotoPage {
         func image() async -> UIImage? {
             switch self {
             case .video, .waiting: return nil
+            case .photo(_, let image): return image
             case .file(let url):
                 return await Task.detached(priority: .userInitiated) {
                     chatPhotoImage(url, maxPixels: 2000)
