@@ -49,7 +49,6 @@ private struct MediaShareForm: View {
     @State private var number = ""
     @State private var selected: [String] = []
     @State private var sending = false
-    @State private var queued = false
     @State private var pendingFolder: URL?
     @State private var error: String?
 
@@ -58,9 +57,7 @@ private struct MediaShareForm: View {
     var body: some View {
         NavigationStack {
             Form {
-                if queued {
-                    Text("Accepted for delivery.")
-                } else if let snapshot {
+                if let snapshot {
                     Section {
                         HStack {
                             TextField("Extension Number", text: $number)
@@ -98,24 +95,18 @@ private struct MediaShareForm: View {
             .navigationTitle("Share to Crocodile Call")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                if queued {
-                    ToolbarItem(placement: .confirmationAction) {
-                        Button("Done", action: close)
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel", action: close).disabled(sending)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(pendingFolder == nil ? "Send" : "Retry") {
+                        sending = true
+                        error = nil
+                        let recipients = selected
+                        Task { await queueMedia(for: recipients) }
                     }
-                } else {
-                    ToolbarItem(placement: .cancellationAction) {
-                        Button("Cancel", action: close).disabled(sending)
-                    }
-                    ToolbarItem(placement: .confirmationAction) {
-                        Button(pendingFolder == nil ? "Send" : "Retry") {
-                            sending = true
-                            error = nil
-                            let recipients = selected
-                            Task { await queueMedia(for: recipients) }
-                        }
-                        .disabled(sending || snapshot == nil || selected.isEmpty ||
-                                  providers.count > 10 || (providers.isEmpty && fallbackText.isEmpty))
-                    }
+                    .disabled(sending || snapshot == nil || selected.isEmpty ||
+                              providers.count > 10 || (providers.isEmpty && fallbackText.isEmpty))
                 }
             }
         }
@@ -167,7 +158,7 @@ private struct MediaShareForm: View {
             guard let session = ShareInbox.attachmentSession() else { throw AttachmentError.configuration }
             if let pendingFolder {
                 try await ShareInbox.sendHTTPSJob(in: pendingFolder, snapshot: snapshot, session: session)
-                queued = true
+                close()
                 return
             }
             let staging = try ShareInbox.stageJob()
@@ -218,7 +209,7 @@ private struct MediaShareForm: View {
             let folder = try ShareInbox.commitJob(in: staging, accountKey: snapshot.key, recipients: recipients, photos: names)
             pendingFolder = folder
             try await ShareInbox.sendHTTPSJob(in: folder, snapshot: snapshot, session: session)
-            queued = true
+            close()
         } catch DiagnosticSubmissionError.credentialsRejected {
             self.error = String(localized: "Open Crocodile Call once to renew sharing access, then retry.")
         } catch let failure as DiagnosticSubmissionError {
