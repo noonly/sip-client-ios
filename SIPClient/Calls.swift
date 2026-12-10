@@ -343,7 +343,6 @@ final class VoiceCall: NSObject, ObservableObject {
     private var rooms = [String: ChatRoom]()
     private var outgoing = [UUID: (ChatMessage, ChatMessageDelegateStub)]()
     private var pending = [UUID: CheckedContinuation<Int, Error>]()
-    private var recentMessages: [UUID] = []
 
     func prepareActivityLog(user: String, host: String, port: UInt16) {
         activityLog = SIPActivityLog(user: user, host: host, port: port)
@@ -594,7 +593,11 @@ final class VoiceCall: NSObject, ObservableObject {
 
     func setRegistrationPaused(_ paused: Bool) {
         registrationPaused = paused
-        if !paused, !phase.active, let account = configuration,
+        refreshSharedRoomsAndRegistration()
+    }
+
+    func refreshSharedRoomsAndRegistration() {
+        if !registrationPaused, !phase.active, let account = configuration,
            sharedRoomRevision != ChatHistoryStore.sdkRoomRevision(), !reloadingSharedRooms {
             reloadingSharedRooms = true
             let previousRevision = sharedRoomRevision
@@ -647,7 +650,6 @@ final class VoiceCall: NSObject, ObservableObject {
         pending.removeAll()
         for (message, listener) in outgoing.values { message.removeDelegate(delegate: listener) }
         outgoing.removeAll()
-        recentMessages.removeAll()
         rooms.removeAll()
         if let delegate { core?.removeDelegate(delegate: delegate) }
         delegate = nil
@@ -715,13 +717,6 @@ final class VoiceCall: NSObject, ObservableObject {
         return try await withCheckedThrowingContinuation { continuation in
             pending[id] = continuation
             let tracked = messageID != nil
-            if tracked {
-                recentMessages.append(id)
-                if recentMessages.count > 256,
-                   let oldest = recentMessages.first(where: { pending[$0] == nil }) {
-                    removeMessageListener(oldest)
-                }
-            }
             let listener = ChatMessageDelegateStub(onMsgStateChanged: { [weak self] message, state in
                 Task { @MainActor in
                     if state == .Delivered || state == .DeliveredToUser || state == .Displayed {
@@ -744,6 +739,33 @@ final class VoiceCall: NSObject, ObservableObject {
         }
     }
 
+    func observeReceipt(id: UUID, protocolID: String, to user: String) -> DeliveryState? {
+        let message: ChatMessage
+        if let tracked = outgoing[id]?.0 {
+            message = tracked
+        } else {
+            guard let core, let configuration,
+                  let room = try? chatRoom(for: user, core: core, configuration: configuration),
+                  let stored = room.findMessage(messageId: protocolID), stored.isOutgoing else { return nil }
+            message = stored
+            if message.state != .Displayed {
+                let listener = ChatMessageDelegateStub(onMsgStateChanged: { [weak self] message, state in
+                    Task { @MainActor in
+                        guard let self, self.outgoing[id]?.0 === message else { return }
+                        self.messageChanged(id, to: user, state: state, trackReceipts: true)
+                    }
+                })
+                outgoing[id] = (message, listener)
+                message.addDelegate(delegate: listener)
+            }
+        }
+        switch message.state {
+        case .Displayed: return .read
+        case .DeliveredToUser: return .received
+        default: return nil
+        }
+    }
+
     private func messageChanged(_ id: UUID, to user: String, state: ChatMessage.State, trackReceipts: Bool) {
         guard outgoing[id] != nil else { return }
         switch state {
@@ -762,7 +784,6 @@ final class VoiceCall: NSObject, ObservableObject {
     }
 
     private func removeMessageListener(_ id: UUID) {
-        recentMessages.removeAll { $0 == id }
         if let (message, listener) = outgoing.removeValue(forKey: id) {
             message.removeDelegate(delegate: listener)
         }

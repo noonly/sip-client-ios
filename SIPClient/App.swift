@@ -47,15 +47,12 @@ struct ExtensionApp: App {
                     await model.restoreLogin()
                     model.reloadSharedHistory()
                     model.importSharedSends()
+                    model.restoreReceiptListeners()
                     showSharedPhotos()
                     await model.processSharedPhotoQueue()
                 } else {
                     model.publishPhotoShareSession()
                 }
-            }
-            .task(id: scenePhase == .active ? model.account?.identity : nil) {
-                guard scenePhase == .active, model.account != nil else { return }
-                await model.refreshSDKShareReceipts()
             }
             .onChange(of: model.account?.identity) { _, _ in
                 model.publishPhotoShareSession()
@@ -233,6 +230,7 @@ final class PhoneModel: ObservableObject {
                 self?.replyToUnansweredCall(from: recipient, userDeclined: userDeclined,
                                              ringingDuration: ringingDuration)
             }
+            restoreReceiptListeners()
             flushReceipts()
             return true
         } catch {
@@ -363,23 +361,17 @@ final class PhoneModel: ObservableObject {
         flushReceipts()
     }
 
-    func refreshSDKShareReceipts() async {
+    func restoreReceiptListeners() {
         guard let account else { return }
-        while !Task.isCancelled, self.account?.identity == account.identity {
-            let pending = history.filter { $0.incoming != true && $0.status == 202 && $0.shareAcceptedAtUnix != nil && $0.delivery != .read }
-                .map { ($0.id, $0.recipient) }
-            let identity = account.identity
-            let host = account.host
-            let updates = await Task.detached(priority: .utility) {
-                (try? ChatHistoryStore.sdkShareStatuses(account: identity, host: host, pending: pending)) ?? []
-            }.value
-            guard !Task.isCancelled, self.account?.identity == identity else { return }
-            for (id, recipient, state) in updates {
-                guard let message = history.first(where: { $0.id == id }),
-                      state > (message.delivery ?? .submitted) else { continue }
-                _ = applyReceipt(id: id.uuidString, state: state, from: recipient, account: account)
+        let pending = history.filter {
+            $0.incoming != true && ($0.status == 200 || $0.status == 202) && $0.delivery != .read
+        }
+        for message in pending {
+            guard let protocolID = message.cpimID ?? message.transportID, !protocolID.isEmpty else { continue }
+            if let state = voice.observeReceipt(id: message.id, protocolID: protocolID, to: message.recipient),
+               state > (message.delivery ?? .submitted) {
+                _ = applyReceipt(id: message.id.uuidString, state: state, from: message.recipient, account: account)
             }
-            try? await Task.sleep(for: .seconds(2))
         }
     }
 
@@ -435,6 +427,7 @@ final class PhoneModel: ObservableObject {
     }
 
     func messageRegistrationDidResume() {
+        restoreReceiptListeners()
         flushReceipts()
     }
 
@@ -536,6 +529,8 @@ final class PhoneModel: ObservableObject {
                             try await ShareInbox.sendHTTPSJob(in: folder, snapshot: snapshot,
                                                               session: photoShareSession, skipIfBusy: true)
                             reloadSharedHistory()
+                            voice.refreshSharedRoomsAndRegistration()
+                            restoreReceiptListeners()
                         } catch is CancellationError {
                             return
                         } catch {

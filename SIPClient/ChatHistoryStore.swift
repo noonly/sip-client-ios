@@ -300,34 +300,6 @@ struct ChatHistoryStore {
         }
     }
 
-    static func sdkShareStatuses(account: String, host: String,
-                                 pending: [(UUID, String)]) throws -> [(UUID, String, DeliveryState)] {
-        guard !pending.isEmpty else { return [] }
-        let store = Self(databaseURL: try sdkDirectory().appendingPathComponent("linphone.db"))
-        return try store.withDatabase(readOnly: true, initializeHistory: false) { db in
-            try store.statement(db, """
-                SELECT COALESCE(MAX(m.state), 0) FROM conference_chat_message_event m
-                JOIN sip_address f ON f.id=m.from_sip_address_id JOIN sip_address t ON t.id=m.to_sip_address_id
-                WHERE f.value=? AND t.value=? AND m.imdn_message_id=? AND m.direction=1 AND m.state IN (6, 7)
-                """) { query in
-                var updates: [(UUID, String, DeliveryState)] = []
-                for (id, recipient) in pending {
-                    try store.check(sqlite3_reset(query), db)
-                    try store.bind(account, at: 1, in: query, db: db)
-                    try store.bind("sip:\(recipient)@\(host)", at: 2, in: query, db: db)
-                    try store.bind(id.uuidString, at: 3, in: query, db: db)
-                    try store.check(sqlite3_step(query), db, expected: SQLITE_ROW)
-                    switch sqlite3_column_int(query, 0) {
-                    case 6: updates.append((id, recipient, .received))
-                    case 7: updates.append((id, recipient, .read))
-                    default: break
-                    }
-                }
-                return updates
-            }
-        }
-    }
-
     private func run(_ db: OpaquePointer, _ sql: String, _ values: [String]) throws {
         try statement(db, sql) { query in
             for (index, value) in values.enumerated() { try bind(value, at: Int32(index + 1), in: query, db: db) }

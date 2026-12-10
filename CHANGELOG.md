@@ -1,5 +1,10 @@
 # 更新日志
 
+## 1.1.022 · 2026-12-10
+
+- Restore Linphone delivery and read listeners for pending outgoing messages, including HTTPS shares, after returning to the app or registering again.
+- Read the current SDK message state when restoring a listener to catch up on earlier receipts, and remove the two-second database polling loop.
+
 ## 1.1.021 · 2026-12-10
 
 - Linphone 数据目录迁入 App Group。系统分享先写入 SDK 的已发消息记录，再使用现有 HTTPS 接口发送。
