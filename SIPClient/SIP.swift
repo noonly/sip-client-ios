@@ -358,7 +358,9 @@ struct CPIMMessage {
                 "NS: rcs <http://www.gsma.com>",
                 "rcs.Reference-ID: \(reference)", "rcs.Reference-Type: Reply",
                 // Linphone exposes the reply through these CPIM fields after unwrapping the body.
-                "Replying-To-Message-ID: \(reference)", "Replying-To-Sender: \(reply.sender)"
+                "NS: linphone <tag:linphone.org,2020:params:groupchat>",
+                "linphone.Replying-To-Message-ID: \(reference)",
+                "linphone.Replying-To-Sender: \(reply.sender)"
             ]
         }
         return encode(body, from: from, to: to, id: id, disposition: "positive-delivery, display",

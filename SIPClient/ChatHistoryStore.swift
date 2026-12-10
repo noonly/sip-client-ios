@@ -73,7 +73,12 @@ struct OutgoingMessage: Codable, Identifiable, Equatable {
     var quote: ChatQuote? = nil
 
     func matchesReference(_ id: String) -> Bool {
-        [cpimID, transportID, remoteID?.uuidString, self.id.uuidString].contains(id)
+        if [cpimID, transportID, remoteID?.uuidString, self.id.uuidString].contains(id) { return true }
+        let prefix = "https-share-"
+        guard id.hasPrefix(prefix), let uuid = UUID(uuidString: String(id.dropFirst(prefix.count))) else {
+            return false
+        }
+        return remoteID == uuid || self.id == uuid
     }
 
     var hasVisualPreview: Bool {

@@ -1998,7 +1998,7 @@ struct Conversation: View {
                             setGallery(ChatImageGallery.Selection(id: message.id, media: Array(galleryMedia),
                                                                   thumbnail: thumbnail))
                         }
-                        bubble.onGeometryChange(for: ChatMediaLayout?.self) { geometry in
+                        bubble.id(message.id).onGeometryChange(for: ChatMediaLayout?.self) { geometry in
                             guard message.id == latestMediaID else { return nil }
                             return ChatMediaLayout(id: message.id, height: geometry.size.height)
                         } action: { layout in
@@ -2026,15 +2026,13 @@ struct Conversation: View {
                             if visible {
                                 followingLatest = true
                                 showLatestShortcut = false
-                                latestJumpRequest = nil
                             }
                         }
                 }
                 .padding()
                 .background {
-                    ChatBottomPin(enabled: followingLatest && (latestMediaID != nil || latestJumpRequest != nil),
-                                  mediaLayout: latestMediaLayout?.id == latestMediaID ? latestMediaLayout : nil,
-                                  jumpRequest: latestJumpRequest)
+                    ChatBottomPin(enabled: followingLatest && latestMediaID != nil && latestJumpRequest == nil,
+                                  mediaLayout: latestMediaLayout?.id == latestMediaID ? latestMediaLayout : nil)
                         .allowsHitTesting(false)
                 }
             }
@@ -2083,6 +2081,17 @@ struct Conversation: View {
                     .padding(12)
                 }
             }
+            .task(id: latestJumpRequest) {
+                guard let request = latestJumpRequest, let last = messages.last?.id else { return }
+                await Task.yield()
+                guard !Task.isCancelled, latestJumpRequest == request else { return }
+                var transaction = Transaction()
+                transaction.disablesAnimations = true
+                withTransaction(transaction) {
+                    proxy.scrollTo(last, anchor: .bottom)
+                }
+                latestJumpRequest = nil
+            }
             .task(id: quoteJumpID) {
                 guard let target = quoteJumpID, messages.contains(where: { $0.id == target }) else { return }
                 await Task.yield()
@@ -2117,7 +2126,7 @@ struct Conversation: View {
                           let index = messages.firstIndex(where: { $0.id == previous }) {
                     messageLimit += messages.distance(from: index, to: messages.index(before: messages.endIndex))
                 }
-                if followingLatest {
+                if followingLatest, latestJumpRequest == nil {
                     withAnimation { proxy.scrollTo(ScrollTarget.latest, anchor: .bottom) }
                 }
             }
@@ -2741,12 +2750,11 @@ private struct ChatMediaLayout: Equatable {
 private struct ChatBottomPin: UIViewRepresentable {
     let enabled: Bool
     let mediaLayout: ChatMediaLayout?
-    let jumpRequest: UUID?
 
     func makeUIView(context: Context) -> PinView { PinView() }
 
     func updateUIView(_ view: PinView, context: Context) {
-        view.update(enabled: enabled, mediaLayout: mediaLayout, jumpRequest: jumpRequest)
+        view.update(enabled: enabled, mediaLayout: mediaLayout)
     }
 
     final class PinView: UIView {
@@ -2755,7 +2763,6 @@ private struct ChatBottomPin: UIViewRepresentable {
         private var enabled = false
         private var mediaLayout: ChatMediaLayout?
         private var pending: DispatchWorkItem?
-        private var jumpRequest: UUID?
 
         override func didMoveToWindow() {
             super.didMoveToWindow()
@@ -2773,10 +2780,8 @@ private struct ChatBottomPin: UIViewRepresentable {
             if scroll == nil { connect() }
         }
 
-        func update(enabled: Bool, mediaLayout: ChatMediaLayout?, jumpRequest: UUID?) {
+        func update(enabled: Bool, mediaLayout: ChatMediaLayout?) {
             let changed = self.enabled != enabled || self.mediaLayout != mediaLayout
-                || self.jumpRequest != jumpRequest
-            self.jumpRequest = jumpRequest
             self.enabled = enabled
             self.mediaLayout = mediaLayout
             if !enabled { pending?.cancel() }
@@ -2804,8 +2809,7 @@ private struct ChatBottomPin: UIViewRepresentable {
 
         private func alignBottom() {
             guard enabled, let scroll, scroll.window != nil,
-                  !scroll.isTracking, !scroll.isDragging,
-                  jumpRequest != nil || !scroll.isDecelerating else { return }
+                  !scroll.isTracking, !scroll.isDragging, !scroll.isDecelerating else { return }
             scroll.layoutIfNeeded()
             let inset = scroll.adjustedContentInset
             let bottom = max(-inset.top, scroll.contentSize.height - scroll.bounds.height + inset.bottom)
