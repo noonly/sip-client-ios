@@ -137,7 +137,9 @@ struct ChatHistoryStore {
         try withDatabase { db in
             try statement(db, """
                 SELECT recipient FROM messages
-                WHERE account = ? AND json_extract(CAST(payload AS TEXT), '$.status') = 202
+                WHERE account = ?
+                  AND (json_extract(CAST(payload AS TEXT), '$.shareAcceptedAtUnix') IS NOT NULL
+                       OR json_extract(CAST(payload AS TEXT), '$.status') = 202)
                 GROUP BY recipient
                 ORDER BY MAX(COALESCE(json_extract(CAST(payload AS TEXT), '$.shareAcceptedAtUnix'), sent_at)) DESC,
                          recipient

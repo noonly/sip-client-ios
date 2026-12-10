@@ -305,7 +305,8 @@ final class PhoneModel: ObservableObject {
 
     func send(to recipient: String, text: String, media: DraftMedia? = nil,
               messageID id: UUID = UUID(), sharedThumbnail: URL? = nil,
-              uploadedAttachment: ChatAttachment? = nil, quote: ChatQuote? = nil) async -> Bool {
+              uploadedAttachment: ChatAttachment? = nil, quote: ChatQuote? = nil,
+              forwarded: Bool = false) async -> Bool {
         guard let account, !sending else { return false }
         guard let client else {
             error = SIPError.connection.localizedDescription
@@ -344,7 +345,9 @@ final class PhoneModel: ObservableObject {
                 try? ChatImageThumbnails.save(thumbnail, for: attachment.url.lastPathComponent)
             }
             save(OutgoingMessage(id: id, recipient: recipient, text: text, sentAt: sentAt, status: status,
-                                 attachment: attachment, delivery: inFlight?.state, cpimID: id.uuidString, quote: replyQuote), for: account)
+                                 attachment: attachment, delivery: inFlight?.state, cpimID: id.uuidString,
+                                 shareAcceptedAtUnix: forwarded ? Date.now.timeIntervalSince1970 : nil,
+                                 quote: replyQuote), for: account)
             return true
         } catch {
             self.error = error.localizedDescription
@@ -515,15 +518,22 @@ final class PhoneModel: ObservableObject {
         }
         let contacts = SIPContact.byRecipient(UserDefaults.standard.data(forKey: SIPContact.storageKey) ?? Data(),
                                               account: account)
-        let numbers = Set(contacts.keys).union(history.map(\.recipient))
-        let recipients: [ShareInbox.Recipient] = numbers.filter { $0 != account.user && SIPAccount.validUser($0) }.map { number -> ShareInbox.Recipient in
-            let contact = contacts[number]
-            return ShareInbox.Recipient(number: number, name: contact?.displayName(fallback: number) ?? number,
-                                        avatar: contact?.avatar)
-        }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        let recipients = shareRecipients(account: account, contacts: contacts)
         ShareInbox.publish(account, recipients: recipients)
         if let current = self.account, let photoShareSession {
             Task { try? await photoShareSession.provision(current) }
+        }
+    }
+
+    func shareRecipients(account: SIPAccount, contacts: [String: SIPContact]) -> [ShareInbox.Recipient] {
+        let numbers = Set(contacts.keys).union(history.map(\.recipient))
+        return numbers.filter { $0 != account.user && SIPAccount.validUser($0) }.map { number in
+            let contact = contacts[number]
+            return ShareInbox.Recipient(number: number, name: contact?.displayName(fallback: number) ?? number,
+                                        avatar: contact?.avatar)
+        }.sorted {
+            let order = $0.name.localizedStandardCompare($1.name)
+            return order == .orderedSame ? $0.number < $1.number : order == .orderedAscending
         }
     }
 
@@ -1965,6 +1975,13 @@ struct Conversation: View {
     @State private var messageToForward: OutgoingMessage?
     @State private var draftQuote: ChatQuote?
     @State private var quoteJumpID: UUID?
+    @State private var quoteHighlight: QuoteHighlight?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private struct QuoteHighlight: Equatable, Identifiable {
+        let id = UUID()
+        let messageID: UUID
+    }
     @State private var showLatestShortcut = false
     @State private var latestJumpRequest: UUID?
     @State private var quoteUnavailable = false
@@ -1983,6 +2000,13 @@ struct Conversation: View {
         let window = Array(newest.prefix(messageLimit + 1))
         let hasOlder = window.count > messageLimit
         let messages = Array(window.prefix(messageLimit).reversed())
+        let quoteReferences = Set((messages.compactMap { $0.quote?.sourceID } + [draftQuote?.sourceID].compactMap { $0 })
+            .compactMap(UUID.init(uuidString:)))
+        let quotePhotos = quoteReferences.isEmpty ? [:] : Dictionary(newest.compactMap { message -> (UUID, OutgoingMessage)? in
+            guard message.attachment?.kind == .image, let id = message.cpimID.flatMap(UUID.init(uuidString:)),
+                  quoteReferences.contains(id) else { return nil }
+            return (id, message)
+        }, uniquingKeysWith: { first, _ in first })
         let latestMediaID = messages.last.flatMap { $0.hasVisualPreview ? $0.id : nil }
         let shouldLoadOlder = quoteJumpID == nil && oldestVisibleRow != nil && oldestVisibleRow?.id == messages.first?.id
             && pendingPageAnchor == nil && didAlignInitialMessages && !followingLatest && hasOlder
@@ -1993,7 +2017,9 @@ struct Conversation: View {
                 }
                 LazyVStack(alignment: .trailing, spacing: 10) {
                     ForEach(messages) { message in
+                        let quotePhoto = message.quote?.sourceID.flatMap(UUID.init(uuidString:)).flatMap { quotePhotos[$0] }
                         let bubble = MessageBubble(model: model, message: message, playback: voicePlayback,
+                                                   quotePhoto: quotePhoto,
                                                    preview: $attachmentPreview, quoteMessage: {
                             guard let account = model.account, let id = message.cpimID else { return }
                             draftQuote = ChatQuote(sender: message.incoming == true ? recipient : account.user,
@@ -2014,7 +2040,10 @@ struct Conversation: View {
                             setGallery(ChatImageGallery.Selection(id: message.id, media: Array(galleryMedia),
                                                                   thumbnail: thumbnail))
                         }
-                        bubble.id(message.id).onGeometryChange(for: ChatMediaLayout?.self) { geometry in
+                        bubble
+                            .background(Color.accentColor.opacity(quoteHighlight?.messageID == message.id ? 0.24 : 0),
+                                        in: RoundedRectangle(cornerRadius: 12))
+                            .id(message.id).onGeometryChange(for: ChatMediaLayout?.self) { geometry in
                             guard message.id == latestMediaID else { return nil }
                             return ChatMediaLayout(id: message.id, height: geometry.size.height)
                         } action: { layout in
@@ -2112,8 +2141,19 @@ struct Conversation: View {
                 guard let target = quoteJumpID, messages.contains(where: { $0.id == target }) else { return }
                 await Task.yield()
                 guard !Task.isCancelled else { return }
-                withAnimation { proxy.scrollTo(target, anchor: .center) }
+                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.3)) {
+                    proxy.scrollTo(target, anchor: .center)
+                }
+                quoteHighlight = QuoteHighlight(messageID: target)
                 quoteJumpID = nil
+            }
+            .task(id: quoteHighlight?.id) {
+                guard quoteHighlight != nil else { return }
+                try? await Task.sleep(for: .seconds(1.2))
+                guard !Task.isCancelled else { return }
+                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.45)) {
+                    quoteHighlight = nil
+                }
             }
             .onChange(of: shouldLoadOlder) { _, reachedOldest in
                 guard reachedOldest, let anchor = oldestVisibleRow else { return }
@@ -2202,7 +2242,8 @@ struct Conversation: View {
                 }
                 if let draftQuote {
                     HStack {
-                        ChatQuoteLabel(quote: draftQuote)
+                        let photo = draftQuote.sourceID.flatMap(UUID.init(uuidString:)).flatMap { quotePhotos[$0] }
+                        ChatQuoteLabel(quote: draftQuote, photo: photo, service: model.attachmentService)
                         Spacer()
                         Button(AppLanguage.text("取消引用"), systemImage: "xmark.circle.fill") {
                             self.draftQuote = nil
@@ -4175,14 +4216,10 @@ private struct ChatPhotoForwardSheet: View {
     }
 
     private var recipients: [String] {
-        Set(contacts.keys).union(model.history.map(\.recipient))
-            .filter { $0 != model.account?.user && SIPAccount.validUser($0) }
-            .sorted {
-                let lhs = contacts[$0]?.displayName(fallback: $0) ?? $0
-                let rhs = contacts[$1]?.displayName(fallback: $1) ?? $1
-                let order = lhs.localizedStandardCompare(rhs)
-                return order == .orderedSame ? $0 < $1 : order == .orderedAscending
-            }
+        guard let account = model.account else { return [] }
+        return ShareInbox.Session(host: account.host, port: account.port, user: account.user,
+                                  recipients: model.shareRecipients(account: account, contacts: contacts))
+            .recipientsByRecentShare().map(\.number)
     }
 
     var body: some View {
@@ -4275,7 +4312,7 @@ private struct ChatPhotoForwardSheet: View {
                 let (text, media) = try await content(at: index)
                 for destination in remaining {
                     guard model.account?.identity == identity else { return }
-                    if await model.send(to: destination, text: text, media: media) {
+                    if await model.send(to: destination, text: text, media: media, forwarded: true) {
                         sentRecipients[index, default: []].insert(destination)
                     } else {
                         errors[destination] = model.error ?? AttachmentError.upload.localizedDescription
@@ -4312,11 +4349,29 @@ private struct ChatPhotoForwardSheet: View {
 
 private struct ChatQuoteLabel: View {
     let quote: ChatQuote
+    let photo: OutgoingMessage?
+    let service: AttachmentService?
     var compact = false
+    @State private var thumbnail: UIImage?
 
     var body: some View {
         HStack(spacing: 7) {
-            Image(systemName: "quote.opening")
+            if photo != nil {
+                let size: CGFloat = compact ? 30 : 34
+                Group {
+                    if let thumbnail {
+                        Image(uiImage: thumbnail).resizable().scaledToFill()
+                    } else {
+                        Image(systemName: "photo").frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
+                }
+                .frame(width: size, height: size)
+                .background(.primary.opacity(0.06))
+                .clipShape(.rect(cornerRadius: 4))
+                .accessibilityHidden(true)
+            } else {
+                Image(systemName: "quote.opening")
+            }
             VStack(alignment: .leading, spacing: 2) {
                 Text(quote.sender).fontWeight(.semibold)
                 Text(quote.summary).lineLimit(2)
@@ -4326,6 +4381,16 @@ private struct ChatQuoteLabel: View {
         .padding(.horizontal, 8)
         .padding(.vertical, 5)
         .background(.primary.opacity(0.08), in: .rect(cornerRadius: 5))
+        .task(id: photo?.id) {
+            thumbnail = nil
+            guard let photo, let attachment = photo.attachment else { return }
+            let local = try? service?.localFile(attachment, outgoing: photo.incoming != true)
+            let key = attachment.url.lastPathComponent
+            let image = await Task.detached(priority: .utility) {
+                ChatImageThumbnails.image(for: key) ?? local.flatMap { chatPhotoImage($0, maxPixels: 100) }
+            }.value
+            if !Task.isCancelled { thumbnail = image }
+        }
     }
 }
 
@@ -4333,6 +4398,7 @@ private struct MessageBubble: View {
     let model: PhoneModel
     let message: OutgoingMessage
     let playback: ChatVoicePlayback
+    let quotePhoto: OutgoingMessage?
     @Binding var preview: URL?
     let quoteMessage: () -> Void
     let jumpToQuote: () -> Void
@@ -4396,7 +4462,7 @@ private struct MessageBubble: View {
         VStack(alignment: incoming ? .leading : .trailing, spacing: 3) {
             if let quote = message.quote {
                 Button(action: jumpToQuote) {
-                    ChatQuoteLabel(quote: quote, compact: true)
+                    ChatQuoteLabel(quote: quote, photo: quotePhoto, service: model.attachmentService, compact: true)
                         .foregroundStyle(.secondary)
                 }
                 .buttonStyle(.plain)
