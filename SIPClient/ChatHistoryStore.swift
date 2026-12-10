@@ -25,14 +25,20 @@ enum DeliveryState: Int, Codable, Comparable {
 struct ChatQuote: Codable, Equatable {
     let sender: String
     let summary: String
+    var sourceID: String?
 
-    init(sender: String, summary: String) {
+    init(sender: String, summary: String, sourceID: String? = nil) {
         self.sender = sender
+        self.sourceID = sourceID.flatMap {
+            !$0.isEmpty && $0.utf8.count <= 128 && !$0.contains(where: { $0.isWhitespace || "|[]".contains($0) })
+                ? $0 : nil
+        }
         self.summary = String(summary.split(whereSeparator: \.isWhitespace).joined(separator: " ").prefix(120))
     }
 
     func wrapping(_ reply: String) -> String {
-        "> [\(sender)] \(summary)\n\n\(reply)"
+        let address = sourceID.map { sender + "|" + $0 } ?? sender
+        return "> [\(address)] \(summary)\n\n\(reply)"
     }
 
     static func decode(_ text: String) -> (quote: Self, reply: String)? {
@@ -40,11 +46,14 @@ struct ChatQuote: Codable, Equatable {
         let header = text[text.index(text.startIndex, offsetBy: 3)..<split.lowerBound]
         guard let bracket = header.range(of: "] "),
               !header.contains(where: \.isNewline) else { return nil }
-        let sender = String(header[..<bracket.lowerBound])
+        let address = header[..<bracket.lowerBound].split(separator: "|", maxSplits: 1)
+        guard let first = address.first else { return nil }
+        let sender = String(first)
+        let sourceID = address.count == 2 ? String(address[1]) : nil
         let summary = String(header[bracket.upperBound...])
         let reply = String(text[split.upperBound...])
         guard SIPAccount.validUser(sender), !summary.isEmpty, summary.count <= 120, !reply.isEmpty else { return nil }
-        return (Self(sender: sender, summary: summary), reply)
+        return (Self(sender: sender, summary: summary, sourceID: sourceID), reply)
     }
 }
 

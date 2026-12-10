@@ -648,7 +648,7 @@ final class VoiceCall: NSObject, ObservableObject {
     }
 
     func message(to user: String, body: String, contentType: String = "text/plain",
-                 messageID: UUID? = nil) async throws -> Int {
+                 messageID: UUID? = nil, onProtocolID: ((String) -> Void)? = nil) async throws -> Int {
         guard let core, let configuration, let sdkAccount else { throw SIPError.connection }
         let room = try chatRoom(for: user, core: core, configuration: configuration)
         let textCPIM = contentType == CPIMMessage.type ? CPIMMessage(body) : nil
@@ -687,8 +687,14 @@ final class VoiceCall: NSObject, ObservableObject {
                     removeMessageListener(oldest)
                 }
             }
-            let listener = ChatMessageDelegateStub(onMsgStateChanged: { [weak self] _, state in
-                Task { @MainActor in self?.messageChanged(id, to: user, state: state, trackReceipts: tracked) }
+            let listener = ChatMessageDelegateStub(onMsgStateChanged: { [weak self] message, state in
+                Task { @MainActor in
+                    if state == .Delivered || state == .DeliveredToUser || state == .Displayed {
+                        let transportID = message.messageId
+                        if !transportID.isEmpty { onProtocolID?(transportID) }
+                    }
+                    self?.messageChanged(id, to: user, state: state, trackReceipts: tracked)
+                }
             })
             outgoing[id] = (chat, listener)
             chat.addDelegate(delegate: listener)

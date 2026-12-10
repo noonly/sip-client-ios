@@ -293,12 +293,14 @@ final class PhoneModel: ObservableObject {
             defer { inFlight = nil }
             let cpim = CPIMMessage.text(body, id: id, from: account.identity,
                                         to: "sip:\(recipient)@\(account.host)")
+            var transportID: String?
             let status: Int
             do {
-                status = try await client.message(to: recipient, body: cpim, contentType: CPIMMessage.type, messageID: id)
+                status = try await client.message(to: recipient, body: cpim, contentType: CPIMMessage.type,
+                                                  messageID: id) { transportID = $0 }
             } catch SIPError.response(415) {
                 let fallback = attachment == nil ? body : TrackedMessage(id: id, text: body).body
-                status = try await client.message(to: recipient, body: fallback, messageID: id)
+                status = try await client.message(to: recipient, body: fallback, messageID: id) { transportID = $0 }
             }
             voice.logActivity("MESSAGE Sent id=\(id) status=\(status) from=\(account.user) to=\(recipient)")
             if let attachment, attachment.kind == .image, let sharedThumbnail,
@@ -306,7 +308,7 @@ final class PhoneModel: ObservableObject {
                 try? ChatImageThumbnails.save(thumbnail, for: attachment.url.lastPathComponent)
             }
             save(OutgoingMessage(id: id, recipient: recipient, text: text, sentAt: sentAt, status: status,
-                                 attachment: attachment, delivery: inFlight?.state, quote: replyQuote), for: account)
+                                 attachment: attachment, delivery: inFlight?.state, transportID: transportID, quote: replyQuote), for: account)
             return true
         } catch {
             self.error = error.localizedDescription
@@ -1922,6 +1924,8 @@ struct Conversation: View {
     @State private var attachmentPreview: URL?
     @State private var messageToForward: OutgoingMessage?
     @State private var draftQuote: ChatQuote?
+    @State private var quoteJumpID: UUID?
+    @State private var quoteUnavailable = false
     @State private var messageToDelete: OutgoingMessage?
     @State private var gallery: ChatImageGallery.Selection?
     @State private var voicePlayback = ChatVoicePlayback()
@@ -1938,7 +1942,7 @@ struct Conversation: View {
         let hasOlder = window.count > messageLimit
         let messages = Array(window.prefix(messageLimit).reversed())
         let latestMediaID = messages.last.flatMap { $0.hasVisualPreview ? $0.id : nil }
-        let shouldLoadOlder = oldestVisibleRow != nil && oldestVisibleRow?.id == messages.first?.id
+        let shouldLoadOlder = quoteJumpID == nil && oldestVisibleRow != nil && oldestVisibleRow?.id == messages.first?.id
             && pendingPageAnchor == nil && didAlignInitialMessages && !followingLatest && hasOlder
         return ScrollViewReader { proxy in
             ScrollView {
@@ -1951,8 +1955,12 @@ struct Conversation: View {
                                                    preview: $attachmentPreview, quoteMessage: {
                             guard let account = model.account else { return }
                             draftQuote = ChatQuote(sender: message.incoming == true ? recipient : account.user,
-                                                   summary: message.summary)
+                                                   summary: message.summary,
+                                                   sourceID: message.cpimID ?? message.remoteID?.uuidString
+                                                    ?? message.transportID ?? message.id.uuidString)
                             composerFocused = true
+                        }, jumpToQuote: {
+                            jumpToOriginal(of: message)
                         }, forward: {
                             messageToForward = message
                         }, delete: {
@@ -2028,6 +2036,13 @@ struct Conversation: View {
                 await Task.yield()
                 guard !Task.isCancelled, followingLatest else { return }
                 proxy.scrollTo(ScrollTarget.latest, anchor: .bottom)
+            }
+            .task(id: quoteJumpID) {
+                guard let target = quoteJumpID, messages.contains(where: { $0.id == target }) else { return }
+                await Task.yield()
+                guard !Task.isCancelled else { return }
+                withAnimation { proxy.scrollTo(target, anchor: .center) }
+                quoteJumpID = nil
             }
             .onChange(of: shouldLoadOlder) { _, reachedOldest in
                 guard reachedOldest, let anchor = oldestVisibleRow else { return }
@@ -2281,6 +2296,9 @@ struct Conversation: View {
             }
             .ignoresSafeArea()
         }
+        .alert(AppLanguage.text("找不到原消息"), isPresented: $quoteUnavailable) {
+            Button(AppLanguage.text("好"), role: .cancel) {}
+        }
         .sheet(item: $messageToForward) { message in
             ChatPhotoForwardSheet(model: model, files: [], message: message) {
                 messageToForward = nil
@@ -2408,6 +2426,34 @@ struct Conversation: View {
 
     private func stageFile(_ url: URL, kind: MediaKind, name: String) throws {
         pendingMedia = try DraftMedia.read(url, kind: kind, name: name)
+    }
+
+    private func jumpToOriginal(of reply: OutgoingMessage) {
+        guard let quote = reply.quote, let account = model.account else { return }
+        let conversation = model.history.filter { $0.recipient == recipient }
+        let matchesSender: (OutgoingMessage) -> Bool = { item in
+            (item.incoming == true ? recipient : account.user) == quote.sender && item.id != reply.id
+        }
+        let exact = quote.sourceID.flatMap { source in
+            conversation.firstIndex { item in
+                matchesSender(item) && [item.cpimID, item.transportID, item.remoteID?.uuidString,
+                                        item.id.uuidString].contains(source)
+            }
+        }
+        let candidates = exact == nil ? conversation.indices.filter { index in
+            let item = conversation[index]
+            return matchesSender(item) && item.sentAt <= reply.sentAt &&
+                ChatQuote(sender: quote.sender, summary: item.summary).summary == quote.summary
+        } : []
+        guard let index = exact ?? (candidates.count == 1 ? candidates.first : nil) else {
+            quoteUnavailable = true
+            return
+        }
+        followingLatest = false
+        pendingPageAnchor = nil
+        oldestVisibleRow = nil
+        messageLimit = max(messageLimit, index + Self.historyPageSize)
+        quoteJumpID = conversation[index].id
     }
 
     private func send() {
@@ -4199,6 +4245,7 @@ private struct ChatPhotoForwardSheet: View {
 
 private struct ChatQuoteLabel: View {
     let quote: ChatQuote
+    var compact = false
 
     var body: some View {
         HStack(spacing: 7) {
@@ -4208,7 +4255,7 @@ private struct ChatQuoteLabel: View {
                 Text(quote.summary).lineLimit(2)
             }
         }
-        .font(.caption)
+        .font(compact ? .caption2 : .caption)
         .padding(.horizontal, 8)
         .padding(.vertical, 5)
         .background(.primary.opacity(0.08), in: .rect(cornerRadius: 5))
@@ -4221,6 +4268,7 @@ private struct MessageBubble: View {
     let playback: ChatVoicePlayback
     @Binding var preview: URL?
     let quoteMessage: () -> Void
+    let jumpToQuote: () -> Void
     let forward: () -> Void
     let delete: () -> Void
     let openGallery: (UIImage?) -> Void
@@ -4279,15 +4327,17 @@ private struct MessageBubble: View {
 
     var body: some View {
         VStack(alignment: incoming ? .leading : .trailing, spacing: 3) {
+            if let quote = message.quote {
+                Button(action: jumpToQuote) {
+                    ChatQuoteLabel(quote: quote, compact: true)
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+            }
             if let attachment = message.attachment, attachment.kind == .image {
                 imageAttachment(attachment)
             } else if message.attachment == nil, let url = WebLinkCard.firstURL(in: message.text) {
-                withMessageMenu(
-                    VStack(alignment: .leading, spacing: 5) {
-                        if let quote = message.quote { ChatQuoteLabel(quote: quote) }
-                        WebLinkCard(url: url, message: message.text)
-                    }
-                )
+                withMessageMenu(WebLinkCard(url: url, message: message.text))
             } else {
                 withMessageMenu(
                     otherContent
@@ -4347,10 +4397,7 @@ private struct MessageBubble: View {
                 .disabled(downloading)
             }
         } else {
-            VStack(alignment: .leading, spacing: 5) {
-                if let quote = message.quote { ChatQuoteLabel(quote: quote) }
-                Text(message.text)
-            }
+            Text(message.text)
         }
     }
 
