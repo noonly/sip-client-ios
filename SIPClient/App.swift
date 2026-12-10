@@ -270,7 +270,7 @@ final class PhoneModel: ObservableObject {
 
     func send(to recipient: String, text: String, media: DraftMedia? = nil,
               messageID id: UUID = UUID(), sharedThumbnail: URL? = nil,
-              uploadedAttachment: ChatAttachment? = nil) async -> Bool {
+              uploadedAttachment: ChatAttachment? = nil, quote: ChatQuote? = nil) async -> Bool {
         guard let client, let account, !sending else { return false }
         sending = true
         defer { sending = false }
@@ -285,7 +285,8 @@ final class PhoneModel: ObservableObject {
                 }
             }
             let sentAt = Date.now
-            let body = try attachment?.wireText(sentAt: sentAt) ?? text
+            let replyQuote = attachment == nil ? quote : nil
+            let body = try attachment?.wireText(sentAt: sentAt) ?? replyQuote?.wrapping(text) ?? text
             let type = attachment?.kind.rawValue ?? "text"
             voice.logActivity("MESSAGE Outgoing id=\(id) type=\(type) from=\(account.user) to=\(recipient)")
             inFlight = (id, recipient, .submitted)
@@ -305,7 +306,7 @@ final class PhoneModel: ObservableObject {
                 try? ChatImageThumbnails.save(thumbnail, for: attachment.url.lastPathComponent)
             }
             save(OutgoingMessage(id: id, recipient: recipient, text: text, sentAt: sentAt, status: status,
-                                 attachment: attachment, delivery: inFlight?.state), for: account)
+                                 attachment: attachment, delivery: inFlight?.state, quote: replyQuote), for: account)
             return true
         } catch {
             self.error = error.localizedDescription
@@ -343,13 +344,17 @@ final class PhoneModel: ObservableObject {
         if visibleConversation == sender { client?.markRead(sender) }
         typingPeers.remove(sender)
         let attachment = ChatAttachment.decode(content)
+        let decodedQuote = attachment == nil ? ChatQuote.decode(content) : nil
+        let reply = decodedQuote.flatMap { entry in
+            entry.quote.sender == sender || entry.quote.sender == account.user ? entry : nil
+        }
         let sentAt = attachment?.sentAtUnix.map(Date.init(timeIntervalSince1970:))
             ?? cpim?.sentAt ?? transportSentAt ?? .now
-        let message = OutgoingMessage(recipient: sender, text: content, sentAt: sentAt, status: 200,
+        let message = OutgoingMessage(recipient: sender, text: reply?.reply ?? content, sentAt: sentAt, status: 200,
                                       incoming: true, attachment: attachment,
                                       delivery: visibleConversation == sender ? .read : .received, remoteID: remoteID,
                                       transportID: transportID.isEmpty ? nil : transportID,
-                                      cpimID: cpimID, dispositions: cpim?.dispositions)
+                                      cpimID: cpimID, dispositions: cpim?.dispositions, quote: reply?.quote)
         let logID = message.cpimID ?? message.remoteID?.uuidString ?? message.transportID ?? message.id.uuidString
         let messageType = message.attachment?.kind.rawValue ?? "text"
         let state = message.delivery == .read ? "Read" : "Delivered"
@@ -1916,6 +1921,7 @@ struct Conversation: View {
     @State private var pendingMedia: DraftMedia?
     @State private var attachmentPreview: URL?
     @State private var messageToForward: OutgoingMessage?
+    @State private var draftQuote: ChatQuote?
     @State private var messageToDelete: OutgoingMessage?
     @State private var gallery: ChatImageGallery.Selection?
     @State private var voicePlayback = ChatVoicePlayback()
@@ -1942,7 +1948,12 @@ struct Conversation: View {
                 LazyVStack(alignment: .trailing, spacing: 10) {
                     ForEach(messages) { message in
                         let bubble = MessageBubble(model: model, message: message, playback: voicePlayback,
-                                                   preview: $attachmentPreview, forward: {
+                                                   preview: $attachmentPreview, quoteMessage: {
+                            guard let account = model.account else { return }
+                            draftQuote = ChatQuote(sender: message.incoming == true ? recipient : account.user,
+                                                   summary: message.summary)
+                            composerFocused = true
+                        }, forward: {
                             messageToForward = message
                         }, delete: {
                             messageToDelete = message
@@ -2102,6 +2113,19 @@ struct Conversation: View {
                         .padding(.horizontal)
                     }
                     .scrollIndicators(.hidden)
+                }
+                if let draftQuote {
+                    HStack {
+                        ChatQuoteLabel(quote: draftQuote)
+                        Spacer()
+                        Button(AppLanguage.text("取消引用"), systemImage: "xmark.circle.fill") {
+                            self.draftQuote = nil
+                        }
+                        .labelStyle(.iconOnly)
+                        .buttonStyle(.plain)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 5)
                 }
                 if let media = pendingMedia {
                     HStack {
@@ -2390,10 +2414,14 @@ struct Conversation: View {
         let original = draft
         let body = original.trimmingCharacters(in: .whitespacesAndNewlines)
         let media = pendingMedia
+        let quote = draftQuote
         Task {
-            if await model.send(to: recipient, text: body, media: media) {
+            if await model.send(to: recipient, text: body, media: media, quote: quote) {
                 if media != nil { pendingMedia = nil }
-                else if draft == original { draft = "" }
+                else {
+                    if draft == original { draft = "" }
+                    if draftQuote == quote { draftQuote = nil }
+                }
             }
         }
     }
@@ -4169,11 +4197,30 @@ private struct ChatPhotoForwardSheet: View {
 
 }
 
+private struct ChatQuoteLabel: View {
+    let quote: ChatQuote
+
+    var body: some View {
+        HStack(spacing: 7) {
+            Image(systemName: "quote.opening")
+            VStack(alignment: .leading, spacing: 2) {
+                Text(quote.sender).fontWeight(.semibold)
+                Text(quote.summary).lineLimit(2)
+            }
+        }
+        .font(.caption)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .background(.primary.opacity(0.08), in: .rect(cornerRadius: 5))
+    }
+}
+
 private struct MessageBubble: View {
     let model: PhoneModel
     let message: OutgoingMessage
     let playback: ChatVoicePlayback
     @Binding var preview: URL?
+    let quoteMessage: () -> Void
     let forward: () -> Void
     let delete: () -> Void
     let openGallery: (UIImage?) -> Void
@@ -4235,7 +4282,12 @@ private struct MessageBubble: View {
             if let attachment = message.attachment, attachment.kind == .image {
                 imageAttachment(attachment)
             } else if message.attachment == nil, let url = WebLinkCard.firstURL(in: message.text) {
-                withMessageMenu(WebLinkCard(url: url, message: message.text))
+                withMessageMenu(
+                    VStack(alignment: .leading, spacing: 5) {
+                        if let quote = message.quote { ChatQuoteLabel(quote: quote) }
+                        WebLinkCard(url: url, message: message.text)
+                    }
+                )
             } else {
                 withMessageMenu(
                     otherContent
@@ -4295,7 +4347,10 @@ private struct MessageBubble: View {
                 .disabled(downloading)
             }
         } else {
-            Text(message.text)
+            VStack(alignment: .leading, spacing: 5) {
+                if let quote = message.quote { ChatQuoteLabel(quote: quote) }
+                Text(message.text)
+            }
         }
     }
 
@@ -4303,6 +4358,8 @@ private struct MessageBubble: View {
         content
             .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 8))
             .contextMenu {
+                Button(AppLanguage.text("引用"), systemImage: "quote.bubble", action: quoteMessage)
+                    .disabled(model.account == nil || message.summary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 Button(AppLanguage.text("转发"), systemImage: "arrowshape.turn.up.right", action: forward)
                     .disabled(model.account == nil || model.sending)
                 if message.attachment == nil {

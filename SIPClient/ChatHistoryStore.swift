@@ -22,6 +22,32 @@ enum DeliveryState: Int, Codable, Comparable {
     }
 }
 
+struct ChatQuote: Codable, Equatable {
+    let sender: String
+    let summary: String
+
+    init(sender: String, summary: String) {
+        self.sender = sender
+        self.summary = String(summary.split(whereSeparator: \.isWhitespace).joined(separator: " ").prefix(120))
+    }
+
+    func wrapping(_ reply: String) -> String {
+        "> [\(sender)] \(summary)\n\n\(reply)"
+    }
+
+    static func decode(_ text: String) -> (quote: Self, reply: String)? {
+        guard text.hasPrefix("> ["), let split = text.range(of: "\n\n") else { return nil }
+        let header = text[text.index(text.startIndex, offsetBy: 3)..<split.lowerBound]
+        guard let bracket = header.range(of: "] "),
+              !header.contains(where: \.isNewline) else { return nil }
+        let sender = String(header[..<bracket.lowerBound])
+        let summary = String(header[bracket.upperBound...])
+        let reply = String(text[split.upperBound...])
+        guard SIPAccount.validUser(sender), !summary.isEmpty, summary.count <= 120, !reply.isEmpty else { return nil }
+        return (Self(sender: sender, summary: summary), reply)
+    }
+}
+
 struct OutgoingMessage: Codable, Identifiable, Equatable {
     var id = UUID()
     let recipient: String
@@ -37,6 +63,7 @@ struct OutgoingMessage: Codable, Identifiable, Equatable {
     var cpimID: String? = nil
     var dispositions: Set<String>? = nil
     var shareAcceptedAtUnix: Double? = nil
+    var quote: ChatQuote? = nil
 
     var hasVisualPreview: Bool {
         attachment?.kind == .image || attachment?.isVideo == true
