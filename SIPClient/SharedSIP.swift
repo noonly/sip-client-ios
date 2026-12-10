@@ -142,7 +142,9 @@ struct CPIMMessage {
             return parts.count == 2 && parts[1] == "<http://www.gsma.com>" ? String(parts[0]) + "." : nil
         }.first
         if let rcsPrefix, headers.header(rcsPrefix + "Reference-Type")?.lowercased() == "reply" {
-            replyReference = headers.header(rcsPrefix + "Reference-ID").flatMap(UUID.init(uuidString:))?.uuidString
+            replyReference = headers.header(rcsPrefix + "Reference-ID").flatMap { reference in
+                (1...128).contains(reference.utf8.count) && reference.utf8.allSatisfy { (33...126).contains($0) } ? reference : nil
+            }
         } else {
             replyReference = nil
         }

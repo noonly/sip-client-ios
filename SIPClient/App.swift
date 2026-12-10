@@ -64,7 +64,10 @@ struct ExtensionApp: App {
                 }) { showingImportedPhotos = false }
             }
             .onReceive(model.voice.$isRegistered) { registered in
-                if registered, scenePhase == .active { Task { await model.processSharedPhotoQueue() } }
+                if registered, scenePhase == .active {
+                    model.messageRegistrationDidResume()
+                    Task { await model.processSharedPhotoQueue() }
+                }
             }
             .onReceive(model.voice.$unreadMissedCalls) { unreadMissedCalls = $0 }
             .task(id: badge) { await badge.apply() }
@@ -125,10 +128,7 @@ final class PhoneModel: ObservableObject {
         return AttachmentService(account: account, session: accountSession)
     }
     let voice = VoiceCall()
-    private var client: SIPClient?
-    private var registrationTask: Task<Void, Never>?
-    private var registrationPaused = false
-    private var typingExpiry: [String: Task<Void, Never>] = [:]
+    private var client: VoiceCall?
     private var receiptTask: Task<Void, Never>?
     private var visibleConversation: String?
     private var inFlight: (id: UUID, recipient: String, state: DeliveryState)?
@@ -187,6 +187,15 @@ final class PhoneModel: ObservableObject {
         defer { connecting = false }
         let candidate = SIPAccount(host: host, port: port, user: user, password: password)
         let transport = voice
+        var receivedWhileConnecting: [() -> Void] = []
+        transport.onMessage = { [weak self] sender, body, id, type, protocolID, date, reference in
+            let deliver = { [weak self] in
+                self?.receive(from: sender, body: body, contentType: type, localID: id,
+                              protocolID: protocolID, sentAt: date, replyReference: reference)
+            }
+            if self?.account?.identity == candidate.identity { deliver() }
+            else { receivedWhileConnecting.append { deliver() } }
+        }
         do {
             try await transport.start(account: candidate)
             if remember {
@@ -202,7 +211,20 @@ final class PhoneModel: ObservableObject {
             }
             account = candidate
             history = loadHistory(key: historyKey(candidate))
-            startMessageRegistration(for: candidate)
+            client = transport
+            transport.onMessage = { [weak self] sender, body, id, type, protocolID, date, reference in
+                self?.receive(from: sender, body: body, contentType: type, localID: id,
+                              protocolID: protocolID, sentAt: date, replyReference: reference)
+            }
+            receivedWhileConnecting.forEach { $0() }
+            transport.onTyping = { [weak self] sender, active in
+                if active { self?.typingPeers.insert(sender) }
+                else { self?.typingPeers.remove(sender) }
+            }
+            transport.onReceipt = { [weak self] sender, id, state in
+                guard let self, let account = self.account else { return }
+                _ = self.applyReceipt(id: id.uuidString, state: state, from: sender, account: account)
+            }
             transport.onUnansweredIncoming = { [weak self] recipient, userDeclined, ringingDuration in
                 self?.replyToUnansweredCall(from: recipient, userDeclined: userDeclined,
                                              ringingDuration: ringingDuration)
@@ -210,6 +232,7 @@ final class PhoneModel: ObservableObject {
             flushReceipts()
             return true
         } catch {
+            transport.onMessage = nil
             transport.stop()
             if remember {
                 self.error = error.localizedDescription
@@ -222,68 +245,7 @@ final class PhoneModel: ObservableObject {
 
     func setRegistrationPaused(_ paused: Bool) {
         voice.setRegistrationPaused(paused)
-        guard registrationPaused != paused else { return }
-        registrationPaused = paused
-        if paused { stopMessageRegistration() }
-        else if let account { startMessageRegistration(for: account) }
-    }
-
-    private func startMessageRegistration(for account: SIPAccount) {
-        guard !registrationPaused, registrationTask == nil else { return }
-        registrationTask = Task { @MainActor [weak self] in
-            while !Task.isCancelled {
-                let connection = SIPClient(account: account)
-                connection.onMessage = { [weak self] sender, body, type in
-                    guard let self, !self.registrationPaused, self.account?.identity == account.identity else { return false }
-                    return self.receive(from: sender, body: body, contentType: type)
-                }
-                do {
-                    _ = try await connection.start(registering: false)
-                    try Task.checkCancellation()
-                    var expires = try await connection.register(expires: 600)
-                    try Task.checkCancellation()
-                    guard expires > 0 else { throw SIPError.connection }
-                    self?.client = connection
-                    self?.flushReceipts()
-                    while !Task.isCancelled {
-                        try await Task.sleep(for: .seconds(max(expires - 30, 1)))
-                        expires = try await connection.register(expires: 600)
-                        guard expires > 0 else { throw SIPError.connection }
-                    }
-                } catch {
-                    if !Task.isCancelled {
-                        self?.voice.logActivity("MESSAGE Registration failed: \(error.localizedDescription)")
-                    }
-                }
-                if self?.client === connection {
-                    self?.stopMessageReceipts()
-                    self?.client = nil
-                }
-                if Task.isCancelled {
-                    await Task { @MainActor in _ = try? await connection.register(expires: 0) }.value
-                }
-                connection.close()
-                try? await Task.sleep(for: .seconds(3))
-            }
-        }
-    }
-
-    private func stopMessageReceipts() {
-        receiptTask?.cancel()
-        receiptTask = nil
-    }
-
-    private func stopMessageRegistration() {
-        let backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "Message unregister")
-        let task = registrationTask
-        registrationTask = nil
-        stopMessageReceipts()
-        client = nil
-        task?.cancel()
-        Task { @MainActor in
-            await task?.value
-            if backgroundTask != .invalid { UIApplication.shared.endBackgroundTask(backgroundTask) }
-        }
+        if !paused { flushReceipts() }
     }
 
     private func replyToUnansweredCall(from recipient: String, userDeclined: Bool, ringingDuration: Duration) {
@@ -294,7 +256,7 @@ final class PhoneModel: ObservableObject {
             let deadline = ContinuousClock.now + .seconds(15)
             while !Task.isCancelled, ContinuousClock.now < deadline,
                   let self, self.account?.identity == account.identity {
-                if !self.sending, self.client != nil {
+                if !self.sending, self.voice.isRegistered {
                     _ = await self.send(to: recipient, text: reply)
                     return
                 }
@@ -308,7 +270,7 @@ final class PhoneModel: ObservableObject {
               uploadedAttachment: ChatAttachment? = nil, quote: ChatQuote? = nil,
               forwarded: Bool = false) async -> Bool {
         guard let account, !sending else { return false }
-        guard let client else {
+        guard let client, client.isRegistered else {
             error = SIPError.connection.localizedDescription
             return false
         }
@@ -329,23 +291,22 @@ final class PhoneModel: ObservableObject {
             let body = try attachment?.wireText(sentAt: sentAt) ?? text
             let reference = replyQuote?.sourceID
             if replyQuote != nil, reference == nil { throw SIPError.originalMessageUnavailable }
-            if let reference, !history.contains(where: {
-                $0.recipient == recipient && $0.matchesReference(reference)
-            }) { throw SIPError.originalMessageUnavailable }
             let type = attachment?.kind.rawValue ?? "text"
             voice.logActivity("MESSAGE Outgoing id=\(id) type=\(type) from=\(account.user) to=\(recipient)")
             inFlight = (id, recipient, .submitted)
             defer { inFlight = nil }
             let cpim = CPIMMessage.text(body, id: id, from: account.identity,
-                                        to: "sip:\(recipient)@\(account.host)", sentAt: sentAt, reference: reference)
-            let status = try await client.message(to: recipient, body: cpim, contentType: CPIMMessage.type)
+                                        to: "sip:\(recipient)@\(account.host)", sentAt: sentAt, reference: nil)
+            var protocolID: String?
+            let status = try await client.message(to: recipient, body: cpim, contentType: CPIMMessage.type,
+                                                  messageID: id, referenceID: reference) { protocolID = $0 }
             voice.logActivity("MESSAGE Sent id=\(id) status=\(status) from=\(account.user) to=\(recipient)")
             if let attachment, attachment.kind == .image, let sharedThumbnail,
                let thumbnail = UIImage(contentsOfFile: sharedThumbnail.path) {
                 try? ChatImageThumbnails.save(thumbnail, for: attachment.url.lastPathComponent)
             }
             save(OutgoingMessage(id: id, recipient: recipient, text: text, sentAt: sentAt, status: status,
-                                 attachment: attachment, delivery: inFlight?.state, cpimID: id.uuidString,
+                                 attachment: attachment, delivery: inFlight?.state, cpimID: protocolID,
                                  shareAcceptedAtUnix: forwarded ? Date.now.timeIntervalSince1970 : nil,
                                  quote: replyQuote), for: account)
             return true
@@ -355,50 +316,40 @@ final class PhoneModel: ObservableObject {
         }
     }
 
-    private func receive(from sender: String, body: String, contentType: String) -> Bool {
-        guard let account else { return false }
-        if contentType == SIPClient.composingType {
-            typingExpiry.removeValue(forKey: sender)?.cancel()
-            if body.contains("<state>active</state>") {
-                typingPeers.insert(sender)
-                typingExpiry[sender] = Task { @MainActor [weak self] in
-                    try? await Task.sleep(for: .seconds(10))
-                    guard !Task.isCancelled else { return }
-                    self?.typingPeers.remove(sender)
-                    self?.typingExpiry.removeValue(forKey: sender)
-                }
-            } else {
-                typingPeers.remove(sender)
+    private func receive(from sender: String, body: String, contentType: String, localID: UUID?,
+                         protocolID: String, sentAt: Date?, replyReference: String?) {
+        guard let account else { return }
+        let cpim = contentType == CPIMMessage.type ? CPIMMessage(body) : nil
+        let type = cpim?.contentType ?? contentType
+        let text = cpim?.body ?? body
+        if type == CPIMMessage.notificationType {
+            if let notification = IMDN.decode(text) {
+                _ = applyReceipt(id: notification.id, state: notification.displayed ? .read : .received,
+                                 from: sender, account: account)
             }
-            return true
+            return
         }
-        guard contentType == CPIMMessage.type, let cpim = CPIMMessage(body) else { return true }
-        if cpim.contentType == CPIMMessage.notificationType {
-            if let notification = IMDN.decode(cpim.body) {
-                return applyReceipt(id: notification.id, state: notification.displayed ? .read : .received,
-                             from: sender, account: account)
-            }
-            return true
-        }
-        guard cpim.contentType == "text/plain", let logID = cpim.id,
-              let messageID = UUID(uuidString: logID), let sentAt = cpim.sentAt,
-              !history.contains(where: { $0.id == messageID }) else { return true }
+        guard type.lowercased().split(separator: ";").first == "text/plain" else { return }
 
+        let wireID = (cpim?.id ?? ChatQuote.validReference(protocolID))
+        if let wireID, history.contains(where: { $0.incoming == true && $0.recipient == sender && $0.matchesReference(wireID) }) {
+            return
+        }
+        if visibleConversation == sender { client?.markRead(sender) }
         typingPeers.remove(sender)
-        let attachment = ChatAttachment.decode(cpim.body)
-        let standardQuote = cpim.replyReference.map { sourceID in
+        let attachment = ChatAttachment.decode(text)
+        let standardQuote = (cpim?.replyReference ?? replyReference).flatMap(ChatQuote.validReference).map { sourceID in
             let original = history.first { $0.recipient == sender && $0.matchesReference(sourceID) }
             return ChatQuote(summary: original?.summary ?? AppLanguage.text("找不到原消息"), sourceID: sourceID)
         }
-        let message = OutgoingMessage(id: messageID, recipient: sender, text: cpim.body, sentAt: sentAt, status: 200,
+        let message = OutgoingMessage(id: UUID(), recipient: sender, text: text,
+                                      sentAt: cpim?.sentAt ?? sentAt ?? .now, status: 200,
                                       incoming: true, attachment: attachment,
                                       delivery: visibleConversation == sender ? .read : .received,
-                                      cpimID: logID, dispositions: cpim.dispositions, quote: standardQuote)
+                                      remoteID: localID, cpimID: wireID, dispositions: cpim?.dispositions,
+                                      quote: standardQuote)
         save(message, for: account)
-        guard persistedHistory[messageID] == message else {
-            history.removeAll { $0.id == messageID }
-            return false
-        }
+        let logID = wireID ?? message.id.uuidString
         let messageType = message.attachment?.kind.rawValue ?? "text"
         let state = message.delivery == .read ? "Read" : "Delivered"
         voice.logActivity("MESSAGE Incoming id=\(logID) type=\(messageType) from=\(sender) to=\(account.user) state=\(state)")
@@ -406,28 +357,27 @@ final class PhoneModel: ObservableObject {
             NotificationPreferences.receivedMessage(id: message.id, duringCall: voice.phase.active)
         }
         flushReceipts()
-        return true
     }
 
-    private func applyReceipt(id: UUID, state: DeliveryState, from sender: String, account: SIPAccount) -> Bool {
-        if !history.contains(where: { $0.id == id }) {
+    private func applyReceipt(id: String, state: DeliveryState, from sender: String, account: SIPAccount) -> Bool {
+        if !history.contains(where: { $0.id.uuidString == id || $0.matchesReference(id) }) {
             reloadSharedHistory()
             importSharedSends()
         }
         let receipt = state == .read ? "Read" : "Delivered"
         voice.logActivity("RECEIPT Incoming id=\(id) from=\(sender) to=\(account.user) state=\(receipt)")
         if let index = history.firstIndex(where: {
-            $0.incoming != true && $0.recipient == sender && $0.id == id
+            $0.incoming != true && $0.recipient == sender && ($0.id.uuidString == id || $0.matchesReference(id))
         }), state > (history[index].delivery ?? .submitted) {
             let previous = history[index]
             history[index].delivery = state
             if history[index].status == 0 { history[index].status = 202 }
             persist(for: account)
-            guard persistedHistory[id] == history[index] else {
+            guard persistedHistory[previous.id] == history[index] else {
                 history[index] = previous
                 return false
             }
-        } else if let current = inFlight, current.id == id, current.recipient == sender,
+        } else if let current = inFlight, current.id.uuidString == id, current.recipient == sender,
                   state > current.state {
             inFlight?.state = state
         }
@@ -436,11 +386,12 @@ final class PhoneModel: ObservableObject {
 
     func composing(to recipient: String) {
         guard visibleConversation == recipient else { return }
-        if let client { Task { await client.compose(to: recipient) } }
+        client?.compose(to: recipient)
     }
 
     func showConversation(_ recipient: String) {
         visibleConversation = recipient
+        client?.markRead(recipient)
         guard let account else { return }
         let unread = history.indices.filter {
             history[$0].incoming == true && history[$0].recipient == recipient && history[$0].delivery != .read
@@ -459,9 +410,13 @@ final class PhoneModel: ObservableObject {
         if visibleConversation == recipient { visibleConversation = nil }
     }
 
+    func messageRegistrationDidResume() {
+        flushReceipts()
+    }
+
     private func flushReceipts() {
         guard receiptTask == nil, history.contains(where: { $0.receiptDue != nil }),
-              let client, let account else { return }
+              let client, client.isRegistered, let account else { return }
         receiptTask = Task { @MainActor [weak self] in
             defer {
                 if self?.client === client { self?.receiptTask = nil }
@@ -756,11 +711,12 @@ final class PhoneModel: ObservableObject {
         receiptTask = nil
         visibleConversation = nil
         voice.onUnansweredIncoming = nil
-        for task in typingExpiry.values { task.cancel() }
-        typingExpiry.removeAll()
+        voice.onMessage = nil
+        voice.onReceipt = nil
+        voice.onTyping = nil
         typingPeers.removeAll()
         sending = true
-        stopMessageRegistration()
+        client = nil
         voice.stop()
         let previousAccount = account
         account = nil
@@ -2001,9 +1957,9 @@ struct Conversation: View {
         let hasOlder = window.count > messageLimit
         let messages = Array(window.prefix(messageLimit).reversed())
         let quoteReferences = Set((messages.compactMap { $0.quote?.sourceID } + [draftQuote?.sourceID].compactMap { $0 })
-            .compactMap(UUID.init(uuidString:)))
-        let quoteSources = quoteReferences.isEmpty ? [:] : Dictionary(newest.compactMap { message -> (UUID, OutgoingMessage)? in
-            guard let id = message.cpimID.flatMap(UUID.init(uuidString:)),
+            .compactMap(ChatQuote.validReference))
+        let quoteSources = quoteReferences.isEmpty ? [:] : Dictionary(newest.compactMap { message -> (String, OutgoingMessage)? in
+            guard let id = message.cpimID.flatMap(ChatQuote.validReference),
                   quoteReferences.contains(id) else { return nil }
             return (id, message)
         }, uniquingKeysWith: { first, _ in first })
@@ -2018,7 +1974,7 @@ struct Conversation: View {
                 }
                 LazyVStack(alignment: .trailing, spacing: 10) {
                     ForEach(messages) { message in
-                        let quoteSource = message.quote?.sourceID.flatMap(UUID.init(uuidString:)).flatMap { quoteSources[$0] }
+                        let quoteSource = message.quote?.sourceID.flatMap { quoteSources[$0] }
                         let bubble = MessageBubble(model: model, message: message, playback: voicePlayback,
                                                    quoteSource: quoteSource,
                                                    quoteSender: quotedSender(for: quoteSource, contacts: quoteContacts),
@@ -2242,7 +2198,7 @@ struct Conversation: View {
                 }
                 if let draftQuote {
                     HStack {
-                        let source = draftQuote.sourceID.flatMap(UUID.init(uuidString:)).flatMap { quoteSources[$0] }
+                        let source = draftQuote.sourceID.flatMap { quoteSources[$0] }
                         ChatQuoteLabel(quote: draftQuote, source: source,
                                        sender: quotedSender(for: source, contacts: quoteContacts),
                                        service: model.attachmentService)

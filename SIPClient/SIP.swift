@@ -325,14 +325,14 @@ final class IMDN: NSObject, XMLParserDelegate {
     private(set) var displayed = false
     private var delivered = false
 
-    static func decode(_ body: String) -> (id: UUID, displayed: Bool)? {
+    static func decode(_ body: String) -> (id: String, displayed: Bool)? {
         guard !body.contains("<!DOCTYPE"), body.utf8.count <= 8192 else { return nil }
         let result = IMDN()
         let parser = XMLParser(data: Data(body.utf8))
         parser.shouldProcessNamespaces = true
         parser.delegate = result
         guard parser.parse(), result.delivered || result.displayed,
-              let id = UUID(uuidString: result.identifier.trimmingCharacters(in: .whitespacesAndNewlines)) else { return nil }
+              let id = ChatQuote.validReference(result.identifier.trimmingCharacters(in: .whitespacesAndNewlines)) else { return nil }
         return (id, result.displayed)
     }
 

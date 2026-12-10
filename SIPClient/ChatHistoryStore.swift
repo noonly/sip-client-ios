@@ -56,8 +56,7 @@ struct OutgoingMessage: Codable, Identifiable, Equatable {
     var quote: ChatQuote? = nil
 
     func matchesReference(_ id: String) -> Bool {
-        guard let cpimID, let canonical = UUID(uuidString: cpimID) else { return false }
-        return canonical == UUID(uuidString: id)
+        return cpimID == id || transportID == id
     }
 
     var hasVisualPreview: Bool {

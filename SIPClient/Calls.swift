@@ -288,6 +288,9 @@ final class VoiceCall: NSObject, ObservableObject {
     @Published private(set) var muted = false
     @Published private(set) var speaker = false
     @Published var error: String?
+    var onMessage: ((String, String, UUID?, String, String, Date?, String?) -> Void)?
+    var onReceipt: ((String, UUID, DeliveryState) -> Void)?
+    var onTyping: ((String, Bool) -> Void)?
     var onUnansweredIncoming: ((String, Bool, Duration) -> Void)?
 
     private static let usesCallKit: Bool = {
@@ -335,6 +338,10 @@ final class VoiceCall: NSObject, ObservableObject {
         configuration.map { "callHangUps.\($0.user)@\($0.host.lowercased()):\($0.port)" }
     }
     private var audioActive = false
+    private var rooms = [String: ChatRoom]()
+    private var outgoing = [UUID: (ChatMessage, ChatMessageDelegateStub)]()
+    private var pending = [UUID: CheckedContinuation<Int, Error>]()
+    private var recentMessages: [UUID] = []
 
     func prepareActivityLog(user: String, host: String, port: UInt16) {
         activityLog = SIPActivityLog(user: user, host: host, port: port)
@@ -375,6 +382,7 @@ final class VoiceCall: NSObject, ObservableObject {
         let nat = try core.createNatPolicy()
         nat.iceEnabled = true
         core.natPolicy = nat
+        core.imNotifPolicy?.enableAll()
 
         let delegate = CoreDelegateStub(
             onCallStateChanged: { [weak self] callbackCore, call, state, _ in
@@ -388,6 +396,14 @@ final class VoiceCall: NSObject, ObservableObject {
                     guard let self, self.core === callbackCore else { return }
                     self.refreshRecentCalls()
                 }
+            },
+            onMessageReceived: { [weak self] _, room, message in
+                Task { @MainActor in self?.receive(room: room, message: message) }
+            },
+            onIsComposingReceived: { [weak self] _, room in
+                guard let user = room.peerAddress?.username else { return }
+                let composing = room.isRemoteComposing
+                Task { @MainActor in self?.onTyping?(user, composing) }
             },
             onAccountRegistrationStateChanged: { [weak self] callbackCore, registeredAccount, state, _ in
                 let code = registeredAccount.errorInfo?.protocolCode ?? 0
@@ -431,6 +447,7 @@ final class VoiceCall: NSObject, ObservableObject {
             parameters.realm = "voip-server"
         }
         parameters.outboundProxyEnabled = true
+        parameters.cpimInBasicChatRoomEnabled = true
         parameters.registerEnabled = true
         let registeredAccount = try core.createAccount(params: parameters)
         sdkAccount = registeredAccount
@@ -505,11 +522,14 @@ final class VoiceCall: NSObject, ObservableObject {
         for room in sdkAccount.chatRooms where room.peerAddress?.username == recipient {
             room.deleteHistory()
         }
+        rooms.removeValue(forKey: recipient)
     }
 
     func clearChatHistory() {
-        guard let sdkAccount else { return }
+        guard let sdkAccount, pending.isEmpty else { return }
+        for id in Array(outgoing.keys) { removeMessageListener(id) }
         for room in sdkAccount.chatRooms { room.deleteHistory() }
+        rooms.removeAll()
     }
 
     private func refreshRecentCalls() {
@@ -598,6 +618,12 @@ final class VoiceCall: NSObject, ObservableObject {
     func stop() {
         endUnregisterTask()
         finishRegistration(.failure(SIPError.connection))
+        for continuation in pending.values { continuation.resume(throwing: SIPError.connection) }
+        pending.removeAll()
+        for (message, listener) in outgoing.values { message.removeDelegate(delegate: listener) }
+        outgoing.removeAll()
+        recentMessages.removeAll()
+        rooms.removeAll()
         if let delegate { core?.removeDelegate(delegate: delegate) }
         delegate = nil
         if let call { try? call.terminate() }
@@ -620,6 +646,142 @@ final class VoiceCall: NSObject, ObservableObject {
         hasLoadedRecentCalls = false
         recentCalls = []
     }
+
+    func message(to user: String, body: String, contentType: String = "text/plain",
+                 messageID: UUID? = nil, referenceID: String? = nil,
+                 onProtocolID: ((String) -> Void)? = nil) async throws -> Int {
+        guard let core, let configuration, let sdkAccount else { throw SIPError.connection }
+        let room = try chatRoom(for: user, core: core, configuration: configuration)
+        let textCPIM = contentType == CPIMMessage.type ? CPIMMessage(body) : nil
+        let nativeCPIM = textCPIM?.contentType == "text/plain" && textCPIM?.replyReference == nil
+        let limit = contentType == CPIMMessage.type && !nativeCPIM ? 4096 : 1000
+        guard (nativeCPIM ? textCPIM?.body.utf8.count ?? 0 : body.utf8.count) <= limit else {
+            throw SIPError.tooLong
+        }
+        let id = messageID ?? UUID()
+        if let params = sdkAccount.params?.clone(), params.cpimInBasicChatRoomEnabled != nativeCPIM {
+            params.cpimInBasicChatRoomEnabled = nativeCPIM
+            sdkAccount.params = params
+        }
+        let chat: ChatMessage
+        if let referenceID {
+            guard let original = room.findMessage(messageId: referenceID) ??
+                outgoing.values.first(where: { $0.0.messageId == referenceID })?.0 else {
+                throw SIPError.originalMessageUnavailable
+            }
+            chat = try room.createReplyMessage(message: original)
+        } else {
+            chat = try room.createEmptyMessage()
+        }
+        let content = try Factory.Instance.createContent()
+        if contentType == CPIMMessage.type && !nativeCPIM {
+            content.type = "message"
+            content.subtype = "cpim"
+        } else {
+            content.type = "text"
+            content.subtype = "plain"
+            content.addContentTypeParameter(name: "charset", value: "UTF-8")
+        }
+        content.utf8Text = nativeCPIM ? textCPIM?.body : body
+        chat.addContent(content: content)
+        if !nativeCPIM, let messageID {
+            chat.addCustomHeader(headerName: "X-SIPClient-Message-ID", headerValue: messageID.uuidString)
+        }
+        return try await withCheckedThrowingContinuation { continuation in
+            pending[id] = continuation
+            let tracked = messageID != nil
+            if tracked {
+                recentMessages.append(id)
+                if recentMessages.count > 256,
+                   let oldest = recentMessages.first(where: { pending[$0] == nil }) {
+                    removeMessageListener(oldest)
+                }
+            }
+            let listener = ChatMessageDelegateStub(onMsgStateChanged: { [weak self] message, state in
+                Task { @MainActor in
+                    if state == .Delivered || state == .DeliveredToUser || state == .Displayed {
+                        let transportID = message.messageId
+                        if !transportID.isEmpty { onProtocolID?(transportID) }
+                    }
+                    self?.messageChanged(id, to: user, state: state, trackReceipts: tracked)
+                }
+            })
+            outgoing[id] = (chat, listener)
+            chat.addDelegate(delegate: listener)
+            chat.send()
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .seconds(16))
+                if let self, let waiter = self.pending.removeValue(forKey: id) {
+                    self.removeMessageListener(id)
+                    waiter.resume(throwing: SIPError.timeout)
+                }
+            }
+        }
+    }
+
+    private func messageChanged(_ id: UUID, to user: String, state: ChatMessage.State, trackReceipts: Bool) {
+        guard outgoing[id] != nil else { return }
+        switch state {
+        case .Delivered, .DeliveredToUser, .Displayed:
+            if state == .DeliveredToUser { onReceipt?(user, id, .received) }
+            if state == .Displayed { onReceipt?(user, id, .read) }
+            pending.removeValue(forKey: id)?.resume(returning: 200)
+            if !trackReceipts || state == .Displayed { removeMessageListener(id) }
+        case .NotDelivered:
+            let message = outgoing[id]?.0
+            let code = message?.errorInfo?.protocolCode ?? 0
+            pending.removeValue(forKey: id)?.resume(throwing: code > 0 ? SIPError.response(code) : SIPError.connection)
+            removeMessageListener(id)
+        default: break
+        }
+    }
+
+    private func removeMessageListener(_ id: UUID) {
+        recentMessages.removeAll { $0 == id }
+        if let (message, listener) = outgoing.removeValue(forKey: id) {
+            message.removeDelegate(delegate: listener)
+        }
+    }
+
+    private static let sipMessageDateFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(secondsFromGMT: 0)
+        formatter.dateFormat = "EEE, dd MMM yyyy HH:mm:ss 'GMT'"
+        return formatter
+    }()
+
+    private func receive(room: ChatRoom, message: ChatMessage) {
+        guard let sender = message.fromAddress?.username, SIPAccount.validUser(sender) else { return }
+        rooms[sender] = room
+        let id = UUID(uuidString: message.getCustomHeader(headerName: "X-SIPClient-Message-ID"))
+        let sipDate = Self.sipMessageDateFormatter.date(from: message.getCustomHeader(headerName: "Date"))
+        let sdkDate = message.time > 0 ? Date(timeIntervalSince1970: TimeInterval(message.time)) : nil
+        let sentAt = sipDate ?? sdkDate
+        if let text = message.utf8Text {
+            onMessage?(sender, text, id, "text/plain", message.messageId, sentAt, message.replyMessageId)
+        } else if let content = message.contents.first, let text = content.utf8Text {
+            onMessage?(sender, text, id, "\(content.type)/\(content.subtype)", message.messageId, sentAt, message.replyMessageId)
+        }
+    }
+
+    private func chatRoom(for user: String, core: Core, configuration: SIPAccount) throws -> ChatRoom {
+        if let room = rooms[user] { return room }
+        let peer = try Factory.Instance.createAddress(addr: "sip:\(user)@\(configuration.host)")
+        let room: ChatRoom
+        if let existing = core.getChatRoom(addr: peer) { room = existing }
+        else { room = try core.createChatRoom(participant: peer) }
+        rooms[user] = room
+        return room
+    }
+
+    func compose(to user: String) {
+        guard let core, let configuration,
+              let room = try? chatRoom(for: user, core: core, configuration: configuration) else { return }
+        room.compose()
+    }
+
+    func markRead(_ sender: String) { rooms[sender]?.markAsRead() }
 
     static func canDial(_ number: String) -> Bool {
         SIPAccount.validUser(number) ||
