@@ -1899,7 +1899,7 @@ struct Conversation: View {
     @State private var latestMediaLayout: ChatMediaLayout?
     @State private var messageLimit = Self.historyPageSize
     @State private var oldestEdgeVisible = false
-    @State private var olderPageAnchor: UUID?
+    @State private var visibleMessageID: UUID?
 
     private static let historyPageSize = 30
     private enum ScrollTarget: Hashable { case latest }
@@ -1958,14 +1958,11 @@ struct Conversation: View {
                             setGallery(ChatImageGallery.Selection(id: message.id, media: Array(galleryMedia),
                                                                   thumbnail: thumbnail))
                         }
-                        if message.id == latestMediaID {
-                            bubble.onGeometryChange(for: ChatMediaLayout.self) { geometry in
-                                ChatMediaLayout(id: message.id, height: geometry.size.height)
-                            } action: { layout in
-                                latestMediaLayout = layout
-                            }
-                        } else {
-                            bubble
+                        bubble.onGeometryChange(for: ChatMediaLayout?.self) { geometry in
+                            guard message.id == latestMediaID else { return nil }
+                            return ChatMediaLayout(id: message.id, height: geometry.size.height)
+                        } action: { layout in
+                            if let layout { latestMediaLayout = layout }
                         }
                     }
                     Color.clear.frame(height: 1)
@@ -1978,6 +1975,7 @@ struct Conversation: View {
                             if visible { followingLatest = true }
                         }
                 }
+                .scrollTargetLayout()
                 .padding()
                 .background {
                     ChatBottomPin(enabled: followingLatest && latestMediaID != nil,
@@ -1986,6 +1984,7 @@ struct Conversation: View {
                 }
             }
             .chatInitialScrollAnchor()
+            .scrollPosition(id: $visibleMessageID)
             .scrollDismissesKeyboard(.interactively)
             .onGeometryChange(for: Bool.self) { geometry in
                 geometry.size.height > 0
@@ -2015,18 +2014,12 @@ struct Conversation: View {
                 proxy.scrollTo(ScrollTarget.latest, anchor: .bottom)
             }
             .onChange(of: shouldLoadOlder) { _, reachedOldest in
-                guard reachedOldest, olderPageAnchor == nil, let oldest = messages.first else { return }
-                olderPageAnchor = oldest.id
-                oldestEdgeVisible = false
-                messageLimit += Self.historyPageSize
-            }
-            .onChange(of: messages.first?.id) { _, _ in
-                guard let anchor = olderPageAnchor else { return }
+                guard reachedOldest else { return }
                 var transaction = Transaction()
                 transaction.disablesAnimations = true
                 withTransaction(transaction) {
-                    proxy.scrollTo(anchor, anchor: .top)
-                    olderPageAnchor = nil
+                    oldestEdgeVisible = false
+                    messageLimit += Self.historyPageSize
                 }
             }
             .onChange(of: messages.last?.id) { previous, id in
