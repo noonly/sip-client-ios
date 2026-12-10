@@ -287,22 +287,19 @@ final class PhoneModel: ObservableObject {
             let sentAt = Date.now
             let replyQuote = attachment == nil ? quote : nil
             let body = try attachment?.wireText(sentAt: sentAt) ?? text
-            let reference = replyQuote.flatMap { quote in
-                quote.sourceID.map { (id: $0, sender: "sip:\(quote.sender)@\(account.host)") }
-            }
-            if replyQuote != nil, reference == nil { throw SIPError.connection }
-            if replyQuote != nil, body.utf8.count > ShareInbox.maxTextBytes { throw SIPError.tooLong }
+            let reference = replyQuote?.sourceID
+            if replyQuote != nil, reference == nil { throw SIPError.originalMessageUnavailable }
             let type = attachment?.kind.rawValue ?? "text"
             voice.logActivity("MESSAGE Outgoing id=\(id) type=\(type) from=\(account.user) to=\(recipient)")
             inFlight = (id, recipient, .submitted)
             defer { inFlight = nil }
             let cpim = CPIMMessage.text(body, id: id, from: account.identity,
-                                        to: "sip:\(recipient)@\(account.host)", reply: reference)
+                                        to: "sip:\(recipient)@\(account.host)")
             var transportID: String?
             let status: Int
             do {
                 status = try await client.message(to: recipient, body: cpim, contentType: CPIMMessage.type,
-                                                  messageID: id) { transportID = $0 }
+                                                  messageID: id, replyingTo: reference) { transportID = $0 }
             } catch SIPError.response(415) where replyQuote == nil {
                 let fallback = attachment == nil ? body : TrackedMessage(id: id, text: body).body
                 status = try await client.message(to: recipient, body: fallback, messageID: id) { transportID = $0 }
@@ -2016,13 +2013,15 @@ struct Conversation: View {
                             if visible {
                                 followingLatest = true
                                 showLatestShortcut = false
+                                latestJumpRequest = nil
                             }
                         }
                 }
                 .padding()
                 .background {
-                    ChatBottomPin(enabled: followingLatest && latestMediaID != nil,
-                                  mediaLayout: latestMediaLayout?.id == latestMediaID ? latestMediaLayout : nil)
+                    ChatBottomPin(enabled: followingLatest && (latestMediaID != nil || latestJumpRequest != nil),
+                                  mediaLayout: latestMediaLayout?.id == latestMediaID ? latestMediaLayout : nil,
+                                  jumpRequest: latestJumpRequest)
                         .allowsHitTesting(false)
                 }
             }
@@ -2046,6 +2045,7 @@ struct Conversation: View {
                 if followingLatest, drag.translation.height > 14,
                    abs(drag.translation.height) > abs(drag.translation.width) {
                     followingLatest = false
+                    latestJumpRequest = nil
                 }
             })
             .task(id: latestMediaLayout) {
@@ -2069,13 +2069,6 @@ struct Conversation: View {
                     .accessibilityLabel(AppLanguage.text("返回最新消息"))
                     .padding(12)
                 }
-            }
-            .task(id: latestJumpRequest) {
-                guard latestJumpRequest != nil else { return }
-                await Task.yield()
-                guard !Task.isCancelled else { return }
-                withAnimation { proxy.scrollTo(ScrollTarget.latest, anchor: .bottom) }
-                latestJumpRequest = nil
             }
             .task(id: quoteJumpID) {
                 guard let target = quoteJumpID, messages.contains(where: { $0.id == target }) else { return }
@@ -2499,7 +2492,8 @@ struct Conversation: View {
     private func returnToLatestMessage() {
         followingLatest = true
         quoteJumpID = nil
-        showLatestShortcut = false
+        pendingPageAnchor = nil
+        oldestVisibleRow = nil
         latestJumpRequest = UUID()
     }
 
@@ -2734,11 +2728,12 @@ private struct ChatMediaLayout: Equatable {
 private struct ChatBottomPin: UIViewRepresentable {
     let enabled: Bool
     let mediaLayout: ChatMediaLayout?
+    let jumpRequest: UUID?
 
     func makeUIView(context: Context) -> PinView { PinView() }
 
     func updateUIView(_ view: PinView, context: Context) {
-        view.update(enabled: enabled, mediaLayout: mediaLayout)
+        view.update(enabled: enabled, mediaLayout: mediaLayout, jumpRequest: jumpRequest)
     }
 
     final class PinView: UIView {
@@ -2747,6 +2742,7 @@ private struct ChatBottomPin: UIViewRepresentable {
         private var enabled = false
         private var mediaLayout: ChatMediaLayout?
         private var pending: DispatchWorkItem?
+        private var jumpRequest: UUID?
 
         override func didMoveToWindow() {
             super.didMoveToWindow()
@@ -2764,8 +2760,10 @@ private struct ChatBottomPin: UIViewRepresentable {
             if scroll == nil { connect() }
         }
 
-        func update(enabled: Bool, mediaLayout: ChatMediaLayout?) {
+        func update(enabled: Bool, mediaLayout: ChatMediaLayout?, jumpRequest: UUID?) {
             let changed = self.enabled != enabled || self.mediaLayout != mediaLayout
+                || self.jumpRequest != jumpRequest
+            self.jumpRequest = jumpRequest
             self.enabled = enabled
             self.mediaLayout = mediaLayout
             if !enabled { pending?.cancel() }
@@ -2793,7 +2791,8 @@ private struct ChatBottomPin: UIViewRepresentable {
 
         private func alignBottom() {
             guard enabled, let scroll, scroll.window != nil,
-                  !scroll.isTracking, !scroll.isDragging, !scroll.isDecelerating else { return }
+                  !scroll.isTracking, !scroll.isDragging,
+                  jumpRequest != nil || !scroll.isDecelerating else { return }
             scroll.layoutIfNeeded()
             let inset = scroll.adjustedContentInset
             let bottom = max(-inset.top, scroll.contentSize.height - scroll.bounds.height + inset.bottom)
