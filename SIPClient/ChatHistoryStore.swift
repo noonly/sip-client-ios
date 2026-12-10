@@ -23,12 +23,10 @@ enum DeliveryState: Int, Codable, Comparable {
 }
 
 struct ChatQuote: Codable, Equatable {
-    let sender: String
     let summary: String
     var sourceID: String?
 
-    init(sender: String, summary: String, sourceID: String? = nil) {
-        self.sender = sender
+    init(summary: String, sourceID: String? = nil) {
         self.sourceID = sourceID.flatMap(Self.validReference)
         self.summary = String(summary.split(whereSeparator: \.isWhitespace).joined(separator: " ").prefix(120))
     }
