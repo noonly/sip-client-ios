@@ -281,6 +281,8 @@ final class VoiceCall: NSObject, ObservableObject {
     @Published private(set) var recentCalls: [RecentCall] = []
     @Published private(set) var unreadMissedCalls = 0
     @Published private(set) var isRegistered = false
+    private var sharedRoomRevision: Data?
+    private var reloadingSharedRooms = false
     private var registrationPaused = false
     private var unregisterTask: UIBackgroundTaskIdentifier = .invalid
     @Published private(set) var incoming = false
@@ -354,6 +356,8 @@ final class VoiceCall: NSObject, ObservableObject {
     func start(account: SIPAccount) async throws {
         prepareActivityLog(user: account.user, host: account.host, port: account.port)
         let factory = Factory.Instance
+        factory.dataDir = try ChatHistoryStore.prepareSDKDirectory().path + "/"
+        sharedRoomRevision = ChatHistoryStore.sdkRoomRevision()
         let core = try factory.createCore(configPath: nil, factoryConfigPath: nil, systemContext: nil)
         self.core = core
         configuration = account
@@ -590,7 +594,28 @@ final class VoiceCall: NSObject, ObservableObject {
 
     func setRegistrationPaused(_ paused: Bool) {
         registrationPaused = paused
-        updateRegistrationAvailability()
+        if !paused, !phase.active, let account = configuration,
+           sharedRoomRevision != ChatHistoryStore.sdkRoomRevision(), !reloadingSharedRooms {
+            reloadingSharedRooms = true
+            let previousRevision = sharedRoomRevision
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                defer { self.reloadingSharedRooms = false }
+                guard !self.registrationPaused, self.configuration?.identity == account.identity else { return }
+                self.stop()
+                do {
+                    try await self.start(account: account)
+                } catch {
+                    guard self.configuration?.identity == account.identity else { return }
+                    self.stop()
+                    self.configuration = account
+                    self.sharedRoomRevision = previousRevision
+                    self.logActivity("REGISTER state=Failed code=0 reason=SharedRoomReload")
+                }
+            }
+            return
+        }
+        if !reloadingSharedRooms { updateRegistrationAvailability() }
     }
 
     private func updateRegistrationAvailability() {

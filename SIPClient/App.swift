@@ -53,6 +53,10 @@ struct ExtensionApp: App {
                     model.publishPhotoShareSession()
                 }
             }
+            .task(id: scenePhase == .active ? model.account?.identity : nil) {
+                guard scenePhase == .active, model.account != nil else { return }
+                await model.refreshSDKShareReceipts()
+            }
             .onChange(of: model.account?.identity) { _, _ in
                 model.publishPhotoShareSession()
                 showSharedPhotos()
@@ -357,6 +361,26 @@ final class PhoneModel: ObservableObject {
             NotificationPreferences.receivedMessage(id: message.id, duringCall: voice.phase.active)
         }
         flushReceipts()
+    }
+
+    func refreshSDKShareReceipts() async {
+        guard let account else { return }
+        while !Task.isCancelled, self.account?.identity == account.identity {
+            let pending = history.filter { $0.incoming != true && $0.status == 202 && $0.shareAcceptedAtUnix != nil && $0.delivery != .read }
+                .map { ($0.id, $0.recipient) }
+            let identity = account.identity
+            let host = account.host
+            let updates = await Task.detached(priority: .utility) {
+                (try? ChatHistoryStore.sdkShareStatuses(account: identity, host: host, pending: pending)) ?? []
+            }.value
+            guard !Task.isCancelled, self.account?.identity == identity else { return }
+            for (id, recipient, state) in updates {
+                guard let message = history.first(where: { $0.id == id }),
+                      state > (message.delivery ?? .submitted) else { continue }
+                _ = applyReceipt(id: id.uuidString, state: state, from: recipient, account: account)
+            }
+            try? await Task.sleep(for: .seconds(2))
+        }
     }
 
     private func applyReceipt(id: String, state: DeliveryState, from sender: String, account: SIPAccount) -> Bool {

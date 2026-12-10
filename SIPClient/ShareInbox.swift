@@ -218,6 +218,7 @@ enum ShareInbox {
                                                   sentAt: job.createdAt, status: 0, attachment: attachment,
                                                   cpimID: id.uuidString),
                                             account: historyKey)
+            try ChatHistoryStore.recordSDKShare(id, account: account, recipient: recipient, body: body, sentAt: job.createdAt)
             try await session.sendSharedMessage(account, id: id, recipient: recipient, body: body, sentAt: job.createdAt)
             try history.markSharedMessageAccepted(id: id, account: historyKey)
             job.nextIndex += 1
