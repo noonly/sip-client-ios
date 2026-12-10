@@ -57,7 +57,10 @@ final class SIPClient {
     private var expectedID = ""
     private var expectedMethod = ""
     private var receivedIDs = Set<String>()
-    var onMessage: ((String, String, UUID?, String) -> Void)?
+    static let composingType = "application/im-iscomposing+xml"
+    var onMessage: ((String, String, String) -> Bool)?
+    private var requesting = false
+    private var lastComposing: [String: Date] = [:]
 
     init(account: SIPAccount) {
         self.account = account
@@ -102,6 +105,7 @@ final class SIPClient {
     }
 
     func register(expires: Int) async throws -> Int {
+        guard !localAddress.isEmpty else { throw SIPError.connection }
         let response = try await request("REGISTER", uri: account.registrar, target: account.identity,
                                          id: registrationID, expires: expires)
         let contact = response.header("Contact") ?? ""
@@ -110,10 +114,19 @@ final class SIPClient {
         return response.header("Expires").flatMap(Int.init) ?? expires
     }
 
-    func message(to user: String, body: String, contentType: String = "text/plain; charset=UTF-8", messageID: UUID? = nil) async throws -> Int {
+    func message(to user: String, body: String, contentType: String) async throws -> Int {
         let uri = "sip:\(user)@\(account.host)"
         return try await request("MESSAGE", uri: uri, target: uri, id: UUID().uuidString,
-                                 body: body, contentType: contentType, messageID: messageID).status
+                                 body: body, contentType: contentType).status
+    }
+
+    func compose(to user: String) async {
+        guard !requesting, Date.now.timeIntervalSince(lastComposing[user] ?? .distantPast) >= 5 else { return }
+        lastComposing[user] = .now
+        let body = """
+        <isComposing xmlns="urn:ietf:params:xml:ns:im-iscomposing"><state>active</state><refresh>10</refresh></isComposing>
+        """
+        _ = try? await message(to: user, body: body, contentType: Self.composingType)
     }
 
     func close() {
@@ -122,8 +135,10 @@ final class SIPClient {
     }
 
     private func request(_ method: String, uri: String, target: String, id: String,
-                         expires: Int? = nil, body: String = "", contentType: String = "text/plain; charset=UTF-8",
-                         messageID: UUID? = nil) async throws -> SIPResponse {
+                         expires: Int? = nil, body: String = "", contentType: String = "text/plain; charset=UTF-8") async throws -> SIPResponse {
+        while requesting { try await Task.sleep(for: .milliseconds(50)) }
+        requesting = true
+        defer { requesting = false }
         var auth: String?
         for attempt in 0...2 {
             sequence += 1
@@ -134,11 +149,10 @@ final class SIPClient {
                 "Call-ID: \(id)", "CSeq: \(sequence) \(method)"
             ]
             if let expires {
-                lines += ["Contact: <sip:\(account.user)@\(localAddress);transport=udp>", "Expires: \(expires)"]
+                lines += ["Contact: <sip:\(account.user)@\(localAddress);transport=udp>;methods=\"MESSAGE\"", "Expires: \(expires)"]
             } else {
                 lines.append("Content-Type: \(contentType)")
             }
-            if let messageID { lines.append("X-SIPClient-Message-ID: \(messageID.uuidString)") }
             if let auth { lines.append(auth) }
             lines += ["Content-Length: \(body.utf8.count)", "", body]
             let data = Data(lines.joined(separator: "\r\n").utf8)
@@ -191,7 +205,7 @@ final class SIPClient {
                     let words = headers.first?.split(separator: " ") ?? []
                     if words.count > 1, words[0] == "SIP/2.0", let status = Int(words[1]), status >= 200 {
                         let response = SIPResponse(status: status, headers: headers)
-                        if response.header("Call-ID") == self.expectedID,
+                        if (response.header("Call-ID") ?? response.header("i")) == self.expectedID,
                            response.header("CSeq")?.split(whereSeparator: \.isWhitespace) ==
                             [Substring(String(self.sequence)), Substring(self.expectedMethod)] {
                             self.finish(.success(response))
@@ -221,10 +235,10 @@ final class SIPClient {
         let content = Data(packet[separator.upperBound...].utf8)
         let type = (message.header("Content-Type") ?? message.header("c"))?
             .split(separator: ";").first?.trimmingCharacters(in: .whitespaces).lowercased()
-        let status: String
+        var status: String
         if content.count != length {
             status = "400 Bad Request"
-        } else if type == nil || !["text/plain", "message/cpim", "message/imdn+xml"].contains(type ?? "") {
+        } else if type == nil || ![CPIMMessage.type, Self.composingType].contains(type ?? "") {
             status = "415 Unsupported Media Type"
         } else {
             status = "200 OK"
@@ -232,10 +246,14 @@ final class SIPClient {
                let hostStart = from[sip.upperBound...].firstIndex(of: "@") {
                 let sender = String(from[sip.upperBound..<hostStart])
                 let number = sequence.split(whereSeparator: \.isWhitespace).first ?? ""
-                if SIPAccount.validUser(sender), receivedIDs.insert("\(id):\(number)").inserted {
-                    if receivedIDs.count > 4096 { receivedIDs = ["\(id):\(number)"] }
-                    let messageID = message.header("X-SIPClient-Message-ID").flatMap(UUID.init(uuidString:))
-                    onMessage?(sender, String(decoding: content, as: UTF8.self), messageID, type ?? "")
+                let key = "\(id):\(number)"
+                if SIPAccount.validUser(sender), !receivedIDs.contains(key) {
+                    if onMessage?(sender, String(decoding: content, as: UTF8.self), type ?? "") == true {
+                        if receivedIDs.count >= 4096 { receivedIDs.removeAll(keepingCapacity: true) }
+                        receivedIDs.insert(key)
+                    } else {
+                        status = "503 Service Unavailable"
+                    }
                 }
             }
         }
@@ -297,102 +315,6 @@ final class SIPClient {
         if let qop { pieces += ["qop=\(qop)", "nc=00000001"] }
         if qop != nil || algorithm.hasSuffix("-SESS") { pieces.append("cnonce=\(quote(cnonce))") }
         return (proxy ? "Proxy-Authorization: Digest " : "Authorization: Digest ") + pieces.joined(separator: ", ")
-    }
-}
-
-struct CPIMMessage {
-    static let type = "message/cpim"
-    static let notificationType = "message/imdn+xml"
-    private static let namespace = "<urn:ietf:params:imdn>"
-    private static let separator = "\r\n\r\n"
-
-    let id: String?
-    let sentAt: Date?
-    let replyReference: String?
-    let dispositions: Set<String>
-    let contentType: String
-    let body: String
-
-    init?(_ packet: String) {
-        guard let outer = packet.range(of: Self.separator),
-              let inner = packet[outer.upperBound...].range(of: Self.separator) else { return nil }
-        let headers = SIPResponse(status: 0, headers: packet[..<outer.lowerBound].components(separatedBy: "\r\n"))
-        let mime = SIPResponse(status: 0, headers: packet[outer.upperBound..<inner.lowerBound].components(separatedBy: "\r\n"))
-        guard let type = mime.header("Content-Type")?.split(separator: ";").first else { return nil }
-        contentType = type.trimmingCharacters(in: .whitespaces).lowercased()
-        body = String(packet[inner.upperBound...])
-        if let length = mime.header("Content-Length"),
-           Int(length) != body.utf8.count { return nil }
-
-        let prefix = headers.headers.lazy.compactMap { line -> String? in
-            guard line.lowercased().hasPrefix("ns:") else { return nil }
-            let parts = line.dropFirst(3).split(whereSeparator: \.isWhitespace)
-            return parts.count == 2 && parts[1] == Self.namespace ? String(parts[0]) + "." : nil
-        }.first ?? "imdn."
-        sentAt = headers.header("DateTime").flatMap {
-            (try? Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse($0))
-                ?? (try? Date.ISO8601FormatStyle().parse($0))
-        }
-        id = headers.header(prefix + "Message-ID")
-        let rcsPrefix = headers.headers.lazy.compactMap { line -> String? in
-            guard line.lowercased().hasPrefix("ns:") else { return nil }
-            let parts = line.dropFirst(3).split(whereSeparator: \.isWhitespace)
-            return parts.count == 2 && parts[1] == "<http://www.gsma.com>" ? String(parts[0]) + "." : nil
-        }.first
-        if let rcsPrefix, headers.header(rcsPrefix + "Reference-Type")?.lowercased() == "reply" {
-            replyReference = headers.header(rcsPrefix + "Reference-ID").flatMap(ChatQuote.validReference)
-        } else {
-            replyReference = nil
-        }
-
-        dispositions = Set((headers.header(prefix + "Disposition-Notification") ?? "")
-            .split(separator: ",")
-            .map { $0.trimmingCharacters(in: .whitespaces).lowercased() })
-    }
-
-    static func text(_ body: String, id: UUID, from: String, to: String,
-                     reply: (id: String, sender: String)? = nil) -> String {
-        var replyHeaders: [String] = []
-        if let reply, let reference = ChatQuote.validReference(reply.id) {
-            replyHeaders = [
-                "NS: rcs <http://www.gsma.com>",
-                "rcs.Reference-ID: \(reference)", "rcs.Reference-Type: Reply",
-                // Linphone exposes the reply through these CPIM fields after unwrapping the body.
-                "NS: linphone <tag:linphone.org,2020:params:groupchat>",
-                "linphone.Replying-To-Message-ID: \(reference)",
-                "linphone.Replying-To-Sender: \(reply.sender)"
-            ]
-        }
-        return encode(body, from: from, to: to, id: id, disposition: "positive-delivery, display",
-                      mime: "text/plain; charset=UTF-8", additionalHeaders: replyHeaders)
-    }
-
-    static func receipt(for id: String, displayed: Bool, from: String, to: String) -> String {
-        let display = displayed ? "display" : "delivery"
-        let state = displayed ? "displayed" : "delivered"
-        let safeID = id.replacingOccurrences(of: "&", with: "&amp;")
-            .replacingOccurrences(of: "<", with: "&lt;")
-            .replacingOccurrences(of: ">", with: "&gt;")
-        let date = Date.now.formatted(.iso8601)
-        let xml = """
-        <?xml version="1.0" encoding="UTF-8"?>
-        <imdn xmlns="urn:ietf:params:xml:ns:imdn"><message-id>\(safeID)</message-id><datetime>\(date)</datetime><\(display)-notification><status><\(state)/></status></\(display)-notification></imdn>
-        """
-        return encode(xml, from: from, to: to, id: UUID(), disposition: nil, mime: notificationType)
-    }
-
-    private static func encode(_ body: String, from: String, to: String, id: UUID,
-                               disposition: String?, mime: String, additionalHeaders: [String] = []) -> String {
-        var headers = [
-            "From: <\(from)>", "To: <\(to)>", "DateTime: \(Date.now.formatted(.iso8601))",
-            "NS: imdn \(namespace)", "imdn.Message-ID: \(id.uuidString)"
-        ]
-        if let disposition { headers.append("imdn.Disposition-Notification: \(disposition)") }
-        headers += additionalHeaders
-        headers += ["", "Content-Type: \(mime)"]
-        if disposition == nil { headers.append("Content-Disposition: notification") }
-        headers += ["Content-Length: \(body.utf8.count)", "", body]
-        return headers.joined(separator: "\r\n")
     }
 }
 

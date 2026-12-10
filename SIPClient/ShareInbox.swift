@@ -215,9 +215,10 @@ enum ShareInbox {
             let body = try attachment?.wireText(sentAt: job.createdAt) ?? text
             guard currentSession()?.key == snapshot.key else { throw CancellationError() }
             try history.insertSharedMessage(.init(id: id, recipient: recipient, text: text,
-                                                  sentAt: job.createdAt, status: 0, attachment: attachment),
+                                                  sentAt: job.createdAt, status: 0, attachment: attachment,
+                                                  cpimID: id.uuidString),
                                             account: historyKey)
-            try await session.sendSharedMessage(account, id: id, recipient: recipient, body: body)
+            try await session.sendSharedMessage(account, id: id, recipient: recipient, body: body, sentAt: job.createdAt)
             try history.markSharedMessageAccepted(id: id, account: historyKey)
             job.nextIndex += 1
             try saveJob(job, in: folder)

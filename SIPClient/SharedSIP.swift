@@ -52,28 +52,6 @@ enum AppLanguage: String, CaseIterable, Identifiable {
     }
 }
 
-struct TrackedMessage {
-    static let prefix = "SIPCLIENT-MESSAGE:"
-    let id: UUID
-    let text: String
-
-    var body: String { Self.prefix + id.uuidString + ":" + text }
-
-    init(id: UUID, text: String) {
-        self.id = id
-        self.text = text
-    }
-
-    init?(_ body: String) {
-        guard body.hasPrefix(Self.prefix) else { return nil }
-        let payload = body.dropFirst(Self.prefix.count)
-        let idLength = 36
-        guard payload.count > idLength, let id = UUID(uuidString: String(payload.prefix(idLength))),
-              payload.dropFirst(idLength).first == ":" else { return nil }
-        self.init(id: id, text: String(payload.dropFirst(idLength + 1)))
-    }
-}
-
 enum SavedSIPPassword {
     private static let service = "local.sip.extensionclient.credentials"
 
@@ -112,5 +90,102 @@ enum SavedSIPPassword {
         ]
         if let accessGroup { query[kSecAttrAccessGroup as String] = accessGroup }
         return query
+    }
+}
+
+struct CPIMMessage {
+    static let type = "message/cpim"
+    static let notificationType = "message/imdn+xml"
+    private static let namespace = "<urn:ietf:params:imdn>"
+    private static let separator = "\r\n\r\n"
+
+    private struct Headers {
+        let lines: [String]
+        func header(_ name: String) -> String? {
+            let prefix = name.lowercased() + ":"
+            return lines.first { $0.lowercased().hasPrefix(prefix) }
+                .map { $0.dropFirst(prefix.count).trimmingCharacters(in: .whitespaces) }
+        }
+    }
+
+    let id: String?
+    let sentAt: Date?
+    let replyReference: String?
+    let dispositions: Set<String>
+    let contentType: String
+    let body: String
+
+    init?(_ packet: String) {
+        guard let outer = packet.range(of: Self.separator),
+              let inner = packet[outer.upperBound...].range(of: Self.separator) else { return nil }
+        let headers = Headers(lines: packet[..<outer.lowerBound].components(separatedBy: "\r\n"))
+        let mime = Headers(lines: packet[outer.upperBound..<inner.lowerBound].components(separatedBy: "\r\n"))
+        guard let type = mime.header("Content-Type")?.split(separator: ";").first else { return nil }
+        contentType = type.trimmingCharacters(in: .whitespaces).lowercased()
+        body = String(packet[inner.upperBound...])
+        if let length = mime.header("Content-Length"),
+           Int(length) != body.utf8.count { return nil }
+
+        let prefix = headers.lines.lazy.compactMap { line -> String? in
+            guard line.lowercased().hasPrefix("ns:") else { return nil }
+            let parts = line.dropFirst(3).split(whereSeparator: \.isWhitespace)
+            return parts.count == 2 && parts[1] == Self.namespace ? String(parts[0]) + "." : nil
+        }.first ?? "imdn."
+        sentAt = headers.header("DateTime").flatMap {
+            (try? Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse($0))
+                ?? (try? Date.ISO8601FormatStyle().parse($0))
+        }
+        id = headers.header(prefix + "Message-ID")
+        let rcsPrefix = headers.lines.lazy.compactMap { line -> String? in
+            guard line.lowercased().hasPrefix("ns:") else { return nil }
+            let parts = line.dropFirst(3).split(whereSeparator: \.isWhitespace)
+            return parts.count == 2 && parts[1] == "<http://www.gsma.com>" ? String(parts[0]) + "." : nil
+        }.first
+        if let rcsPrefix, headers.header(rcsPrefix + "Reference-Type")?.lowercased() == "reply" {
+            replyReference = headers.header(rcsPrefix + "Reference-ID").flatMap(UUID.init(uuidString:))?.uuidString
+        } else {
+            replyReference = nil
+        }
+
+        dispositions = Set((headers.header(prefix + "Disposition-Notification") ?? "")
+            .split(separator: ",")
+            .map { $0.trimmingCharacters(in: .whitespaces).lowercased() })
+    }
+
+    static func text(_ body: String, id: UUID, from: String, to: String,
+                     sentAt: Date, reference: String?) -> String {
+        let replyHeaders = reference.map {
+            ["NS: rcs <http://www.gsma.com>", "rcs.Reference-ID: \($0)", "rcs.Reference-Type: Reply"]
+        } ?? []
+        return encode(body, from: from, to: to, id: id, sentAt: sentAt, disposition: "positive-delivery, display",
+                      mime: "text/plain; charset=UTF-8", additionalHeaders: replyHeaders)
+    }
+
+    static func receipt(for id: String, displayed: Bool, from: String, to: String) -> String {
+        let display = displayed ? "display" : "delivery"
+        let state = displayed ? "displayed" : "delivered"
+        let safeID = id.replacingOccurrences(of: "&", with: "&amp;")
+            .replacingOccurrences(of: "<", with: "&lt;")
+            .replacingOccurrences(of: ">", with: "&gt;")
+        let date = Date.now.formatted(.iso8601)
+        let xml = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <imdn xmlns="urn:ietf:params:xml:ns:imdn"><message-id>\(safeID)</message-id><datetime>\(date)</datetime><\(display)-notification><status><\(state)/></status></\(display)-notification></imdn>
+        """
+        return encode(xml, from: from, to: to, id: UUID(), sentAt: .now, disposition: nil, mime: notificationType)
+    }
+
+    private static func encode(_ body: String, from: String, to: String, id: UUID,
+                               sentAt: Date, disposition: String?, mime: String, additionalHeaders: [String] = []) -> String {
+        var headers = [
+            "From: <\(from)>", "To: <\(to)>", "DateTime: \(sentAt.formatted(.iso8601))",
+            "NS: imdn \(namespace)", "imdn.Message-ID: \(id.uuidString)"
+        ]
+        if let disposition { headers.append("imdn.Disposition-Notification: \(disposition)") }
+        headers += additionalHeaders
+        headers += ["", "Content-Type: \(mime)"]
+        if disposition == nil { headers.append("Content-Disposition: notification") }
+        headers += ["Content-Length: \(body.utf8.count)", "", body]
+        return headers.joined(separator: "\r\n")
     }
 }

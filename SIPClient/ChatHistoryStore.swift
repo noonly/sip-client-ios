@@ -38,21 +38,6 @@ struct ChatQuote: Codable, Equatable {
               id.utf8.allSatisfy({ (33...126).contains($0) }) else { return nil }
         return id
     }
-
-    static func decode(_ text: String) -> (quote: Self, reply: String)? {
-        guard text.hasPrefix("> ["), let split = text.range(of: "\n\n") else { return nil }
-        let header = text[text.index(text.startIndex, offsetBy: 3)..<split.lowerBound]
-        guard let bracket = header.range(of: "] "),
-              !header.contains(where: \.isNewline) else { return nil }
-        let address = header[..<bracket.lowerBound].split(separator: "|", maxSplits: 1)
-        guard let first = address.first else { return nil }
-        let sender = String(first)
-        let sourceID = address.count == 2 ? String(address[1]) : nil
-        let summary = String(header[bracket.upperBound...])
-        let reply = String(text[split.upperBound...])
-        guard SIPAccount.validUser(sender), !summary.isEmpty, summary.count <= 120, !reply.isEmpty else { return nil }
-        return (Self(sender: sender, summary: summary, sourceID: sourceID), reply)
-    }
 }
 
 struct OutgoingMessage: Codable, Identifiable, Equatable {
@@ -73,12 +58,8 @@ struct OutgoingMessage: Codable, Identifiable, Equatable {
     var quote: ChatQuote? = nil
 
     func matchesReference(_ id: String) -> Bool {
-        if [cpimID, transportID, remoteID?.uuidString, self.id.uuidString].contains(id) { return true }
-        let prefix = "https-share-"
-        guard id.hasPrefix(prefix), let uuid = UUID(uuidString: String(id.dropFirst(prefix.count))) else {
-            return false
-        }
-        return remoteID == uuid || self.id == uuid
+        guard let cpimID, let canonical = UUID(uuidString: cpimID) else { return false }
+        return canonical == UUID(uuidString: id)
     }
 
     var hasVisualPreview: Bool {
@@ -88,16 +69,12 @@ struct OutgoingMessage: Codable, Identifiable, Equatable {
     var isUnread: Bool { incoming == true && delivery == .received }
 
     var receiptDue: DeliveryState? {
-        guard incoming == true, remoteID != nil || cpimID != nil else { return nil }
+        guard incoming == true, cpimID != nil, let dispositions else { return nil }
         let state = delivery ?? .received
         let requested: DeliveryState
-        if let dispositions {
-            if state == .read, dispositions.contains("display") { requested = .read }
-            else if dispositions.contains("positive-delivery") { requested = .received }
-            else { return nil }
-        } else {
-            requested = state
-        }
+        if state == .read, dispositions.contains("display") { requested = .read }
+        else if dispositions.contains("positive-delivery") { requested = .received }
+        else { return nil }
         return requested > (acknowledged ?? .submitted) ? requested : nil
     }
 
