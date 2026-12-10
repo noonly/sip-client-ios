@@ -134,7 +134,7 @@ struct ChatHistoryStore {
     }
 
     func recentlySharedRecipients(account: String) throws -> [String] {
-        try withDatabase { db in
+        try withDatabase(readOnly: true) { db in
             try statement(db, """
                 SELECT recipient FROM messages
                 WHERE account = ?
@@ -230,13 +230,15 @@ struct ChatHistoryStore {
 
     private static let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
 
-    private func withDatabase<T>(_ body: (OpaquePointer) throws -> T) throws -> T {
+    private func withDatabase<T>(readOnly: Bool = false, _ body: (OpaquePointer) throws -> T) throws -> T {
         var connection: OpaquePointer?
-        let result = sqlite3_open_v2(databaseURL.path, &connection, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, nil)
+        let flags = readOnly ? SQLITE_OPEN_READONLY : SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE
+        let result = sqlite3_open_v2(databaseURL.path, &connection, flags, nil)
         defer { sqlite3_close(connection) }
         guard let connection else { throw Failure(message: "Unable to open chat history.") }
         try check(result, connection)
         try check(sqlite3_busy_timeout(connection, 3000), connection)
+        if readOnly { return try body(connection) }
         try execute(connection, "CREATE TABLE IF NOT EXISTS migrations(account TEXT PRIMARY KEY)")
         try execute(connection, """
             CREATE TABLE IF NOT EXISTS messages(

@@ -22,9 +22,7 @@ final class ShareViewController: UIViewController {
             }
         let fallbackText = items.compactMap { $0.attributedContentText?.string }
             .filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-        let snapshot = ShareInbox.currentSession()
-        let content = MediaShareForm(providers: providers, fallbackText: fallbackText, snapshot: snapshot,
-                                     recipients: snapshot?.recipientsByRecentShare() ?? []) { [weak self] in
+        let content = MediaShareForm(providers: providers, fallbackText: fallbackText) { [weak self] in
             self?.extensionContext?.completeRequest(returningItems: nil)
         }
         let host = UIHostingController(rootView: content)
@@ -44,9 +42,11 @@ final class ShareViewController: UIViewController {
 private struct MediaShareForm: View {
     let providers: [NSItemProvider]
     let fallbackText: [String]
-    let snapshot: ShareInbox.Session?
-    let recipients: [ShareInbox.Recipient]
     let close: () -> Void
+
+    @State private var snapshot: ShareInbox.Session?
+    @State private var recipients: [ShareInbox.Recipient] = []
+    @State private var loading = true
 
     @State private var number = ""
     @State private var selected: [String] = []
@@ -90,6 +90,8 @@ private struct MediaShareForm: View {
                             recipientRow(.init(number: number, name: number))
                         }
                     }
+                } else if loading {
+                    ProgressView()
                 } else {
                     Text("Open Crocodile Call and sign in before sharing.")
                 }
@@ -112,6 +114,23 @@ private struct MediaShareForm: View {
                               providers.count > 10 || (providers.isEmpty && fallbackText.isEmpty))
                 }
             }
+        }
+        .task {
+            guard loading else { return }
+            let initial = await Task.detached(priority: .userInitiated) {
+                ShareInbox.currentSession()
+            }.value
+            guard !Task.isCancelled else { return }
+            snapshot = initial
+            recipients = initial?.recipients ?? []
+            loading = false
+
+            guard let initial else { return }
+            let sorted = await Task.detached(priority: .utility) {
+                initial.recipientsByRecentShare()
+            }.value
+            guard !Task.isCancelled, selected.isEmpty, !sending else { return }
+            recipients = sorted
         }
     }
 
