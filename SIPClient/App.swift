@@ -4474,8 +4474,8 @@ private struct MessageBubble: View {
             .contextMenu {
                 if message.cpimID != nil {
                     Button(AppLanguage.text("引用"), systemImage: "quote.bubble", action: quoteMessage)
+                        .disabled(model.account == nil || message.summary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
-                    .disabled(model.account == nil || message.summary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 Button(AppLanguage.text("转发"), systemImage: "arrowshape.turn.up.right", action: forward)
                     .disabled(model.account == nil || model.sending)
                 if message.attachment == nil {
