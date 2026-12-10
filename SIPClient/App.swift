@@ -222,9 +222,9 @@ final class PhoneModel: ObservableObject {
             client = transport
             account = candidate
             history = loadHistory(key: historyKey(candidate))
-            transport.onMessage = { [weak self] sender, text, id, contentType, transportID, sentAt in
+            transport.onMessage = { [weak self] sender, text, id, contentType, transportID, sentAt, replyReference in
                 self?.receive(from: sender, text: text, id: id, contentType: contentType,
-                              transportID: transportID, transportSentAt: sentAt)
+                              transportID: transportID, transportSentAt: sentAt, replyReference: replyReference)
             }
             transport.onTyping = { [weak self] sender, typing in
                 if typing { self?.typingPeers.insert(sender) }
@@ -286,19 +286,24 @@ final class PhoneModel: ObservableObject {
             }
             let sentAt = Date.now
             let replyQuote = attachment == nil ? quote : nil
-            let body = try attachment?.wireText(sentAt: sentAt) ?? replyQuote?.wrapping(text) ?? text
+            let body = try attachment?.wireText(sentAt: sentAt) ?? text
+            let reference = replyQuote.flatMap { quote in
+                quote.sourceID.map { (id: $0, sender: "sip:\(quote.sender)@\(account.host)") }
+            }
+            if replyQuote != nil, reference == nil { throw SIPError.connection }
+            if replyQuote != nil, body.utf8.count > ShareInbox.maxTextBytes { throw SIPError.tooLong }
             let type = attachment?.kind.rawValue ?? "text"
             voice.logActivity("MESSAGE Outgoing id=\(id) type=\(type) from=\(account.user) to=\(recipient)")
             inFlight = (id, recipient, .submitted)
             defer { inFlight = nil }
             let cpim = CPIMMessage.text(body, id: id, from: account.identity,
-                                        to: "sip:\(recipient)@\(account.host)")
+                                        to: "sip:\(recipient)@\(account.host)", reply: reference)
             var transportID: String?
             let status: Int
             do {
                 status = try await client.message(to: recipient, body: cpim, contentType: CPIMMessage.type,
                                                   messageID: id) { transportID = $0 }
-            } catch SIPError.response(415) {
+            } catch SIPError.response(415) where replyQuote == nil {
                 let fallback = attachment == nil ? body : TrackedMessage(id: id, text: body).body
                 status = try await client.message(to: recipient, body: fallback, messageID: id) { transportID = $0 }
             }
@@ -317,7 +322,7 @@ final class PhoneModel: ObservableObject {
     }
 
     private func receive(from sender: String, text: String, id: UUID?, contentType: String, transportID: String,
-                         transportSentAt: Date?) {
+                         transportSentAt: Date?, replyReference: String?) {
         guard let account else { return }
         let cpim = contentType == CPIMMessage.type ? CPIMMessage(text) : nil
         let type = cpim?.contentType ?? contentType
@@ -350,13 +355,21 @@ final class PhoneModel: ObservableObject {
         let reply = decodedQuote.flatMap { entry in
             entry.quote.sender == sender || entry.quote.sender == account.user ? entry : nil
         }
+        let reference = (cpim?.replyReference ?? replyReference).flatMap(ChatQuote.validReference)
+        let standardQuote = reference.map { sourceID in
+            let original = history.first { item in
+                item.recipient == sender && item.matchesReference(sourceID)
+            }
+            return ChatQuote(sender: original?.incoming == false ? account.user : sender,
+                             summary: original?.summary ?? AppLanguage.text("找不到原消息"), sourceID: sourceID)
+        }
         let sentAt = attachment?.sentAtUnix.map(Date.init(timeIntervalSince1970:))
             ?? cpim?.sentAt ?? transportSentAt ?? .now
-        let message = OutgoingMessage(recipient: sender, text: reply?.reply ?? content, sentAt: sentAt, status: 200,
+        let message = OutgoingMessage(recipient: sender, text: reference == nil ? reply?.reply ?? content : content, sentAt: sentAt, status: 200,
                                       incoming: true, attachment: attachment,
                                       delivery: visibleConversation == sender ? .read : .received, remoteID: remoteID,
                                       transportID: transportID.isEmpty ? nil : transportID,
-                                      cpimID: cpimID, dispositions: cpim?.dispositions, quote: reply?.quote)
+                                      cpimID: cpimID, dispositions: cpim?.dispositions, quote: standardQuote ?? reply?.quote)
         let logID = message.cpimID ?? message.remoteID?.uuidString ?? message.transportID ?? message.id.uuidString
         let messageType = message.attachment?.kind.rawValue ?? "text"
         let state = message.delivery == .read ? "Read" : "Delivered"
@@ -1925,6 +1938,8 @@ struct Conversation: View {
     @State private var messageToForward: OutgoingMessage?
     @State private var draftQuote: ChatQuote?
     @State private var quoteJumpID: UUID?
+    @State private var showLatestShortcut = false
+    @State private var latestJumpRequest: UUID?
     @State private var quoteUnavailable = false
     @State private var messageToDelete: OutgoingMessage?
     @State private var gallery: ChatImageGallery.Selection?
@@ -1998,7 +2013,10 @@ struct Conversation: View {
                             let viewport = geometry.bounds(of: .scrollView)?.height ?? 0
                             return viewport > 0 && frame.maxY >= 0 && frame.maxY <= viewport + 2
                         } action: { visible in
-                            if visible { followingLatest = true }
+                            if visible {
+                                followingLatest = true
+                                showLatestShortcut = false
+                            }
                         }
                 }
                 .padding()
@@ -2036,6 +2054,28 @@ struct Conversation: View {
                 await Task.yield()
                 guard !Task.isCancelled, followingLatest else { return }
                 proxy.scrollTo(ScrollTarget.latest, anchor: .bottom)
+            }
+            .overlay(alignment: .bottomTrailing) {
+                if showLatestShortcut {
+                    Button {
+                        returnToLatestMessage()
+                    } label: {
+                        Image(systemName: "arrow.down")
+                            .font(.headline)
+                            .frame(width: 44, height: 44)
+                            .background(.regularMaterial, in: .circle)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(AppLanguage.text("返回最新消息"))
+                    .padding(12)
+                }
+            }
+            .task(id: latestJumpRequest) {
+                guard latestJumpRequest != nil else { return }
+                await Task.yield()
+                guard !Task.isCancelled else { return }
+                withAnimation { proxy.scrollTo(ScrollTarget.latest, anchor: .bottom) }
+                latestJumpRequest = nil
             }
             .task(id: quoteJumpID) {
                 guard let target = quoteJumpID, messages.contains(where: { $0.id == target }) else { return }
@@ -2436,8 +2476,7 @@ struct Conversation: View {
         }
         let exact = quote.sourceID.flatMap { source in
             conversation.firstIndex { item in
-                matchesSender(item) && [item.cpimID, item.transportID, item.remoteID?.uuidString,
-                                        item.id.uuidString].contains(source)
+                item.id != reply.id && item.matchesReference(source)
             }
         }
         let candidates = exact == nil ? conversation.indices.filter { index in
@@ -2454,6 +2493,14 @@ struct Conversation: View {
         oldestVisibleRow = nil
         messageLimit = max(messageLimit, index + Self.historyPageSize)
         quoteJumpID = conversation[index].id
+        showLatestShortcut = true
+    }
+
+    private func returnToLatestMessage() {
+        followingLatest = true
+        quoteJumpID = nil
+        showLatestShortcut = false
+        latestJumpRequest = UUID()
     }
 
     private func send() {
@@ -2467,6 +2514,7 @@ struct Conversation: View {
                 else {
                     if draft == original { draft = "" }
                     if draftQuote == quote { draftQuote = nil }
+                    if quote != nil { returnToLatestMessage() }
                 }
             }
         }

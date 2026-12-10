@@ -29,16 +29,14 @@ struct ChatQuote: Codable, Equatable {
 
     init(sender: String, summary: String, sourceID: String? = nil) {
         self.sender = sender
-        self.sourceID = sourceID.flatMap {
-            !$0.isEmpty && $0.utf8.count <= 128 && !$0.contains(where: { $0.isWhitespace || "|[]".contains($0) })
-                ? $0 : nil
-        }
+        self.sourceID = sourceID.flatMap(Self.validReference)
         self.summary = String(summary.split(whereSeparator: \.isWhitespace).joined(separator: " ").prefix(120))
     }
 
-    func wrapping(_ reply: String) -> String {
-        let address = sourceID.map { sender + "|" + $0 } ?? sender
-        return "> [\(address)] \(summary)\n\n\(reply)"
+    static func validReference(_ id: String) -> String? {
+        guard (1...128).contains(id.utf8.count),
+              id.utf8.allSatisfy({ (33...126).contains($0) }) else { return nil }
+        return id
     }
 
     static func decode(_ text: String) -> (quote: Self, reply: String)? {
@@ -73,6 +71,10 @@ struct OutgoingMessage: Codable, Identifiable, Equatable {
     var dispositions: Set<String>? = nil
     var shareAcceptedAtUnix: Double? = nil
     var quote: ChatQuote? = nil
+
+    func matchesReference(_ id: String) -> Bool {
+        [cpimID, transportID, remoteID?.uuidString, self.id.uuidString].contains(id)
+    }
 
     var hasVisualPreview: Bool {
         attachment?.kind == .image || attachment?.isVideo == true

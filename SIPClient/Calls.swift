@@ -288,7 +288,7 @@ final class VoiceCall: NSObject, ObservableObject {
     @Published private(set) var muted = false
     @Published private(set) var speaker = false
     @Published var error: String?
-    var onMessage: ((String, String, UUID?, String, String, Date?) -> Void)?
+    var onMessage: ((String, String, UUID?, String, String, Date?, String?) -> Void)?
     var onReceipt: ((String, UUID, DeliveryState) -> Void)?
     var onTyping: ((String, Bool) -> Void)?
     var onUnansweredIncoming: ((String, Bool, Duration) -> Void)?
@@ -652,7 +652,7 @@ final class VoiceCall: NSObject, ObservableObject {
         guard let core, let configuration, let sdkAccount else { throw SIPError.connection }
         let room = try chatRoom(for: user, core: core, configuration: configuration)
         let textCPIM = contentType == CPIMMessage.type ? CPIMMessage(body) : nil
-        let nativeCPIM = textCPIM?.contentType == "text/plain"
+        let nativeCPIM = textCPIM?.contentType == "text/plain" && textCPIM?.replyReference == nil
         let limit = contentType == CPIMMessage.type && !nativeCPIM ? 4096 : 1000
         guard (nativeCPIM ? textCPIM?.body.utf8.count ?? 0 : body.utf8.count) <= limit else {
             throw SIPError.tooLong
@@ -749,9 +749,9 @@ final class VoiceCall: NSObject, ObservableObject {
         let sdkDate = message.time > 0 ? Date(timeIntervalSince1970: TimeInterval(message.time)) : nil
         let sentAt = sipDate ?? sdkDate
         if let text = message.utf8Text {
-            onMessage?(sender, text, id, "text/plain", message.messageId, sentAt)
+            onMessage?(sender, text, id, "text/plain", message.messageId, sentAt, message.replyMessageId)
         } else if let content = message.contents.first, let text = content.utf8Text {
-            onMessage?(sender, text, id, "\(content.type)/\(content.subtype)", message.messageId, sentAt)
+            onMessage?(sender, text, id, "\(content.type)/\(content.subtype)", message.messageId, sentAt, message.replyMessageId)
         }
     }
 

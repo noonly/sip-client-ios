@@ -307,6 +307,7 @@ struct CPIMMessage {
 
     let id: String?
     let sentAt: Date?
+    let replyReference: String?
     let dispositions: Set<String>
     let contentType: String
     let body: String
@@ -332,14 +333,35 @@ struct CPIMMessage {
                 ?? (try? Date.ISO8601FormatStyle().parse($0))
         }
         id = headers.header(prefix + "Message-ID")
+        let rcsPrefix = headers.headers.lazy.compactMap { line -> String? in
+            guard line.lowercased().hasPrefix("ns:") else { return nil }
+            let parts = line.dropFirst(3).split(whereSeparator: \.isWhitespace)
+            return parts.count == 2 && parts[1] == "<http://www.gsma.com>" ? String(parts[0]) + "." : nil
+        }.first
+        if let rcsPrefix, headers.header(rcsPrefix + "Reference-Type")?.lowercased() == "reply" {
+            replyReference = headers.header(rcsPrefix + "Reference-ID").flatMap(ChatQuote.validReference)
+        } else {
+            replyReference = nil
+        }
+
         dispositions = Set((headers.header(prefix + "Disposition-Notification") ?? "")
             .split(separator: ",")
             .map { $0.trimmingCharacters(in: .whitespaces).lowercased() })
     }
 
-    static func text(_ body: String, id: UUID, from: String, to: String) -> String {
-        encode(body, from: from, to: to, id: id, disposition: "positive-delivery, display",
-               mime: "text/plain; charset=UTF-8")
+    static func text(_ body: String, id: UUID, from: String, to: String,
+                     reply: (id: String, sender: String)? = nil) -> String {
+        var replyHeaders: [String] = []
+        if let reply, let reference = ChatQuote.validReference(reply.id) {
+            replyHeaders = [
+                "NS: rcs <http://www.gsma.com>",
+                "rcs.Reference-ID: \(reference)", "rcs.Reference-Type: Reply",
+                // Linphone exposes the reply through these CPIM fields after unwrapping the body.
+                "Replying-To-Message-ID: \(reference)", "Replying-To-Sender: \(reply.sender)"
+            ]
+        }
+        return encode(body, from: from, to: to, id: id, disposition: "positive-delivery, display",
+                      mime: "text/plain; charset=UTF-8", additionalHeaders: replyHeaders)
     }
 
     static func receipt(for id: String, displayed: Bool, from: String, to: String) -> String {
@@ -357,12 +379,13 @@ struct CPIMMessage {
     }
 
     private static func encode(_ body: String, from: String, to: String, id: UUID,
-                               disposition: String?, mime: String) -> String {
+                               disposition: String?, mime: String, additionalHeaders: [String] = []) -> String {
         var headers = [
             "From: <\(from)>", "To: <\(to)>", "DateTime: \(Date.now.formatted(.iso8601))",
             "NS: imdn \(namespace)", "imdn.Message-ID: \(id.uuidString)"
         ]
         if let disposition { headers.append("imdn.Disposition-Notification: \(disposition)") }
+        headers += additionalHeaders
         headers += ["", "Content-Type: \(mime)"]
         if disposition == nil { headers.append("Content-Disposition: notification") }
         headers += ["Content-Length: \(body.utf8.count)", "", body]
