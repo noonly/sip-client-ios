@@ -289,6 +289,9 @@ final class PhoneModel: ObservableObject {
             let body = try attachment?.wireText(sentAt: sentAt) ?? text
             let reference = replyQuote?.sourceID
             if replyQuote != nil, reference == nil { throw SIPError.originalMessageUnavailable }
+            let source = reference.flatMap { id in
+                history.first { $0.recipient == recipient && $0.matchesReference(id) }
+            }
             let type = attachment?.kind.rawValue ?? "text"
             voice.logActivity("MESSAGE Outgoing id=\(id) type=\(type) from=\(account.user) to=\(recipient)")
             inFlight = (id, recipient, .submitted)
@@ -299,7 +302,17 @@ final class PhoneModel: ObservableObject {
             let status: Int
             do {
                 status = try await client.message(to: recipient, body: cpim, contentType: CPIMMessage.type,
-                                                  messageID: id, replyingTo: reference) { transportID = $0 }
+                                                  messageID: id, replyingTo: source, referenceID: reference) {
+                    transportID = $0
+                }
+            } catch SIPError.originalMessageUnavailable {
+                guard let replyQuote, let reference else { throw SIPError.originalMessageUnavailable }
+                let fallback = CPIMMessage.text(body, id: id, from: account.identity,
+                                                to: "sip:\(recipient)@\(account.host)",
+                                                reply: (reference, "sip:\(replyQuote.sender)@\(account.host)"))
+                status = try await client.message(to: recipient, body: fallback, contentType: CPIMMessage.type,
+                                                  messageID: id)
+                transportID = id.uuidString
             } catch SIPError.response(415) where replyQuote == nil {
                 let fallback = attachment == nil ? body : TrackedMessage(id: id, text: body).body
                 status = try await client.message(to: recipient, body: fallback, messageID: id) { transportID = $0 }
@@ -1968,8 +1981,8 @@ struct Conversation: View {
                             guard let account = model.account else { return }
                             draftQuote = ChatQuote(sender: message.incoming == true ? recipient : account.user,
                                                    summary: message.summary,
-                                                   sourceID: message.cpimID ?? message.remoteID?.uuidString
-                                                    ?? message.transportID ?? message.id.uuidString)
+                                                   sourceID: message.transportID ?? message.cpimID
+                                                    ?? message.remoteID?.uuidString ?? message.id.uuidString)
                             composerFocused = true
                         }, jumpToQuote: {
                             jumpToOriginal(of: message)

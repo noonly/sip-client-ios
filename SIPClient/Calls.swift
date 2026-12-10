@@ -648,7 +648,8 @@ final class VoiceCall: NSObject, ObservableObject {
     }
 
     func message(to user: String, body: String, contentType: String = "text/plain",
-                 messageID: UUID? = nil, replyingTo: String? = nil, onProtocolID: ((String) -> Void)? = nil) async throws -> Int {
+                 messageID: UUID? = nil, replyingTo: OutgoingMessage? = nil, referenceID: String? = nil,
+                 onProtocolID: ((String) -> Void)? = nil) async throws -> Int {
         guard let core, let configuration, let sdkAccount else { throw SIPError.connection }
         let room = try chatRoom(for: user, core: core, configuration: configuration)
         let textCPIM = contentType == CPIMMessage.type ? CPIMMessage(body) : nil
@@ -663,8 +664,10 @@ final class VoiceCall: NSObject, ObservableObject {
             sdkAccount.params = params
         }
         let chat: ChatMessage
-        if let replyingTo {
-            guard let original = room.findMessage(messageId: replyingTo) else { throw SIPError.originalMessageUnavailable }
+        if let referenceID {
+            guard let original = replyTarget(in: room, source: replyingTo, referenceID: referenceID) else {
+                throw SIPError.originalMessageUnavailable
+            }
             chat = try room.createReplyMessage(message: original)
         } else {
             chat = try room.createEmptyMessage()
@@ -713,6 +716,30 @@ final class VoiceCall: NSObject, ObservableObject {
                 }
             }
         }
+    }
+
+    private func replyTarget(in room: ChatRoom, source: OutgoingMessage?, referenceID: String) -> ChatMessage? {
+        let identifiers = [source?.transportID, source?.cpimID, source?.remoteID?.uuidString, referenceID]
+            .compactMap { $0 }
+        for id in identifiers {
+            if let message = outgoing.values.first(where: { $0.0.messageId == id })?.0 ?? room.findMessage(messageId: id) {
+                return message
+            }
+        }
+        guard let source else { return nil }
+        let sameDirection = source.incoming != true
+        let recent = room.getHistory(nbMessage: 200).filter { item in
+            guard item.isOutgoing == sameDirection else { return false }
+            if identifiers.contains(item.messageId) { return true }
+            guard let body = item.utf8Text, !item.messageId.isEmpty,
+                  abs(Double(item.time) - source.sentAt.timeIntervalSince1970) <= 3 else { return false }
+            let text = TrackedMessage(body)?.text ?? body
+            if let attachment = source.attachment {
+                return ChatAttachment.decode(text)?.url == attachment.url
+            }
+            return (ChatQuote.decode(text)?.reply ?? text) == source.text
+        }
+        return recent.count == 1 ? recent.first : nil
     }
 
     private func messageChanged(_ id: UUID, to user: String, state: ChatMessage.State, trackReceipts: Bool) {
