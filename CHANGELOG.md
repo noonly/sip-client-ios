@@ -1,5 +1,9 @@
 # 更新日志
 
+## 1.1.030 · 2026-12-11
+
+- Move emoji into the chat composer’s add menu and widen the message field.
+
 ## 1.1.029 · 2026-12-11
 
 - Measure history pages before inserting them into the reusable chat list and hold the visible message in place.

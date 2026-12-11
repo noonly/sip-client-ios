@@ -2137,20 +2137,15 @@ struct Conversation: View {
                                 choosingPhoto = true
                             }
                             Button(AppLanguage.text("文件"), systemImage: "doc") { importingFile = true }
+                            Button(showingEmoji ? AppLanguage.text("收起表情") : AppLanguage.text("选择表情"),
+                                   systemImage: showingEmoji ? "face.smiling.fill" : "face.smiling") {
+                                showingEmoji.toggle()
+                            }
                         } label: {
                             Image(systemName: "plus.circle").font(.title2).frame(width: 44, height: 44)
                         }
                         .accessibilityLabel(AppLanguage.text("添加附件"))
                         .disabled(model.sending || loadingMedia || startingRecorder || openingCamera)
-
-                        Button {
-                            showingEmoji.toggle()
-                        } label: {
-                            Image(systemName: showingEmoji ? "face.smiling.fill" : "face.smiling")
-                                .font(.title2)
-                                .frame(width: 44, height: 44)
-                        }
-                        .accessibilityLabel(showingEmoji ? AppLanguage.text("收起表情") : AppLanguage.text("选择表情"))
 
                         HStack(alignment: .bottom, spacing: 0) {
                             TextField(AppLanguage.text("输入消息"), text: $draft, axis: .vertical)
