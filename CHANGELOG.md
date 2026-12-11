@@ -1,5 +1,9 @@
 # 更新日志
 
+## 1.1.023 · 2026-12-11
+
+- Wait for scrolling and the top bounce to settle before prepending older messages, then restore the visible row without animation.
+
 ## 1.1.022 · 2026-12-10
 
 - Restore Linphone delivery and read listeners for pending outgoing messages, including HTTPS shares, after returning to the app or registering again.

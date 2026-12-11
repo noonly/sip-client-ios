@@ -1930,6 +1930,7 @@ struct Conversation: View {
     @State private var followingLatest = true
     @State private var latestMediaLayout: ChatMediaLayout?
     @State private var messageLimit = Self.historyPageSize
+    @State private var historyScrollIdle = true
     @State private var oldestVisibleRow: HistoryPageAnchor?
     @State private var pendingPageAnchor: HistoryPageAnchor?
 
@@ -1984,8 +1985,9 @@ struct Conversation: View {
         }, uniquingKeysWith: { first, _ in first })
         let quoteContacts = quoteReferences.isEmpty ? [:] : SIPContact.byRecipient(savedContacts, account: model.account)
         let latestMediaID = messages.last.flatMap { $0.hasVisualPreview ? $0.id : nil }
-        let shouldLoadOlder = quoteJumpID == nil && oldestVisibleRow != nil && oldestVisibleRow?.id == messages.first?.id
+        let pageAnchor = historyScrollIdle && quoteJumpID == nil && oldestVisibleRow?.id == messages.first?.id
             && pendingPageAnchor == nil && didAlignInitialMessages && !followingLatest && hasOlder
+            ? oldestVisibleRow : nil
         return ScrollViewReader { proxy in
             ScrollView {
                 if messages.isEmpty {
@@ -2057,6 +2059,9 @@ struct Conversation: View {
                 }
             }
             .chatInitialScrollAnchor()
+            .chatHistoryScrollPhase { idle in
+                historyScrollIdle = idle
+            }
             .scrollDismissesKeyboard(.interactively)
             .onGeometryChange(for: Bool.self) { geometry in
                 geometry.size.height > 0
@@ -2130,8 +2135,12 @@ struct Conversation: View {
                     quoteHighlight = nil
                 }
             }
-            .onChange(of: shouldLoadOlder) { _, reachedOldest in
-                guard reachedOldest, let anchor = oldestVisibleRow else { return }
+            .task(id: pageAnchor) {
+                guard let anchor = pageAnchor else { return }
+                // Let the top bounce settle before inserting rows and restoring the offset.
+                try? await Task.sleep(for: .milliseconds(120))
+                guard !Task.isCancelled, historyScrollIdle, oldestVisibleRow == anchor,
+                      pendingPageAnchor == nil, quoteJumpID == nil, !followingLatest else { return }
                 var transaction = Transaction()
                 transaction.disablesAnimations = true
                 withTransaction(transaction) {
@@ -5026,6 +5035,15 @@ private struct VoiceMessageLabel: View {
 }
 
 private extension View {
+    @ViewBuilder
+    func chatHistoryScrollPhase(_ onIdle: @escaping (Bool) -> Void) -> some View {
+        if #available(iOS 18.0, *) {
+            onScrollPhaseChange { _, phase in onIdle(phase == .idle) }
+        } else {
+            self
+        }
+    }
+
     @ViewBuilder
     func chatInitialScrollAnchor() -> some View {
         if #available(iOS 18.0, *) {
