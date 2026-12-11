@@ -1,6 +1,5 @@
 import AVFoundation
 import CryptoKit
-import ImageIO
 import PhotosUI
 import SwiftUI
 import UniformTypeIdentifiers
@@ -31,7 +30,6 @@ struct ChatAttachment: Codable, Equatable {
     let url: URL
     var duration: Double? = nil
     var sentAtUnix: Double? = nil
-    var imageRatio: Double? = nil
 
     var isVideo: Bool { kind == .file && ShareInbox.isVideo(named: name) }
 
@@ -43,29 +41,12 @@ struct ChatAttachment: Codable, Equatable {
         let name: String
         var duration: Double? = nil
         var sentAtUnix: Double? = nil
-        var imageRatio: Double? = nil
     }
 
     func wireText(sentAt: Date? = nil) throws -> String {
         let wire = Wire(id: url.lastPathComponent, kind: kind, name: name, duration: duration,
-                        sentAtUnix: kind == .image ? sentAt?.timeIntervalSince1970 : nil,
-                        imageRatio: kind == .image ? imageRatio : nil)
+                        sentAtUnix: kind == .image ? sentAt?.timeIntervalSince1970 : nil)
         return Self.prefix + (try JSONEncoder().encode(wire)).base64EncodedString()
-    }
-
-    static func validImageRatio(_ ratio: Double?) -> Double? {
-        guard let ratio, (0.01...100).contains(ratio) else { return nil }
-        return ratio
-    }
-
-    fileprivate static func imageRatio(for data: Data) -> Double? {
-        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
-              let values = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
-              let width = values[kCGImagePropertyPixelWidth] as? Double, width > 0,
-              let height = values[kCGImagePropertyPixelHeight] as? Double, height > 0 else { return nil }
-        let orientation = values[kCGImagePropertyOrientation] as? Int ?? 1
-        let ratio = (5...8).contains(orientation) ? height / width : width / height
-        return validImageRatio((ratio * 10_000).rounded() / 10_000)
     }
 
     func fileAt(_ base: URL) -> URL? {
@@ -88,7 +69,7 @@ struct ChatAttachment: Codable, Equatable {
                         duration: wire.duration.flatMap { $0.isFinite && $0 > 0 && $0 <= 86400 ? $0 : nil },
                         sentAtUnix: wire.sentAtUnix.flatMap {
                             $0.isFinite && $0 > 0 && $0 <= Date.now.timeIntervalSince1970 + 300 ? $0 : nil
-                        }, imageRatio: wire.kind == .image ? Self.validImageRatio(wire.imageRatio) : nil)
+                        })
         }
         return try? JSONDecoder().decode(Self.self, from: data)
     }
@@ -138,14 +119,10 @@ struct AttachmentService {
         if status == 413 { throw AttachmentError.size }
         guard status == 201, let id = String(data: result, encoding: .utf8),
               ChatAttachment.validID(id) else { throw AttachmentError.upload }
-        var attachment: ChatAttachment
-        if retainLocalCopy {
-            attachment = try saveOutgoing(id: id, name: name, kind: kind, data: data)
-        } else {
-            attachment = ChatAttachment(kind: kind, name: name, url: Self.base.appendingPathComponent("files").appendingPathComponent(id))
+        if !retainLocalCopy {
+            return ChatAttachment(kind: kind, name: name, url: Self.base.appendingPathComponent("files").appendingPathComponent(id))
         }
-        if kind == .image { attachment.imageRatio = ChatAttachment.imageRatio(for: data) }
-        return attachment
+        return try saveOutgoing(id: id, name: name, kind: kind, data: data)
     }
 
     func uploadVideo(_ file: URL, name: String, recipient: String,

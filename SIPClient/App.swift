@@ -110,6 +110,8 @@ final class PhoneModel: ObservableObject {
     private var processingSharedPhotos = false
     @Published private(set) var connecting = false
     @Published private(set) var history: [OutgoingMessage] = []
+    @Published private(set) var preparingIncomingPhotos: Set<UUID> = []
+    @Published private(set) var failedIncomingPhotos: Set<UUID> = []
     @Published private(set) var attachmentCacheRevision = 0
     @Published private(set) var typingPeers = Set<String>()
 
@@ -350,6 +352,7 @@ final class PhoneModel: ObservableObject {
                                       delivery: visibleConversation == sender ? .read : .received,
                                       remoteID: localID, cpimID: wireID, dispositions: cpim?.dispositions,
                                       quote: standardQuote)
+        if attachment?.kind == .image { prepareIncomingPhoto(message) }
         save(message, for: account)
         let logID = wireID ?? message.id.uuidString
         let messageType = message.attachment?.kind.rawValue ?? "text"
@@ -359,6 +362,38 @@ final class PhoneModel: ObservableObject {
             NotificationPreferences.receivedMessage(id: message.id, duringCall: voice.phase.active)
         }
         flushReceipts()
+    }
+
+    func prepareIncomingPhoto(_ message: OutgoingMessage) {
+        guard let attachment = message.attachment, attachment.kind == .image,
+              let account, let service = attachmentService,
+              preparingIncomingPhotos.insert(message.id).inserted else { return }
+        failedIncomingPhotos.remove(message.id)
+        Task {
+            defer { preparingIncomingPhotos.remove(message.id) }
+            let key = attachment.url.lastPathComponent
+            do {
+                let image: UIImage
+                if let stored = ChatImageThumbnails.image(for: key) {
+                    image = stored
+                } else {
+                    let file = try await service.file(attachment, outgoing: false)
+                    guard let decoded = await Task.detached(priority: .utility, operation: {
+                        chatPhotoImage(file, maxPixels: 660)
+                    }).value else { throw AttachmentError.download }
+                    image = decoded
+                }
+                guard self.account?.identity == account.identity,
+                      history.contains(where: { $0.id == message.id }) else { return }
+                try? ChatImageThumbnails.save(image, for: key)
+                MessageBubble.storeThumbnail(image, for: message.id, account: account)
+            } catch {
+                if self.account?.identity == account.identity,
+                   history.contains(where: { $0.id == message.id }) {
+                    failedIncomingPhotos.insert(message.id)
+                }
+            }
+        }
     }
 
     func restoreReceiptListeners() {
@@ -1966,11 +2001,12 @@ struct Conversation: View {
             return (id, message)
         }, uniquingKeysWith: { first, _ in first })
         let quoteContacts = quoteReferences.isEmpty ? [:] : SIPContact.byRecipient(savedContacts, account: model.account)
-        let rows = messages.map { message in
+        let rows = messages.filter { !model.preparingIncomingPhotos.contains($0.id) }.map { message in
             let quoteSource = message.quote?.sourceID.flatMap { quoteSources[$0] }
             return ConversationRow(message: message, quoteSource: quoteSource,
                                    quoteSender: quotedSender(for: quoteSource, contacts: quoteContacts),
-                                   highlighted: quoteHighlight?.messageID == message.id)
+                                   highlighted: quoteHighlight?.messageID == message.id,
+                                   photoFailed: model.failedIncomingPhotos.contains(message.id))
         }
         return Group {
             if rows.isEmpty {
@@ -1980,25 +2016,37 @@ struct Conversation: View {
                                  imageSize: { imageSize(for: $0) }, reachedLatest: {
                     showLatestShortcut = false
                 }) { row, size in
-                    MessageBubble(model: model, message: row.message, playback: voicePlayback,
-                                  quoteSource: row.quoteSource, quoteSender: row.quoteSender,
-                                  imageDisplaySize: size, preview: $attachmentPreview, quoteMessage: {
-                        guard model.account != nil, let id = row.message.cpimID else { return }
-                        draftQuote = ChatQuote(summary: row.message.summary, sourceID: id)
-                        composerFocused = true
-                    }, jumpToQuote: {
-                        jumpToOriginal(of: row.message)
-                    }, forward: {
-                        messageToForward = row.message
-                    }, delete: {
-                        messageToDelete = row.message
-                    }) { thumbnail in
-                        let galleryMedia = model.history.filter { $0.recipient == recipient && $0.hasVisualPreview }
-                        setGallery(ChatImageGallery.Selection(id: row.message.id, media: Array(galleryMedia.reversed()),
-                                                              thumbnail: thumbnail))
+                    if row.photoFailed {
+                        Button {
+                            model.prepareIncomingPhoto(row.message)
+                        } label: {
+                            Label(row.message.attachment?.name ?? AppLanguage.text("图片"), systemImage: "arrow.clockwise")
+                                .lineLimit(1)
+                                .padding(12)
+                        }
+                        .buttonStyle(.plain)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    } else {
+                        MessageBubble(model: model, message: row.message, playback: voicePlayback,
+                                      quoteSource: row.quoteSource, quoteSender: row.quoteSender,
+                                      imageDisplaySize: size, preview: $attachmentPreview, quoteMessage: {
+                            guard model.account != nil, let id = row.message.cpimID else { return }
+                            draftQuote = ChatQuote(summary: row.message.summary, sourceID: id)
+                            composerFocused = true
+                        }, jumpToQuote: {
+                            jumpToOriginal(of: row.message)
+                        }, forward: {
+                            messageToForward = row.message
+                        }, delete: {
+                            messageToDelete = row.message
+                        }) { thumbnail in
+                            let galleryMedia = model.history.filter { $0.recipient == recipient && $0.hasVisualPreview }
+                            setGallery(ChatImageGallery.Selection(id: row.message.id, media: Array(galleryMedia.reversed()),
+                                                                  thumbnail: thumbnail))
+                        }
+                        .background(Color.accentColor.opacity(row.highlighted ? 0.24 : 0),
+                                    in: RoundedRectangle(cornerRadius: 12))
                     }
-                    .background(Color.accentColor.opacity(row.highlighted ? 0.24 : 0),
-                                in: RoundedRectangle(cornerRadius: 12))
                 }
             }
         }
@@ -2389,14 +2437,11 @@ struct Conversation: View {
 
     private func imageSize(for message: OutgoingMessage) -> CGSize? {
         guard let attachment = message.attachment, attachment.kind == .image else { return nil }
-        if let ratio = ChatAttachment.validImageRatio(attachment.imageRatio) {
-            return ChatImageThumbnails.displaySize(for: CGSize(width: ratio, height: 1))
-        }
         let cachedSize = MessageBubble.cachedThumbnail(for: message.id, account: model.account)?.size
             ?? ChatImageThumbnails.dimensions(for: attachment.url.lastPathComponent)
         let localFile = try? model.attachmentService?.localFile(attachment, outgoing: message.incoming != true)
         return (cachedSize ?? localFile.flatMap(ChatImageThumbnails.dimensions(at:)))
-            .flatMap(ChatImageThumbnails.displaySize(for:)) ?? CGSize(width: 220, height: 165)
+            .flatMap(ChatImageThumbnails.displaySize(for:))
     }
 
     private func returnToLatestMessage() {
@@ -4437,6 +4482,12 @@ private struct MessageBubble: View {
     static func clearThumbnailCache() {
         thumbnailCache.removeAllObjects()
         documentTextCache.removeAllObjects()
+    }
+
+    static func storeThumbnail(_ image: UIImage, for id: UUID, account: SIPAccount) {
+        guard let pixels = image.cgImage else { return }
+        thumbnailCache.setObject(image, forKey: thumbnailKey(for: id, account: account),
+                                 cost: pixels.bytesPerRow * pixels.height)
     }
 
     static func cachedThumbnail(for id: UUID, account: SIPAccount?) -> UIImage? {

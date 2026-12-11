@@ -6,11 +6,12 @@ struct ConversationRow: Equatable, Identifiable {
     let quoteSource: OutgoingMessage?
     let quoteSender: String?
     let highlighted: Bool
+    let photoFailed: Bool
 
     var id: UUID { message.id }
 
     func hasSameHeight(as other: Self) -> Bool {
-        message.text == other.message.text && message.attachment == other.message.attachment
+        photoFailed == other.photoFailed && message.text == other.message.text && message.attachment == other.message.attachment
             && message.quote == other.message.quote && quoteSource?.attachment == other.quoteSource?.attachment
             && quoteSource?.summary == other.quoteSource?.summary && quoteSender == other.quoteSender
     }
@@ -213,7 +214,8 @@ final class ConversationListController: UIViewController, UICollectionViewDataSo
         let anchor = firstVisibleAnchor()
         let request = request.flatMap { $0.id == completedRequest ? nil : $0 }
         let first = displayed.first.flatMap { row in source.firstIndex { $0.id == row.id } }
-        var start = first ?? max(0, source.count - Self.pageSize)
+        let latestPageStart = max(0, source.count - Self.pageSize)
+        var start = min(first ?? latestPageStart, latestPageStart)
         if loadOlder { start = max(0, start - Self.pageSize) }
         if let request, case .message(let id) = request.destination,
            let index = source.firstIndex(where: { $0.id == id }) {

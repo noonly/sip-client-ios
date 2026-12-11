@@ -1,8 +1,9 @@
 # 更新日志
 
-## 1.1.032 · 2026-12-12
+## 1.1.033 · 2026-12-12
 
-- Include image aspect ratios in attachment messages and keep image row heights stable while thumbnails load.
+- Show newly received photos after preparing their thumbnail and row dimensions. Show a retry action if preparation fails.
+- Revert aspect ratio metadata in the attachment message format.
 
 ## 1.1.031 · 2026-12-12
 
