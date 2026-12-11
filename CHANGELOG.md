@@ -1,5 +1,9 @@
 # 更新日志
 
+## 1.1.028 · 2026-12-11
+
+- Render the conversation in one lazy list so older rows appear during scrolling without inserting pages or correcting the scroll position.
+
 ## 1.1.027 · 2026-12-11
 
 - Restore the native message context menu and translucent chat navigation bar.

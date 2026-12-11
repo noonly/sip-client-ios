@@ -1929,62 +1929,6 @@ struct Conversation: View {
     @State private var didAlignInitialMessages = false
     @State private var followingLatest = true
     @State private var latestMediaLayout: ChatMediaLayout?
-    @State private var messageLimit = Self.historyPageSize
-    @State private var historyScrollIdle = true
-    @State private var oldestVisibleRow: UUID?
-    @State private var pendingPageAnchor: UUID?
-
-    @available(iOS 18.0, *)
-    private struct HistoryPaging: ViewModifier {
-        let anchor: UUID?
-        let loadPage: (UUID) -> Bool
-        @State private var position = ScrollPosition(idType: UUID.self)
-
-        func body(content: Content) -> some View {
-            content
-                .scrollPosition($position, anchor: .top)
-                .task(id: anchor) {
-                    guard let anchor else { return }
-                    try? await Task.sleep(for: .milliseconds(120))
-                    guard !Task.isCancelled else { return }
-                    var transaction = Transaction()
-                    transaction.disablesAnimations = true
-                    withTransaction(transaction) {
-                        if loadPage(anchor) {
-                            position.scrollTo(id: anchor, anchor: .top)
-                        }
-                    }
-                }
-        }
-    }
-
-    @ViewBuilder
-    private func historyPaging<Content: View>(_ content: Content, anchor: UUID?) -> some View {
-        if #available(iOS 18.0, *) {
-            content.modifier(HistoryPaging(anchor: anchor, loadPage: loadOlderPage))
-        } else {
-            content.task(id: anchor) {
-                guard let anchor else { return }
-                try? await Task.sleep(for: .milliseconds(120))
-                guard !Task.isCancelled else { return }
-                var transaction = Transaction()
-                transaction.disablesAnimations = true
-                withTransaction(transaction) {
-                    if loadOlderPage(anchor) { pendingPageAnchor = anchor }
-                }
-            }
-        }
-    }
-
-    private func loadOlderPage(_ anchor: UUID) -> Bool {
-        guard historyScrollIdle, oldestVisibleRow == anchor, pendingPageAnchor == nil,
-              quoteJumpID == nil, latestJumpRequest == nil, !followingLatest else { return false }
-        oldestVisibleRow = nil
-        messageLimit += Self.historyPageSize
-        return true
-    }
-
-    private static let historyPageSize = 30
     private enum ScrollTarget: Hashable { case latest }
     @State private var showingEmoji = false
     @State private var importingFile = false
@@ -2018,9 +1962,8 @@ struct Conversation: View {
 
     var body: some View {
         let newest = model.history.lazy.filter { $0.recipient == recipient }
-        let window = Array(newest.prefix(messageLimit + 1))
-        let hasOlder = window.count > messageLimit
-        let messages = Array(window.prefix(messageLimit).reversed())
+        // Give rows stable positions in one lazy stack. Older message views enter as needed.
+        let messages = Array(newest.reversed())
         let quoteReferences = Set((messages.compactMap { $0.quote?.sourceID } + [draftQuote?.sourceID].compactMap { $0 })
             .compactMap(ChatQuote.validReference))
         let quoteSources = quoteReferences.isEmpty ? [:] : Dictionary(newest.compactMap { message -> (String, OutgoingMessage)? in
@@ -2030,12 +1973,8 @@ struct Conversation: View {
         }, uniquingKeysWith: { first, _ in first })
         let quoteContacts = quoteReferences.isEmpty ? [:] : SIPContact.byRecipient(savedContacts, account: model.account)
         let latestMediaID = messages.last.flatMap { $0.hasVisualPreview ? $0.id : nil }
-        let pageAnchor = historyScrollIdle && quoteJumpID == nil && latestJumpRequest == nil
-            && oldestVisibleRow == messages.first?.id
-            && pendingPageAnchor == nil && didAlignInitialMessages && !followingLatest && hasOlder
-            ? oldestVisibleRow : nil
         return ScrollViewReader { proxy in
-            historyPaging(ScrollView {
+            ScrollView {
                 if messages.isEmpty {
                     ContentUnavailableView(AppLanguage.text("暂无聊天记录"), systemImage: "message")
                 }
@@ -2066,19 +2005,11 @@ struct Conversation: View {
                         bubble
                             .background(Color.accentColor.opacity(quoteHighlight?.messageID == message.id ? 0.24 : 0),
                                         in: RoundedRectangle(cornerRadius: 12))
-                            .id(message.id).onGeometryChange(for: ChatMediaLayout?.self) { geometry in
+                            .onGeometryChange(for: ChatMediaLayout?.self) { geometry in
                             guard message.id == latestMediaID else { return nil }
                             return ChatMediaLayout(id: message.id, height: geometry.size.height)
                         } action: { layout in
                             if let layout { latestMediaLayout = layout }
-                        }
-                        .onGeometryChange(for: UUID?.self) { geometry in
-                            guard hasOlder, message.id == messages.first?.id else { return nil }
-                            // Align to the actual top edge before loading, so the same row stays in place.
-                            let frame = geometry.frame(in: .scrollView)
-                            return abs(frame.minY) <= 1.5 ? message.id : nil
-                        } action: { anchor in
-                            if anchor != nil || oldestVisibleRow == message.id { oldestVisibleRow = anchor }
                         }
                     }
                     Color.clear.frame(height: 1)
@@ -2094,7 +2025,6 @@ struct Conversation: View {
                             }
                         }
                 }
-                .scrollTargetLayout()
                 .padding(.horizontal)
                 .padding(.bottom)
                 .background {
@@ -2102,11 +2032,8 @@ struct Conversation: View {
                                   mediaLayout: latestMediaLayout?.id == latestMediaID ? latestMediaLayout : nil)
                         .allowsHitTesting(false)
                 }
-            }, anchor: pageAnchor)
-            .chatInitialScrollAnchor()
-            .chatHistoryScrollPhase { idle in
-                historyScrollIdle = idle
             }
+            .chatInitialScrollAnchor()
             .scrollDismissesKeyboard(.interactively)
             .onGeometryChange(for: Bool.self) { geometry in
                 geometry.size.height > 0
@@ -2180,23 +2107,9 @@ struct Conversation: View {
                     quoteHighlight = nil
                 }
             }
-            .onChange(of: messages.first?.id) { _, _ in
-                guard let anchor = pendingPageAnchor else { return }
-                var transaction = Transaction()
-                transaction.disablesAnimations = true
-                withTransaction(transaction) {
-                    proxy.scrollTo(anchor, anchor: .top)
-                    pendingPageAnchor = nil
-                }
-            }
-            .onChange(of: messages.last?.id) { previous, id in
+            .onChange(of: messages.last?.id) { _, id in
                 guard id != nil else { return }
-                if messages.last?.incoming != true {
-                    followingLatest = true
-                } else if !followingLatest, let previous,
-                          let index = messages.firstIndex(where: { $0.id == previous }) {
-                    messageLimit += messages.distance(from: index, to: messages.index(before: messages.endIndex))
-                }
+                if messages.last?.incoming != true { followingLatest = true }
                 if followingLatest, latestJumpRequest == nil {
                     withAnimation { proxy.scrollTo(ScrollTarget.latest, anchor: .bottom) }
                 }
@@ -2567,24 +2480,20 @@ struct Conversation: View {
 
     private func jumpToOriginal(of reply: OutgoingMessage) {
         guard let source = reply.quote?.sourceID else { return }
-        let conversation = model.history.filter { $0.recipient == recipient }
-        guard let index = conversation.firstIndex(where: { $0.id != reply.id && $0.matchesReference(source) }) else {
+        guard let original = model.history.first(where: {
+            $0.recipient == recipient && $0.id != reply.id && $0.matchesReference(source)
+        }) else {
             quoteUnavailable = true
             return
         }
         followingLatest = false
-        pendingPageAnchor = nil
-        oldestVisibleRow = nil
-        messageLimit = max(messageLimit, index + Self.historyPageSize)
-        quoteJumpID = conversation[index].id
+        quoteJumpID = original.id
         showLatestShortcut = true
     }
 
     private func returnToLatestMessage() {
         followingLatest = true
         quoteJumpID = nil
-        pendingPageAnchor = nil
-        oldestVisibleRow = nil
         latestJumpRequest = UUID()
     }
 
@@ -5068,15 +4977,6 @@ private struct VoiceMessageLabel: View {
 }
 
 private extension View {
-    @ViewBuilder
-    func chatHistoryScrollPhase(_ onIdle: @escaping (Bool) -> Void) -> some View {
-        if #available(iOS 18.0, *) {
-            onScrollPhaseChange { _, phase in onIdle(phase == .idle) }
-        } else {
-            self
-        }
-    }
-
     @ViewBuilder
     func chatInitialScrollAnchor() -> some View {
         if #available(iOS 18.0, *) {
