@@ -3,6 +3,7 @@ import ImageIO
 import Photos
 import PhotosUI
 import QuickLook
+import QuickLookThumbnailing
 import SwiftUI
 import UniformTypeIdentifiers
 import UIKit
@@ -33,11 +34,20 @@ struct ExtensionApp: App {
                 }
             }
             .environment(\.locale, language.locale)
+            .onChange(of: scenePhase, initial: true) { _, phase in
+                if phase == .background {
+                    model.setRegistrationPaused(true)
+                } else if phase == .active {
+                    model.setRegistrationPaused(false)
+                }
+            }
             .task(id: scenePhase) {
                 if scenePhase == .active {
                     model.publishPhotoShareSession()
                     await model.restoreLogin()
+                    model.reloadSharedHistory()
                     model.importSharedSends()
+                    model.restoreReceiptListeners()
                     showSharedPhotos()
                     await model.processSharedPhotoQueue()
                 } else {
@@ -55,7 +65,10 @@ struct ExtensionApp: App {
                 }) { showingImportedPhotos = false }
             }
             .onReceive(model.voice.$isRegistered) { registered in
-                if registered, scenePhase == .active { Task { await model.processSharedPhotoQueue() } }
+                if registered, scenePhase == .active {
+                    model.messageRegistrationDidResume()
+                    Task { await model.processSharedPhotoQueue() }
+                }
             }
             .onReceive(model.voice.$unreadMissedCalls) { unreadMissedCalls = $0 }
             .task(id: badge) { await badge.apply() }
@@ -88,88 +101,6 @@ private struct IconBadgeUpdate: Equatable {
     }
 }
 
-enum DeliveryState: Int, Codable, Comparable {
-    case submitted, received, read
-
-    static func < (lhs: Self, rhs: Self) -> Bool { lhs.rawValue < rhs.rawValue }
-
-    var symbol: String {
-        switch self {
-        case .submitted, .received: "envelope"
-        case .read: "envelope.open"
-        }
-    }
-
-    var label: String {
-        switch self {
-        case .submitted: AppLanguage.text("已投送")
-        case .received: AppLanguage.text("已接收")
-        case .read: AppLanguage.text("已读")
-        }
-    }
-}
-
-private struct MessageReceipt {
-    static let prefix = "SIPCLIENT-RECEIPT:"
-    let id: UUID
-    let state: DeliveryState
-
-    var body: String { Self.prefix + id.uuidString + ":" + String(state.rawValue) }
-
-    init(id: UUID, state: DeliveryState) {
-        self.id = id
-        self.state = state
-    }
-
-    init?(_ body: String) {
-        guard body.hasPrefix(Self.prefix) else { return nil }
-        let fields = body.dropFirst(Self.prefix.count).split(separator: ":")
-        guard fields.count == 2, let id = UUID(uuidString: String(fields[0])),
-              let value = Int(fields[1]), let state = DeliveryState(rawValue: value),
-              state > .submitted else { return nil }
-        self.init(id: id, state: state)
-    }
-}
-
-struct OutgoingMessage: Codable, Identifiable {
-    var id = UUID()
-    let recipient: String
-    let text: String
-    let sentAt: Date
-    let status: Int
-    var incoming: Bool? = nil
-    var attachment: ChatAttachment? = nil
-    var delivery: DeliveryState? = nil
-    var remoteID: UUID? = nil
-    var transportID: String? = nil
-    var acknowledged: DeliveryState? = nil
-    var cpimID: String? = nil
-    var dispositions: Set<String>? = nil
-
-    var isUnread: Bool { incoming == true && delivery == .received }
-
-    var receiptDue: DeliveryState? {
-        guard incoming == true, remoteID != nil || cpimID != nil else { return nil }
-        let state = delivery ?? .received
-        let requested: DeliveryState
-        if let dispositions {
-            if state == .read, dispositions.contains("display") { requested = .read }
-            else if dispositions.contains("positive-delivery") { requested = .received }
-            else { return nil }
-        } else {
-            requested = state
-        }
-        return requested > (acknowledged ?? .submitted) ? requested : nil
-    }
-
-    var summary: String {
-        guard let attachment else { return text }
-        if attachment.isVideo { return "[\(AppLanguage.text("视频"))]" }
-        let label = "[\(attachment.kind.label)]"
-        return attachment.kind == .file ? label + " " + attachment.name : label
-    }
-}
-
 @MainActor
 final class PhoneModel: ObservableObject {
     @Published private(set) var account: SIPAccount?
@@ -179,6 +110,7 @@ final class PhoneModel: ObservableObject {
     private var processingSharedPhotos = false
     @Published private(set) var connecting = false
     @Published private(set) var history: [OutgoingMessage] = []
+    @Published private(set) var attachmentCacheRevision = 0
     @Published private(set) var typingPeers = Set<String>()
 
     var unreadMessageCount: Int { history.reduce(0) { $0 + ($1.isUnread ? 1 : 0) } }
@@ -190,6 +122,7 @@ final class PhoneModel: ObservableObject {
     }
     @Published var error: String?
     let accountSession = AccountSession()
+    private let photoShareSession = ShareInbox.attachmentSession()
 
     var attachmentService: AttachmentService? {
         guard let account, AccountSession.supports(account) else { return nil }
@@ -215,14 +148,27 @@ final class PhoneModel: ObservableObject {
         RememberedSIPLogin(host: account.host, port: account.port, user: account.user).historyKey
     }
 
+    private var persistedHistoryKey: String?
+    private var persistedHistory: [UUID: OutgoingMessage] = [:]
+
     private func loadHistory(key: String) -> [OutgoingMessage] {
-        guard let data = UserDefaults.standard.data(forKey: key),
-              let stored = try? JSONDecoder().decode([OutgoingMessage].self, from: data) else { return [] }
-        var history = stored
-        for index in history.indices where history[index].incoming == true && history[index].attachment == nil {
-            history[index].attachment = ChatAttachment.decode(history[index].text)
+        let defaults = UserDefaults.standard
+        let data = defaults.data(forKey: key)
+        var legacy = data.flatMap { try? JSONDecoder().decode([OutgoingMessage].self, from: $0) } ?? []
+        for index in legacy.indices where legacy[index].incoming == true && legacy[index].attachment == nil {
+            legacy[index].attachment = ChatAttachment.decode(legacy[index].text)
         }
-        return history
+        do {
+            let stored = try ChatHistoryStore.shared().load(account: key, migrating: legacy)
+            persistedHistoryKey = key
+            persistedHistory = Dictionary(stored.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            if data != nil, !legacy.isEmpty { defaults.removeObject(forKey: key) }
+            return stored
+        } catch {
+            self.error = error.localizedDescription
+            if persistedHistoryKey == key { return history }
+            return legacy
+        }
     }
 
     func restoreLogin() async {
@@ -242,6 +188,15 @@ final class PhoneModel: ObservableObject {
         defer { connecting = false }
         let candidate = SIPAccount(host: host, port: port, user: user, password: password)
         let transport = voice
+        var receivedWhileConnecting: [() -> Void] = []
+        transport.onMessage = { [weak self] sender, body, id, type, protocolID, date, reference in
+            let deliver = { [weak self] in
+                self?.receive(from: sender, body: body, contentType: type, localID: id,
+                              protocolID: protocolID, sentAt: date, replyReference: reference)
+            }
+            if self?.account?.identity == candidate.identity { deliver() }
+            else { receivedWhileConnecting.append { deliver() } }
+        }
         do {
             try await transport.start(account: candidate)
             if remember {
@@ -255,23 +210,31 @@ final class PhoneModel: ObservableObject {
                     error = AppLanguage.text("已登录，但无法将密码保存到钥匙串。")
                 }
             }
-            client = transport
             account = candidate
             history = loadHistory(key: historyKey(candidate))
-            transport.onMessage = { [weak self] sender, text, id, contentType, transportID in
-                self?.receive(from: sender, text: text, id: id, contentType: contentType, transportID: transportID)
+            client = transport
+            transport.onMessage = { [weak self] sender, body, id, type, protocolID, date, reference in
+                self?.receive(from: sender, body: body, contentType: type, localID: id,
+                              protocolID: protocolID, sentAt: date, replyReference: reference)
             }
-            transport.onTyping = { [weak self] sender, typing in
-                if typing { self?.typingPeers.insert(sender) }
+            receivedWhileConnecting.forEach { $0() }
+            transport.onTyping = { [weak self] sender, active in
+                if active { self?.typingPeers.insert(sender) }
                 else { self?.typingPeers.remove(sender) }
             }
             transport.onReceipt = { [weak self] sender, id, state in
                 guard let self, let account = self.account else { return }
-                self.applyReceipt(id: id, state: state, from: sender, account: account)
+                _ = self.applyReceipt(id: id.uuidString, state: state, from: sender, account: account)
             }
+            transport.onUnansweredIncoming = { [weak self] recipient, userDeclined, ringingDuration in
+                self?.replyToUnansweredCall(from: recipient, userDeclined: userDeclined,
+                                             ringingDuration: ringingDuration)
+            }
+            restoreReceiptListeners()
             flushReceipts()
             return true
         } catch {
+            transport.onMessage = nil
             transport.stop()
             if remember {
                 self.error = error.localizedDescription
@@ -282,14 +245,42 @@ final class PhoneModel: ObservableObject {
         }
     }
 
+    func setRegistrationPaused(_ paused: Bool) {
+        voice.setRegistrationPaused(paused)
+        if !paused { flushReceipts() }
+    }
+
+    private func replyToUnansweredCall(from recipient: String, userDeclined: Bool, ringingDuration: Duration) {
+        guard let account,
+              let reply = AutoReplyPreferences.reply(userDeclined: userDeclined, ringingDuration: ringingDuration)
+        else { return }
+        Task { @MainActor [weak self] in
+            let deadline = ContinuousClock.now + .seconds(15)
+            while !Task.isCancelled, ContinuousClock.now < deadline,
+                  let self, self.account?.identity == account.identity {
+                if !self.sending, self.voice.isRegistered {
+                    _ = await self.send(to: recipient, text: reply)
+                    return
+                }
+                try? await Task.sleep(for: .milliseconds(250))
+            }
+        }
+    }
+
     func send(to recipient: String, text: String, media: DraftMedia? = nil,
-              useCPIM: Bool = false, messageID id: UUID = UUID()) async -> Bool {
-        guard let client, let account, !sending else { return false }
+              messageID id: UUID = UUID(), sharedThumbnail: URL? = nil,
+              uploadedAttachment: ChatAttachment? = nil, quote: ChatQuote? = nil,
+              forwarded: Bool = false) async -> Bool {
+        guard let account, !sending else { return false }
+        guard let client, client.isRegistered else {
+            error = SIPError.connection.localizedDescription
+            return false
+        }
         sending = true
         defer { sending = false }
         do {
-            var attachment: ChatAttachment?
-            if let media {
+            var attachment = uploadedAttachment
+            if attachment == nil, let media {
                 guard let service = attachmentService else { throw AttachmentError.configuration }
                 if let file = media.videoFile {
                     attachment = try await service.uploadVideo(file.url, name: media.name, recipient: recipient)
@@ -298,29 +289,28 @@ final class PhoneModel: ObservableObject {
                 }
             }
             let sentAt = Date.now
+            let replyQuote = attachment == nil ? quote : nil
             let body = try attachment?.wireText(sentAt: sentAt) ?? text
+            let reference = replyQuote?.sourceID
+            if replyQuote != nil, reference == nil { throw SIPError.originalMessageUnavailable }
             let type = attachment?.kind.rawValue ?? "text"
             voice.logActivity("MESSAGE Outgoing id=\(id) type=\(type) from=\(account.user) to=\(recipient)")
             inFlight = (id, recipient, .submitted)
             defer { inFlight = nil }
-            let status: Int
-            if attachment == nil && useCPIM {
-                let cpim = CPIMMessage.text(body, id: id, from: account.identity,
-                                            to: "sip:\(recipient)@\(account.host)")
-                do {
-                    status = try await client.message(to: recipient, body: cpim, contentType: CPIMMessage.type, messageID: id)
-                } catch SIPError.response(415) {
-                    status = try await client.message(to: recipient, body: body, messageID: id)
-                }
-            } else if attachment == nil {
-                status = try await client.message(to: recipient, body: body, messageID: id)
-            } else {
-                let tracked = TrackedMessage(id: id, text: body)
-                status = try await client.message(to: recipient, body: tracked.body, messageID: id)
-            }
+            let cpim = CPIMMessage.text(body, id: id, from: account.identity,
+                                        to: "sip:\(recipient)@\(account.host)", sentAt: sentAt, reference: nil)
+            var protocolID: String?
+            let status = try await client.message(to: recipient, body: cpim, contentType: CPIMMessage.type,
+                                                  messageID: id, referenceID: reference) { protocolID = $0 }
             voice.logActivity("MESSAGE Sent id=\(id) status=\(status) from=\(account.user) to=\(recipient)")
+            if let attachment, attachment.kind == .image, let sharedThumbnail,
+               let thumbnail = UIImage(contentsOfFile: sharedThumbnail.path) {
+                try? ChatImageThumbnails.save(thumbnail, for: attachment.url.lastPathComponent)
+            }
             save(OutgoingMessage(id: id, recipient: recipient, text: text, sentAt: sentAt, status: status,
-                                 attachment: attachment, delivery: inFlight?.state), for: account)
+                                 attachment: attachment, delivery: inFlight?.state, cpimID: protocolID,
+                                 shareAcceptedAtUnix: forwarded ? Date.now.timeIntervalSince1970 : nil,
+                                 quote: replyQuote), for: account)
             return true
         } catch {
             self.error = error.localizedDescription
@@ -328,62 +318,86 @@ final class PhoneModel: ObservableObject {
         }
     }
 
-    private func receive(from sender: String, text: String, id: UUID?, contentType: String, transportID: String) {
+    private func receive(from sender: String, body: String, contentType: String, localID: UUID?,
+                         protocolID: String, sentAt: Date?, replyReference: String?) {
         guard let account else { return }
-        let cpim = contentType == CPIMMessage.type ? CPIMMessage(text) : nil
+        let cpim = contentType == CPIMMessage.type ? CPIMMessage(body) : nil
         let type = cpim?.contentType ?? contentType
-        let body = cpim?.body ?? text
+        let text = cpim?.body ?? body
         if type == CPIMMessage.notificationType {
-            if let notification = IMDN.decode(body) {
-                applyReceipt(id: notification.id, state: notification.displayed ? .read : .received,
-                             from: sender, account: account)
+            if let notification = IMDN.decode(text) {
+                _ = applyReceipt(id: notification.id, state: notification.displayed ? .read : .received,
+                                 from: sender, account: account)
             }
             return
         }
-        guard type == "text/plain" else { return }
+        guard type.lowercased().split(separator: ";").first == "text/plain" else { return }
 
-        let tracked = cpim == nil ? TrackedMessage(body) : nil
-        if cpim == nil, id == nil, tracked == nil, let receipt = MessageReceipt(body) {
-            applyReceipt(id: receipt.id, state: receipt.state, from: sender, account: account)
+        let wireID = (cpim?.id ?? ChatQuote.validReference(protocolID))
+        if let wireID, history.contains(where: { $0.incoming == true && $0.recipient == sender && $0.matchesReference(wireID) }) {
             return
         }
-        let remoteID = tracked?.id ?? id
-        let content = tracked?.text ?? body
-        let cpimID = cpim?.id
-        if history.contains(where: { message in
-            message.incoming == true && message.recipient == sender &&
-            ((remoteID != nil && message.remoteID == remoteID) || (cpimID != nil && message.cpimID == cpimID))
-        }) { return }
         if visibleConversation == sender { client?.markRead(sender) }
         typingPeers.remove(sender)
-        let attachment = ChatAttachment.decode(content)
-        let sentAt = attachment?.sentAtUnix.map(Date.init(timeIntervalSince1970:)) ?? .now
-        let message = OutgoingMessage(recipient: sender, text: content, sentAt: sentAt, status: 200,
+        let attachment = ChatAttachment.decode(text)
+        let standardQuote = (cpim?.replyReference ?? replyReference).flatMap(ChatQuote.validReference).map { sourceID in
+            let original = history.first { $0.recipient == sender && $0.matchesReference(sourceID) }
+            return ChatQuote(summary: original?.summary ?? AppLanguage.text("找不到原消息"), sourceID: sourceID)
+        }
+        let message = OutgoingMessage(id: UUID(), recipient: sender, text: text,
+                                      sentAt: cpim?.sentAt ?? sentAt ?? .now, status: 200,
                                       incoming: true, attachment: attachment,
-                                      delivery: visibleConversation == sender ? .read : .received, remoteID: remoteID,
-                                      transportID: transportID.isEmpty ? nil : transportID,
-                                      cpimID: cpimID, dispositions: cpim?.dispositions)
-        let logID = message.cpimID ?? message.remoteID?.uuidString ?? message.transportID ?? message.id.uuidString
+                                      delivery: visibleConversation == sender ? .read : .received,
+                                      remoteID: localID, cpimID: wireID, dispositions: cpim?.dispositions,
+                                      quote: standardQuote)
+        save(message, for: account)
+        let logID = wireID ?? message.id.uuidString
         let messageType = message.attachment?.kind.rawValue ?? "text"
         let state = message.delivery == .read ? "Read" : "Delivered"
         voice.logActivity("MESSAGE Incoming id=\(logID) type=\(messageType) from=\(sender) to=\(account.user) state=\(state)")
-        save(message, for: account)
+        if !NotificationPreferences.conversationIsMuted(account: account, recipient: sender) {
+            NotificationPreferences.receivedMessage(id: message.id, duringCall: voice.phase.active)
+        }
         flushReceipts()
     }
 
-    private func applyReceipt(id: UUID, state: DeliveryState, from sender: String, account: SIPAccount) {
-        if !history.contains(where: { $0.id == id }) { importSharedSends() }
+    func restoreReceiptListeners() {
+        guard let account else { return }
+        let pending = history.filter {
+            $0.incoming != true && ($0.status == 200 || $0.status == 202) && $0.delivery != .read
+        }
+        for message in pending {
+            guard let protocolID = message.cpimID ?? message.transportID, !protocolID.isEmpty else { continue }
+            if let state = voice.observeReceipt(id: message.id, protocolID: protocolID, to: message.recipient),
+               state > (message.delivery ?? .submitted) {
+                _ = applyReceipt(id: message.id.uuidString, state: state, from: message.recipient, account: account)
+            }
+        }
+    }
+
+    private func applyReceipt(id: String, state: DeliveryState, from sender: String, account: SIPAccount) -> Bool {
+        if !history.contains(where: { $0.id.uuidString == id || $0.matchesReference(id) }) {
+            reloadSharedHistory()
+            importSharedSends()
+        }
         let receipt = state == .read ? "Read" : "Delivered"
         voice.logActivity("RECEIPT Incoming id=\(id) from=\(sender) to=\(account.user) state=\(receipt)")
         if let index = history.firstIndex(where: {
-            $0.incoming != true && $0.recipient == sender && $0.id == id
+            $0.incoming != true && $0.recipient == sender && ($0.id.uuidString == id || $0.matchesReference(id))
         }), state > (history[index].delivery ?? .submitted) {
+            let previous = history[index]
             history[index].delivery = state
+            if history[index].status == 0 { history[index].status = 202 }
             persist(for: account)
-        } else if let current = inFlight, current.id == id, current.recipient == sender,
+            guard persistedHistory[previous.id] == history[index] else {
+                history[index] = previous
+                return false
+            }
+        } else if let current = inFlight, current.id.uuidString == id, current.recipient == sender,
                   state > current.state {
             inFlight?.state = state
         }
+        return true
     }
 
     func composing(to recipient: String) {
@@ -412,9 +426,14 @@ final class PhoneModel: ObservableObject {
         if visibleConversation == recipient { visibleConversation = nil }
     }
 
+    func messageRegistrationDidResume() {
+        restoreReceiptListeners()
+        flushReceipts()
+    }
+
     private func flushReceipts() {
         guard receiptTask == nil, history.contains(where: { $0.receiptDue != nil }),
-              let client, let account else { return }
+              let client, client.isRegistered, let account else { return }
         receiptTask = Task { @MainActor [weak self] in
             defer {
                 if self?.client === client { self?.receiptTask = nil }
@@ -440,9 +459,6 @@ final class PhoneModel: ObservableObject {
                                                    from: account.identity,
                                                    to: "sip:\(message.recipient)@\(account.host)")
                     result = try? await client.message(to: message.recipient, body: body, contentType: CPIMMessage.type)
-                } else if let id = message.remoteID {
-                    let receipt = MessageReceipt(id: id, state: state)
-                    result = try? await client.message(to: message.recipient, body: receipt.body)
                 } else {
                     result = nil
                 }
@@ -473,25 +489,59 @@ final class PhoneModel: ObservableObject {
         }
         let contacts = SIPContact.byRecipient(UserDefaults.standard.data(forKey: SIPContact.storageKey) ?? Data(),
                                               account: account)
+        let recipients = shareRecipients(account: account, contacts: contacts)
+        ShareInbox.publish(account, recipients: recipients)
+        if let current = self.account, let photoShareSession {
+            Task { try? await photoShareSession.provision(current) }
+        }
+    }
+
+    func shareRecipients(account: SIPAccount, contacts: [String: SIPContact]) -> [ShareInbox.Recipient] {
         let numbers = Set(contacts.keys).union(history.map(\.recipient))
-        let recipients: [ShareInbox.Recipient] = numbers.filter { $0 != account.user && SIPAccount.validUser($0) }.map { number -> ShareInbox.Recipient in
+        return numbers.filter { $0 != account.user && SIPAccount.validUser($0) }.map { number in
             let contact = contacts[number]
             return ShareInbox.Recipient(number: number, name: contact?.displayName(fallback: number) ?? number,
                                         avatar: contact?.avatar)
-        }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
-        ShareInbox.publish(account, recipients: recipients)
+        }.sorted {
+            let order = $0.name.localizedStandardCompare($1.name)
+            return order == .orderedSame ? $0.number < $1.number : order == .orderedAscending
+        }
+    }
+
+    func reloadSharedHistory() {
+        guard let key = account.map(historyKey) ?? rememberedLogin?.historyKey else { return }
+        history = loadHistory(key: key)
     }
 
     func processSharedPhotoQueue() async {
-        guard let account, AccountSession.supports(account), voice.isRegistered, !processingSharedPhotos else { return }
+        guard let account, AccountSession.supports(account), !processingSharedPhotos else { return }
         let identity = account.identity
-        let key = ShareInbox.Session(host: account.host, port: account.port,
-                                     user: account.user, recipients: []).key
+        let snapshot = ShareInbox.Session(host: account.host, port: account.port, user: account.user, recipients: [])
+        let key = snapshot.key
         processingSharedPhotos = true
         defer { processingSharedPhotos = false }
 
         do {
             for (folder, pending) in ShareInbox.jobs(for: key) {
+                if pending.usesHTTPS == true {
+                    if let photoShareSession {
+                        do {
+                            try await ShareInbox.sendHTTPSJob(in: folder, snapshot: snapshot,
+                                                              session: photoShareSession, skipIfBusy: true)
+                            reloadSharedHistory()
+                            voice.refreshSharedRoomsAndRegistration()
+                            restoreReceiptListeners()
+                        } catch is CancellationError {
+                            return
+                        } catch {
+                            let code = (error as? DiagnosticSubmissionError)?.diagnosticCode
+                                ?? "\((error as NSError).domain) \((error as NSError).code)"
+                            voice.logActivity("SHARE Retry failed: \(code)")
+                        }
+                    }
+                    continue
+                }
+                guard voice.isRegistered else { continue }
                 var job = pending
                 while job.nextIndex < job.messageIDs.count {
                     guard !Task.isCancelled, voice.isRegistered, self.account?.identity == identity else { return }
@@ -503,9 +553,29 @@ final class PhoneModel: ObservableObject {
                         guard name != ".", name != "..", !name.isEmpty,
                               name == (name as NSString).lastPathComponent else { throw AttachmentError.download }
                         let file = folder.appendingPathComponent(name)
-                        let kind: MediaKind = ShareInbox.isVideo(named: name) ? .file : .image
-                        let media = try DraftMedia.read(file, kind: kind, name: name, copyVideo: false)
-                        guard await send(to: recipient, text: "", media: media, messageID: id) else { return }
+                        if [ShareInbox.linkExtension, ShareInbox.textExtension].contains(file.pathExtension) {
+                            let text = try ShareInbox.messageText(String(contentsOf: file, encoding: .utf8))
+                            guard await send(to: recipient, text: text, messageID: id) else { return }
+                        } else {
+                            let kind: MediaKind = ShareInbox.isVideo(named: name) ? .file : .image
+                            let uploaded = job.uploadedImages?[id]
+                            let media: DraftMedia?
+                            if let uploaded, let service = attachmentService {
+                                let destination = try service.localFile(uploaded, outgoing: true)
+                                if !FileManager.default.fileExists(atPath: destination.path) {
+                                    try FileManager.default.createDirectory(at: destination.deletingLastPathComponent(),
+                                                                            withIntermediateDirectories: true)
+                                    try FileManager.default.copyItem(at: file, to: destination)
+                                }
+                                media = nil
+                            } else {
+                                media = try DraftMedia.read(file, kind: kind, name: name, copyVideo: false)
+                            }
+                            guard await send(to: recipient, text: "", media: media, messageID: id,
+                                             sharedThumbnail: kind == .image ? ShareInbox.stagedThumbnail(for: file) : nil,
+                                             uploadedAttachment: uploaded)
+                            else { return }
+                        }
                     }
                     job.nextIndex += 1
                     try ShareInbox.saveJob(job, in: folder)
@@ -545,7 +615,8 @@ final class PhoneModel: ObservableObject {
     }
 
     private func save(_ message: OutgoingMessage, for account: SIPAccount) {
-        history.insert(message, at: 0)
+        let index = history.firstIndex { $0.sentAt <= message.sentAt } ?? history.endIndex
+        history.insert(message, at: index)
         persist(for: account)
     }
 
@@ -556,42 +627,116 @@ final class PhoneModel: ObservableObject {
     }
 
     private func persist(for account: SIPAccount) {
-        if let data = try? JSONEncoder().encode(history) {
-            UserDefaults.standard.set(data, forKey: historyKey(account))
+        persistHistory(key: historyKey(account))
+    }
+
+    private func persistHistory(key: String) {
+        let current = Dictionary(history.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        do {
+            let store = try ChatHistoryStore.shared()
+            if persistedHistoryKey != key {
+                let previous = try store.load(account: key, migrating: [])
+                persistedHistoryKey = key
+                persistedHistory = Dictionary(previous.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            }
+            let changed = current.values.filter { persistedHistory[$0.id] != $0 }
+            let deleted = Set(persistedHistory.keys).subtracting(current.keys)
+            try store.save(account: key, changed: changed, deleted: deleted)
+            persistedHistory = current
+        } catch {
+            self.error = error.localizedDescription
         }
     }
 
+    func deleteLocalMessage(_ id: UUID) {
+        guard let key = account.map(historyKey) ?? rememberedLogin?.historyKey else { return }
+        removeImageThumbnails(from: history.filter { $0.id == id })
+        history.removeAll { $0.id == id }
+        persistHistory(key: key)
+    }
+
     func deleteConversation(_ recipient: String) {
-        guard let account, let client, !sending else { return }
-        client.deleteConversation(recipient)
-        history.removeAll { $0.recipient == recipient }
-        typingPeers.remove(recipient)
+        deleteConversations([recipient])
+    }
+
+    func deleteConversations(_ recipients: Set<String>) {
+        guard let account, !sending, !recipients.isEmpty else { return }
+        for recipient in recipients { voice.deleteConversation(recipient) }
+        removeImageThumbnails(from: history.filter { recipients.contains($0.recipient) })
+        history.removeAll { recipients.contains($0.recipient) }
+        typingPeers.subtract(recipients)
         persist(for: account)
     }
 
+    var localChatHistoryBytes: Int64 {
+        let messageBytes = Int64((try? JSONEncoder().encode(history))?.count ?? 0)
+        return messageBytes + localChatMediaBytes(for: history)
+    }
+
+    func localChatMediaBytes(for messages: [OutgoingMessage]) -> Int64 {
+        let storageAccount = account ?? rememberedLogin.map {
+            SIPAccount(host: $0.host, port: $0.port, user: $0.user, password: "")
+        }
+        let service = storageAccount.map { AttachmentService(account: $0, session: accountSession) }
+        var originals = Set<URL>()
+        var imageIDs = Set<String>()
+        for message in messages {
+            guard let attachment = message.attachment else { continue }
+            if attachment.kind == .image { imageIDs.insert(attachment.url.lastPathComponent) }
+            if let service {
+                originals.formUnion(service.localCopyLocations(attachment, outgoing: message.incoming != true))
+            }
+        }
+        let thumbnails = imageIDs.reduce(Int64(0)) { $0 + ChatImageThumbnails.size(for: $1) }
+        return originals.reduce(thumbnails) { total, file in
+            guard let values = try? file.resourceValues(forKeys: [.isRegularFileKey, .totalFileAllocatedSizeKey, .fileSizeKey]),
+                  values.isRegularFile == true else { return total }
+            return total + Int64(values.totalFileAllocatedSize ?? values.fileSize ?? 0)
+        }
+    }
+
+    private func removeImageThumbnails(from messages: [OutgoingMessage]) {
+        let removed = Set(messages.map(\.id))
+        let retained = Set(history.lazy.filter { !removed.contains($0.id) }
+            .compactMap { $0.attachment?.url.lastPathComponent })
+        for message in messages {
+            guard let attachment = message.attachment, attachment.kind == .image else { continue }
+            let id = attachment.url.lastPathComponent
+            if !retained.contains(id) { ChatImageThumbnails.remove(id) }
+        }
+    }
+
+    func attachmentCacheDidClear() {
+        MessageBubble.clearThumbnailCache()
+        attachmentCacheRevision += 1
+    }
+
     func clearChatHistory() {
-        guard let account, let client, !sending else { return }
-        client.clearChatHistory()
+        guard let account, !sending else { return }
+        voice.clearChatHistory()
+        removeImageThumbnails(from: history)
         history.removeAll()
-        UserDefaults.standard.removeObject(forKey: historyKey(account))
+        persist(for: account)
     }
 
     func logout() async {
         guard signedIn, !sending, !connecting else { return }
         RememberedSIPLogin.clear()
+        await photoShareSession?.end(account)
         ShareInbox.clearSession()
         rememberedLogin = nil
         restoreError = nil
         receiptTask?.cancel()
         receiptTask = nil
         visibleConversation = nil
-        client?.onMessage = nil
-        client?.onReceipt = nil
-        client?.onTyping = nil
+        voice.onUnansweredIncoming = nil
+        voice.onMessage = nil
+        voice.onReceipt = nil
+        voice.onTyping = nil
         typingPeers.removeAll()
         sending = true
-        client?.stop()
-        self.client = nil
+        client = nil
+        voice.stop()
         let previousAccount = account
         account = nil
         history = []
@@ -835,10 +980,16 @@ private struct Dashboard: View {
                                         .font(.caption).foregroundStyle(.secondary)
                                 }
                                 HStack(spacing: 8) {
-                                    Text(message.summary)
-                                        .fontWeight(unreadCount > 0 ? .bold : .regular)
-                                        .lineLimit(1)
-                                        .foregroundStyle(.secondary)
+                                    Group {
+                                        if message.attachment == nil, let url = WebLinkCard.firstURL(in: message.text) {
+                                            WebLinkSummary(url: url)
+                                        } else {
+                                            Text(message.summary)
+                                        }
+                                    }
+                                    .fontWeight(unreadCount > 0 ? .bold : .regular)
+                                    .lineLimit(1)
+                                    .foregroundStyle(.secondary)
                                     Spacer(minLength: 0)
                                     if unreadCount > 0 {
                                         Text(unreadCount.formatted())
@@ -850,7 +1001,8 @@ private struct Dashboard: View {
                                             .accessibilityLabel(AppLanguage.text("\(unreadCount) 条未读消息"))
                                     }
                                     if message.incoming != true {
-                                        DeliveryStatusIcon(state: message.delivery ?? .submitted)
+                                        DeliveryStatusIcon(state: message.delivery ?? .submitted,
+                                                           pending: message.status == 0 && message.delivery == nil)
                                             .font(.caption)
                                     }
                                 }
@@ -921,6 +1073,7 @@ private struct Dashboard: View {
                     .presentationDetents([.medium])
                 }
             }
+            .toolbar(conversations.isEmpty ? .visible : .hidden, for: .tabBar)
             .tabItem { Label(AppLanguage.text("信息"), systemImage: "message") }
             .badge(model.unreadMessageCount)
             .tag(Page.messages)
@@ -946,8 +1099,17 @@ private struct Dashboard: View {
                     }
                     Section {
                         LanguagePicker(language: $language)
+                        NavigationLink(AppLanguage.text("通知")) {
+                            NotificationSettingsPage()
+                        }
+                        NavigationLink(AppLanguage.text("自动回复")) {
+                            AutoReplySettingsPage()
+                        }
                     }
                     Section(AppLanguage.text("本机记录")) {
+                        NavigationLink(AppLanguage.text("存储空间")) {
+                            StorageManagementPage(model: model)
+                        }
                         NavigationLink(AppLanguage.text("消息日志")) {
                             MessageLogPage(model: model)
                         }
@@ -993,7 +1155,7 @@ private struct Dashboard: View {
         }
         .fullScreenCover(isPresented: $showCall) {
             NavigationStack {
-                CallControls(voiceCall: model.voice, contact: contacts[model.voice.number]) {
+                CallControls(voiceCall: model.voice, contacts: contacts) {
                     model.voice.reset()
                     showCall = false
                 }
@@ -1549,7 +1711,7 @@ private struct DialPad: View {
         ScrollView {
             VStack(spacing: 20) {
                 if voiceCall.phase != .idle {
-                    CallControls(voiceCall: voiceCall, contact: contacts[voiceCall.number]) {
+                    CallControls(voiceCall: voiceCall, contacts: contacts) {
                         voiceCall.reset()
                         if number.isEmpty { dismiss() }
                     }
@@ -1636,10 +1798,11 @@ private struct DialPad: View {
 
 private struct CallControls: View {
     @ObservedObject var voiceCall: VoiceCall
-    let contact: SIPContact?
+    let contacts: [String: SIPContact]
     let close: () -> Void
 
     var body: some View {
+        let contact = contacts[voiceCall.number]
         VStack(spacing: 24) {
             if let contact { ContactAvatar(data: contact.avatar, size: 64) }
             Text(contact?.displayName(fallback: voiceCall.number) ?? voiceCall.number)
@@ -1756,20 +1919,48 @@ struct Conversation: View {
     let contact: SIPContact?
     let dial: (String) -> Void
     let openMessages: (String) -> Void
+    @AppStorage(SIPContact.storageKey) private var savedContacts = Data()
     @State private var showingContactDetails = false
+    @State private var showingConversationSettings = false
     @Environment(\.scenePhase) private var scenePhase
     @State private var draft = ""
     @FocusState private var composerFocused: Bool
     @State private var messageViewportReady = false
     @State private var didAlignInitialMessages = false
     @State private var followingLatest = true
-    @State private var latestImageHeight: CGFloat = 0
+    @State private var latestMediaLayout: ChatMediaLayout?
+    @State private var messageLimit = Self.historyPageSize
+    @State private var oldestVisibleRow: HistoryPageAnchor?
+    @State private var pendingPageAnchor: HistoryPageAnchor?
+
+    private struct HistoryPageAnchor: Equatable {
+        let id: UUID
+        let verticalAlignment: CGFloat
+    }
+
+    private static let historyPageSize = 30
     private enum ScrollTarget: Hashable { case latest }
     @State private var showingEmoji = false
     @State private var importingFile = false
     @State private var choosingPhoto = false
+    @State private var showingCamera = false
+    @State private var openingCamera = false
     @State private var pendingMedia: DraftMedia?
     @State private var attachmentPreview: URL?
+    @State private var messageToForward: OutgoingMessage?
+    @State private var draftQuote: ChatQuote?
+    @State private var quoteJumpID: UUID?
+    @State private var quoteHighlight: QuoteHighlight?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private struct QuoteHighlight: Equatable, Identifiable {
+        let id = UUID()
+        let messageID: UUID
+    }
+    @State private var showLatestShortcut = false
+    @State private var latestJumpRequest: UUID?
+    @State private var quoteUnavailable = false
+    @State private var messageToDelete: OutgoingMessage?
     @State private var gallery: ChatImageGallery.Selection?
     @State private var voicePlayback = ChatVoicePlayback()
     @State private var loadingMedia = false
@@ -1779,31 +1970,22 @@ struct Conversation: View {
 
     private let emoji = ["😀", "😂", "😊", "😍", "🤔", "😢", "😅", "👍", "👏", "🙏", "❤️", "🎉", "👋", "👌", "🔥", "✅"]
 
-    @AppStorage("cpimEnabledConversations") private var cpimEnabledConversations = ""
-    @State private var confirmCPIM = false
-
-    private var conversationKey: String {
-        guard let account = model.account else { return recipient }
-        return "\(account.user)@\(account.host):\(account.port)/\(recipient)"
-    }
-
-    private var useCPIM: Bool {
-        cpimEnabledConversations.split(separator: ",").contains(Substring(conversationKey))
-    }
-
-    private func setCPIM(_ enabled: Bool) {
-        var entries = Set(cpimEnabledConversations.split(separator: ",").map(String.init))
-        if enabled { entries.insert(conversationKey) }
-        else { entries.remove(conversationKey) }
-        cpimEnabledConversations = entries.sorted().joined(separator: ",")
-    }
-
-    private var messages: [OutgoingMessage] {
-        model.history.filter { $0.recipient == recipient }.reversed()
-    }
-
     var body: some View {
-        let messages = self.messages
+        let newest = model.history.lazy.filter { $0.recipient == recipient }
+        let window = Array(newest.prefix(messageLimit + 1))
+        let hasOlder = window.count > messageLimit
+        let messages = Array(window.prefix(messageLimit).reversed())
+        let quoteReferences = Set((messages.compactMap { $0.quote?.sourceID } + [draftQuote?.sourceID].compactMap { $0 })
+            .compactMap(ChatQuote.validReference))
+        let quoteSources = quoteReferences.isEmpty ? [:] : Dictionary(newest.compactMap { message -> (String, OutgoingMessage)? in
+            guard let id = message.cpimID.flatMap(ChatQuote.validReference),
+                  quoteReferences.contains(id) else { return nil }
+            return (id, message)
+        }, uniquingKeysWith: { first, _ in first })
+        let quoteContacts = quoteReferences.isEmpty ? [:] : SIPContact.byRecipient(savedContacts, account: model.account)
+        let latestMediaID = messages.last.flatMap { $0.hasVisualPreview ? $0.id : nil }
+        let shouldLoadOlder = quoteJumpID == nil && oldestVisibleRow != nil && oldestVisibleRow?.id == messages.first?.id
+            && pendingPageAnchor == nil && didAlignInitialMessages && !followingLatest && hasOlder
         return ScrollViewReader { proxy in
             ScrollView {
                 if messages.isEmpty {
@@ -1811,20 +1993,47 @@ struct Conversation: View {
                 }
                 LazyVStack(alignment: .trailing, spacing: 10) {
                     ForEach(messages) { message in
+                        let quoteSource = message.quote?.sourceID.flatMap { quoteSources[$0] }
                         let bubble = MessageBubble(model: model, message: message, playback: voicePlayback,
-                                                   preview: $attachmentPreview) { thumbnail in
-                            setGallery(ChatImageGallery.Selection(id: message.id, media: messages.filter {
-                                $0.attachment?.kind == .image || $0.attachment?.isVideo == true
-                            }, thumbnail: thumbnail))
+                                                   quoteSource: quoteSource,
+                                                   quoteSender: quotedSender(for: quoteSource, contacts: quoteContacts),
+                                                   preview: $attachmentPreview, quoteMessage: {
+                            guard model.account != nil, let id = message.cpimID else { return }
+                            draftQuote = ChatQuote(summary: message.summary, sourceID: id)
+                            composerFocused = true
+                        }, jumpToQuote: {
+                            jumpToOriginal(of: message)
+                        }, forward: {
+                            messageToForward = message
+                        }, delete: {
+                            messageToDelete = message
+                        }) { thumbnail in
+                            let galleryMedia = model.history.filter {
+                                $0.recipient == recipient &&
+                                $0.hasVisualPreview
+                            }.reversed()
+                            setGallery(ChatImageGallery.Selection(id: message.id, media: Array(galleryMedia),
+                                                                  thumbnail: thumbnail))
                         }
-                        if message.id == messages.last?.id, message.attachment?.kind == .image {
-                            bubble.onGeometryChange(for: CGFloat.self) { geometry in
-                                geometry.size.height
-                            } action: { height in
-                                latestImageHeight = height
-                            }
-                        } else {
-                            bubble
+                        bubble
+                            .background(Color.accentColor.opacity(quoteHighlight?.messageID == message.id ? 0.24 : 0),
+                                        in: RoundedRectangle(cornerRadius: 12))
+                            .id(message.id).onGeometryChange(for: ChatMediaLayout?.self) { geometry in
+                            guard message.id == latestMediaID else { return nil }
+                            return ChatMediaLayout(id: message.id, height: geometry.size.height)
+                        } action: { layout in
+                            if let layout { latestMediaLayout = layout }
+                        }
+                        .onGeometryChange(for: HistoryPageAnchor?.self) { geometry in
+                            guard hasOlder, message.id == messages.first?.id,
+                                  let viewport = geometry.bounds(of: .scrollView) else { return nil }
+                            let frame = geometry.frame(in: .scrollView)
+                            guard frame.minY >= -10, frame.minY <= 70,
+                                  viewport.height > frame.height else { return nil }
+                            let alignment = max(0, frame.minY) / (viewport.height - frame.height)
+                            return HistoryPageAnchor(id: message.id, verticalAlignment: min(alignment, 1))
+                        } action: { anchor in
+                            if anchor != nil || oldestVisibleRow?.id == message.id { oldestVisibleRow = anchor }
                         }
                     }
                     Color.clear.frame(height: 1)
@@ -1834,13 +2043,16 @@ struct Conversation: View {
                             let viewport = geometry.bounds(of: .scrollView)?.height ?? 0
                             return viewport > 0 && frame.maxY >= 0 && frame.maxY <= viewport + 2
                         } action: { visible in
-                            if visible { followingLatest = true }
+                            if visible {
+                                followingLatest = true
+                                showLatestShortcut = false
+                            }
                         }
                 }
                 .padding()
                 .background {
-                    ChatBottomPin(enabled: followingLatest && messages.last?.attachment?.kind == .image,
-                                  imageHeight: latestImageHeight)
+                    ChatBottomPin(enabled: followingLatest && latestMediaID != nil && latestJumpRequest == nil,
+                                  mediaLayout: latestMediaLayout?.id == latestMediaID ? latestMediaLayout : nil)
                         .allowsHitTesting(false)
                 }
             }
@@ -1864,18 +2076,88 @@ struct Conversation: View {
                 if followingLatest, drag.translation.height > 14,
                    abs(drag.translation.height) > abs(drag.translation.width) {
                     followingLatest = false
+                    latestJumpRequest = nil
                 }
             })
-            .task(id: latestImageHeight) {
-                guard latestImageHeight > 0, followingLatest, !messages.isEmpty else { return }
+            .task(id: latestMediaLayout) {
+                guard let latestMediaLayout, latestMediaLayout.id == latestMediaID,
+                      latestMediaLayout.height > 0, followingLatest else { return }
                 await Task.yield()
                 guard !Task.isCancelled, followingLatest else { return }
                 proxy.scrollTo(ScrollTarget.latest, anchor: .bottom)
             }
-            .onChange(of: messages.last?.id) { _, id in
+            .overlay(alignment: .bottomTrailing) {
+                if showLatestShortcut {
+                    Button {
+                        returnToLatestMessage()
+                    } label: {
+                        Image(systemName: "arrow.down")
+                            .font(.headline)
+                            .frame(width: 44, height: 44)
+                            .background(.regularMaterial, in: .circle)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(AppLanguage.text("返回最新消息"))
+                    .padding(12)
+                }
+            }
+            .task(id: latestJumpRequest) {
+                guard let request = latestJumpRequest, let last = messages.last?.id else { return }
+                await Task.yield()
+                guard !Task.isCancelled, latestJumpRequest == request else { return }
+                var transaction = Transaction()
+                transaction.disablesAnimations = true
+                withTransaction(transaction) {
+                    proxy.scrollTo(last, anchor: .bottom)
+                }
+                latestJumpRequest = nil
+            }
+            .task(id: quoteJumpID) {
+                guard let target = quoteJumpID, messages.contains(where: { $0.id == target }) else { return }
+                await Task.yield()
+                guard !Task.isCancelled else { return }
+                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.3)) {
+                    proxy.scrollTo(target, anchor: .center)
+                }
+                quoteHighlight = QuoteHighlight(messageID: target)
+                quoteJumpID = nil
+            }
+            .task(id: quoteHighlight?.id) {
+                guard quoteHighlight != nil else { return }
+                try? await Task.sleep(for: .seconds(1.2))
+                guard !Task.isCancelled else { return }
+                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.45)) {
+                    quoteHighlight = nil
+                }
+            }
+            .onChange(of: shouldLoadOlder) { _, reachedOldest in
+                guard reachedOldest, let anchor = oldestVisibleRow else { return }
+                var transaction = Transaction()
+                transaction.disablesAnimations = true
+                withTransaction(transaction) {
+                    pendingPageAnchor = anchor
+                    oldestVisibleRow = nil
+                    messageLimit += Self.historyPageSize
+                }
+            }
+            .onChange(of: messages.first?.id) { _, _ in
+                guard let anchor = pendingPageAnchor else { return }
+                var transaction = Transaction()
+                transaction.disablesAnimations = true
+                withTransaction(transaction) {
+                    proxy.scrollTo(anchor.id, anchor: UnitPoint(x: 0.5, y: anchor.verticalAlignment))
+                    pendingPageAnchor = nil
+                }
+            }
+            .onChange(of: messages.last?.id) { previous, id in
                 guard id != nil else { return }
-                if messages.last?.incoming != true { followingLatest = true }
-                if followingLatest {
+                if messages.last?.incoming != true {
+                    followingLatest = true
+                } else if !followingLatest, let previous,
+                          let index = messages.firstIndex(where: { $0.id == previous }) {
+                    messageLimit += messages.distance(from: index, to: messages.index(before: messages.endIndex))
+                }
+                if followingLatest, latestJumpRequest == nil {
                     withAnimation { proxy.scrollTo(ScrollTarget.latest, anchor: .bottom) }
                 }
             }
@@ -1933,6 +2215,22 @@ struct Conversation: View {
                     }
                     .scrollIndicators(.hidden)
                 }
+                if let draftQuote {
+                    HStack {
+                        let source = draftQuote.sourceID.flatMap { quoteSources[$0] }
+                        ChatQuoteLabel(quote: draftQuote, source: source,
+                                       sender: quotedSender(for: source, contacts: quoteContacts),
+                                       service: model.attachmentService)
+                        Spacer()
+                        Button(AppLanguage.text("取消引用"), systemImage: "xmark.circle.fill") {
+                            self.draftQuote = nil
+                        }
+                        .labelStyle(.iconOnly)
+                        .buttonStyle(.plain)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 5)
+                }
                 if let media = pendingMedia {
                     HStack {
                         Label(media.name, systemImage: ShareInbox.isVideo(named: media.name) ? "play.rectangle" : media.kind.icon)
@@ -1980,6 +2278,7 @@ struct Conversation: View {
                         .disabled(model.sending)
                     } else {
                         Menu {
+                            Button(AppLanguage.text("拍照"), systemImage: "camera", action: openCamera)
                             Button(AppLanguage.text("图片"), systemImage: "photo") {
                                 choosingPhoto = true
                             }
@@ -1988,7 +2287,7 @@ struct Conversation: View {
                             Image(systemName: "plus.circle").font(.title2).frame(width: 44, height: 44)
                         }
                         .accessibilityLabel(AppLanguage.text("添加附件"))
-                        .disabled(model.sending || loadingMedia || startingRecorder)
+                        .disabled(model.sending || loadingMedia || startingRecorder || openingCamera)
 
                         Button {
                             showingEmoji.toggle()
@@ -1999,20 +2298,32 @@ struct Conversation: View {
                         }
                         .accessibilityLabel(showingEmoji ? AppLanguage.text("收起表情") : AppLanguage.text("选择表情"))
 
-                        TextField(AppLanguage.text("输入消息"), text: $draft, axis: .vertical)
-                            .focused($composerFocused)
-                            .lineLimit(1...5)
-                            .textFieldStyle(.roundedBorder)
-                            .padding(.vertical, 6)
+                        HStack(alignment: .bottom, spacing: 0) {
+                            TextField(AppLanguage.text("输入消息"), text: $draft, axis: .vertical)
+                                .focused($composerFocused)
+                                .lineLimit(1...5)
+                                .textFieldStyle(.plain)
+                                .padding(.leading, 14)
+                                .padding(.vertical, 12)
+                                .frame(maxWidth: .infinity, minHeight: 48)
 
-                        Button(action: beginRecording) {
-                            Image(systemName: "mic")
-                                .font(.title3)
-                                .frame(width: 36, height: 44)
+                            Button(action: beginRecording) {
+                                Image(systemName: "mic")
+                                    .font(.title3)
+                                    .frame(width: 44, height: 48)
+                                    .contentShape(Rectangle())
+                            }
+                            .accessibilityLabel(AppLanguage.text("录制语音"))
+                            .disabled(model.sending || loadingMedia || startingRecorder ||
+                                      pendingMedia != nil || model.voice.phase.active)
                         }
-                        .accessibilityLabel(AppLanguage.text("录制语音"))
-                        .disabled(model.sending || loadingMedia || startingRecorder ||
-                                  pendingMedia != nil || model.voice.phase.active)
+                        .background(Color(uiColor: .secondarySystemBackground),
+                                    in: RoundedRectangle(cornerRadius: 20))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 20)
+                                .strokeBorder(Color(uiColor: .separator).opacity(0.55))
+                                .allowsHitTesting(false)
+                        }
 
                         Button(action: send) {
                             Image(systemName: "arrow.up.circle.fill")
@@ -2031,7 +2342,6 @@ struct Conversation: View {
         }
         .navigationTitle(contact?.displayName(fallback: recipient) ?? recipient)
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar(.hidden, for: .tabBar)
         .toolbar {
             ToolbarItem(placement: .principal) {
                 Button {
@@ -2047,28 +2357,53 @@ struct Conversation: View {
                 .buttonStyle(.plain)
                 .accessibilityHint(AppLanguage.text("好友详情"))
             }
-            ToolbarItem(placement: .topBarTrailing) {
-                Menu(AppLanguage.text("消息选项"), systemImage: "ellipsis.circle") {
-                    if useCPIM {
-                        Button(AppLanguage.text("关闭标准回执"), systemImage: "text.bubble") { setCPIM(false) }
-                    } else {
-                        Button(AppLanguage.text("启用标准回执"), systemImage: "checkmark.bubble") { confirmCPIM = true }
-                    }
+        }
+        .toolbar {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                Button { dial(recipient) } label: {
+                    Label(AppLanguage.text("通话"), systemImage: "phone")
+                }
+                .disabled(model.voice.phase != .idle || !VoiceCall.canDial(recipient))
+                Button { showingConversationSettings = true } label: {
+                    Label(AppLanguage.text("聊天设置"), systemImage: "line.3.horizontal")
                 }
             }
+        }
+        .navigationDestination(isPresented: $showingConversationSettings) {
+            ConversationSettingsPage(model: model, recipient: recipient)
         }
         .navigationDestination(isPresented: $showingContactDetails) {
             ContactDetails(id: contact?.id, fallbackRecipient: recipient, account: model.account, dial: dial) { number in
                 showingContactDetails = false
                 if number != recipient { openMessages(number) }
             }
-            .toolbar(.hidden, for: .tabBar)
         }
-        .confirmationDialog(AppLanguage.text("启用标准回执？"), isPresented: $confirmCPIM, titleVisibility: .visible) {
-            Button(AppLanguage.text("启用")) { setCPIM(true) }
+        .fullScreenCover(isPresented: $showingCamera) {
+            ChatCamera { image in
+                showingCamera = false
+                if let image { sendLibraryMedia([.camera(image)]) }
+            }
+            .ignoresSafeArea()
+        }
+        .alert(AppLanguage.text("找不到原消息"), isPresented: $quoteUnavailable) {
+            Button(AppLanguage.text("好"), role: .cancel) {}
+        }
+        .sheet(item: $messageToForward) { message in
+            ChatPhotoForwardSheet(model: model, files: [], message: message) {
+                messageToForward = nil
+            }
+        }
+        .alert(AppLanguage.text("删除消息"), isPresented: Binding(
+            get: { messageToDelete != nil },
+            set: { if !$0 { messageToDelete = nil } }
+        ), presenting: messageToDelete) { message in
+            Button(AppLanguage.text("删除消息"), role: .destructive) {
+                if voicePlayback.activeID == message.id { voicePlayback.stop() }
+                model.deleteLocalMessage(message.id)
+            }
             Button(AppLanguage.text("取消"), role: .cancel) {}
-        } message: {
-            Text(AppLanguage.text("只有确认对方客户端支持 CPIM 时才启用。否则对方可能看到消息封装内容。"))
+        } message: { _ in
+            Text(AppLanguage.text("这条消息只会从这台设备删除。"))
         }
         .sheet(isPresented: $choosingPhoto) {
             ChatPhotoPicker(canConfigureVideoAudio: { !model.voice.phase.active }) { items in
@@ -2112,6 +2447,28 @@ struct Conversation: View {
         var transaction = Transaction()
         transaction.disablesAnimations = true
         withTransaction(transaction) { gallery = selection }
+    }
+
+    private func openCamera() {
+        guard !openingCamera, !model.sending, !loadingMedia else { return }
+        guard UIImagePickerController.isSourceTypeAvailable(.camera) else {
+            model.error = AppLanguage.text("无法使用相机。")
+            return
+        }
+        openingCamera = true
+        composerFocused = false
+        Task {
+            defer { openingCamera = false }
+            let status = AVCaptureDevice.authorizationStatus(for: .video)
+            let allowed = status == .notDetermined
+                ? await AVCaptureDevice.requestAccess(for: .video)
+                : status == .authorized
+            if allowed {
+                showingCamera = true
+            } else {
+                model.error = AppLanguage.text("请在设置中允许相机权限后再拍照。")
+            }
+        }
     }
 
     private func sendLibraryMedia(_ items: [LibraryMediaSelection]) {
@@ -2160,35 +2517,278 @@ struct Conversation: View {
         pendingMedia = try DraftMedia.read(url, kind: kind, name: name)
     }
 
+    private func quotedSender(for source: OutgoingMessage?, contacts: [String: SIPContact]) -> String? {
+        guard let source, let account = model.account else { return nil }
+        let number = source.incoming == true ? source.recipient : account.user
+        return contacts[number]?.displayName(fallback: number) ?? number
+    }
+
+    private func jumpToOriginal(of reply: OutgoingMessage) {
+        guard let source = reply.quote?.sourceID else { return }
+        let conversation = model.history.filter { $0.recipient == recipient }
+        guard let index = conversation.firstIndex(where: { $0.id != reply.id && $0.matchesReference(source) }) else {
+            quoteUnavailable = true
+            return
+        }
+        followingLatest = false
+        pendingPageAnchor = nil
+        oldestVisibleRow = nil
+        messageLimit = max(messageLimit, index + Self.historyPageSize)
+        quoteJumpID = conversation[index].id
+        showLatestShortcut = true
+    }
+
+    private func returnToLatestMessage() {
+        followingLatest = true
+        quoteJumpID = nil
+        pendingPageAnchor = nil
+        oldestVisibleRow = nil
+        latestJumpRequest = UUID()
+    }
+
     private func send() {
         let original = draft
         let body = original.trimmingCharacters(in: .whitespacesAndNewlines)
         let media = pendingMedia
-        let standardReceipts = useCPIM
+        let quote = draftQuote
         Task {
-            if await model.send(to: recipient, text: body, media: media, useCPIM: standardReceipts) {
+            if await model.send(to: recipient, text: body, media: media, quote: quote) {
                 if media != nil { pendingMedia = nil }
-                else if draft == original { draft = "" }
+                else {
+                    if draft == original { draft = "" }
+                    if draftQuote == quote { draftQuote = nil }
+                    if quote != nil { returnToLatestMessage() }
+                }
             }
         }
     }
 }
 
+private struct ConversationSettingsPage: View {
+    @ObservedObject var model: PhoneModel
+    let recipient: String
+    @AppStorage(SIPContact.storageKey) private var savedContacts = Data()
+    @State private var editing: SIPContact?
+    @State private var confirmingRemoval = false
+
+    private var contact: SIPContact? {
+        SIPContact.byRecipient(savedContacts, account: model.account)[recipient]
+    }
+
+    private var media: [OutgoingMessage] {
+        model.history.filter { $0.recipient == recipient && $0.hasVisualPreview }
+    }
+
+    var body: some View {
+        let previews = media
+        Form {
+            Section {
+                if let contact {
+                    Button(role: .destructive) {
+                        confirmingRemoval = true
+                    } label: {
+                        Label(AppLanguage.text("删除好友"), systemImage: "person.badge.minus")
+                    }
+                    .confirmationDialog(AppLanguage.text("删除好友"), isPresented: $confirmingRemoval,
+                                        titleVisibility: .visible) {
+                        Button(AppLanguage.text("删除好友"), role: .destructive) {
+                            let remaining = SIPContact.load(savedContacts).filter { $0.id != contact.id }
+                            if let data = try? JSONEncoder().encode(remaining) { savedContacts = data }
+                        }
+                    }
+                } else if let account = model.account {
+                    Button {
+                        var draft = SIPContact()
+                        let port = account.port == 5060 ? "" : ":\(account.port)"
+                        draft.address = "sip:\(recipient)@\(account.host)\(port)"
+                        editing = draft
+                    } label: {
+                        Label(AppLanguage.text("添加好友"), systemImage: "person.badge.plus")
+                    }
+                }
+                if let account = model.account {
+                    ConversationReminderToggle(key: NotificationPreferences.conversationMutedKey(
+                        account: account, recipient: recipient
+                    ))
+                }
+            }
+            Section {
+                NavigationLink {
+                    ConversationMediaPage(model: model, recipient: recipient,
+                                          peerName: contact?.displayName(fallback: recipient) ?? recipient)
+                } label: {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(AppLanguage.text("图片和视频"))
+                        if !previews.isEmpty {
+                            HStack(spacing: 5) {
+                                ForEach(Array(previews.prefix(4))) { item in
+                                    ConversationMediaThumbnail(model: model, message: item)
+                                        .frame(maxWidth: 64)
+                                        .accessibilityHidden(true)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .navigationTitle(AppLanguage.text("聊天设置"))
+        .navigationBarTitleDisplayMode(.inline)
+        .navigationDestination(item: $editing) { draft in
+            ContactEditor(draft: draft, existing: false) { updated in
+                guard let data = SIPContact.saving(updated, in: savedContacts) else { return false }
+                savedContacts = data
+                return true
+            }
+        }
+    }
+}
+
+private struct ConversationReminderToggle: View {
+    @AppStorage private var muted: Bool
+
+    init(key: String) {
+        _muted = AppStorage(wrappedValue: false, key)
+    }
+
+    var body: some View {
+        Toggle(isOn: Binding(get: { !muted }, set: { muted = !$0 })) {
+            Label(AppLanguage.text("消息提醒"), systemImage: "bell")
+        }
+    }
+}
+
+private struct ConversationMediaPage: View {
+    @ObservedObject var model: PhoneModel
+    let recipient: String
+    let peerName: String
+    @State private var gallery: ChatImageGallery.Selection?
+
+    var body: some View {
+        let media = model.history.filter { $0.recipient == recipient && $0.hasVisualPreview }
+        let calendar = Calendar.current
+        let groups = Dictionary(grouping: media) { calendar.startOfDay(for: $0.sentAt) }
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 14, pinnedViews: [.sectionHeaders]) {
+                ForEach(groups.keys.sorted(by: >), id: \.self) { day in
+                    Section {
+                        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 4), count: 3), spacing: 4) {
+                            ForEach(groups[day] ?? []) { item in
+                                Button {
+                                    let cached = MessageBubble.cachedThumbnail(for: item.id, account: model.account)
+                                    gallery = .init(id: item.id, media: Array(media.reversed()), thumbnail: cached)
+                                } label: {
+                                    ConversationMediaThumbnail(model: model, message: item)
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel(item.attachment?.name ?? AppLanguage.text("图片和视频"))
+                                .accessibilityValue(item.sentAt.shortCommunicationTime)
+                            }
+                        }
+                    } header: {
+                        Text(day.formatted(.dateTime.year().month().day().locale(AppLanguage.formattingLocale)))
+                            .font(.headline)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.vertical, 7)
+                            .background(.background)
+                    }
+                }
+            }
+            .padding(.horizontal)
+        }
+        .overlay {
+            if media.isEmpty {
+                ContentUnavailableView(AppLanguage.text("暂无图片或视频"), systemImage: "photo.on.rectangle")
+            }
+        }
+        .navigationTitle(AppLanguage.text("图片和视频"))
+        .navigationBarTitleDisplayMode(.inline)
+        .fullScreenCover(item: $gallery) { selection in
+            ChatImageGallery(model: model, selection: selection, peerName: peerName) { gallery = nil }
+        }
+    }
+}
+
+private struct ConversationMediaThumbnail: View {
+    let model: PhoneModel
+    let message: OutgoingMessage
+    @State private var image: UIImage?
+
+    var body: some View {
+        let video = message.attachment?.isVideo == true
+        Color(uiColor: .secondarySystemBackground)
+            .aspectRatio(1, contentMode: .fit)
+            .overlay {
+                GeometryReader { geometry in
+                    if let preview = image ?? MessageBubble.cachedThumbnail(for: message.id, account: model.account) {
+                        Image(uiImage: preview)
+                            .resizable()
+                            .scaledToFill()
+                            .frame(width: geometry.size.width, height: geometry.size.height)
+                            .clipped()
+                    } else {
+                        Image(systemName: video ? "video" : "photo")
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
+                }
+            }
+            .overlay(alignment: .bottomTrailing) {
+                if video {
+                    Image(systemName: "play.fill")
+                        .font(.caption2)
+                        .foregroundStyle(.white)
+                        .padding(5)
+                        .background(.black.opacity(0.65), in: .circle)
+                        .padding(4)
+                }
+            }
+            .clipShape(.rect(cornerRadius: 5))
+            .task(id: message.id) {
+                guard MessageBubble.cachedThumbnail(for: message.id, account: model.account) == nil,
+                      let attachment = message.attachment else { return }
+                if !video, let cached = ChatImageThumbnails.image(for: attachment.url.lastPathComponent) {
+                    image = cached
+                    return
+                }
+                guard let service = model.attachmentService,
+                      let file = try? await service.file(attachment, outgoing: message.incoming != true),
+                      !Task.isCancelled else { return }
+                if video {
+                    let generator = AVAssetImageGenerator(asset: AVURLAsset(url: file))
+                    generator.appliesPreferredTrackTransform = true
+                    generator.maximumSize = CGSize(width: 360, height: 360)
+                    if let frame = try? await generator.image(at: .zero).image, !Task.isCancelled {
+                        image = UIImage(cgImage: frame)
+                    }
+                } else {
+                    let thumbnail = await Task.detached(priority: .utility) { chatPhotoImage(file, maxPixels: 360) }.value
+                    if !Task.isCancelled { image = thumbnail }
+                }
+            }
+    }
+}
+
+private struct ChatMediaLayout: Equatable {
+    let id: UUID
+    let height: CGFloat
+}
+
 private struct ChatBottomPin: UIViewRepresentable {
     let enabled: Bool
-    let imageHeight: CGFloat
+    let mediaLayout: ChatMediaLayout?
 
     func makeUIView(context: Context) -> PinView { PinView() }
 
     func updateUIView(_ view: PinView, context: Context) {
-        view.update(enabled: enabled, imageHeight: imageHeight)
+        view.update(enabled: enabled, mediaLayout: mediaLayout)
     }
 
     final class PinView: UIView {
         private weak var scroll: UIScrollView?
         private var sizeObservation: NSKeyValueObservation?
         private var enabled = false
-        private var imageHeight: CGFloat = 0
+        private var mediaLayout: ChatMediaLayout?
         private var pending: DispatchWorkItem?
 
         override func didMoveToWindow() {
@@ -2207,10 +2807,10 @@ private struct ChatBottomPin: UIViewRepresentable {
             if scroll == nil { connect() }
         }
 
-        func update(enabled: Bool, imageHeight: CGFloat) {
-            let changed = self.enabled != enabled || self.imageHeight != imageHeight
+        func update(enabled: Bool, mediaLayout: ChatMediaLayout?) {
+            let changed = self.enabled != enabled || self.mediaLayout != mediaLayout
             self.enabled = enabled
-            self.imageHeight = imageHeight
+            self.mediaLayout = mediaLayout
             if !enabled { pending?.cancel() }
             else if changed { schedule() }
         }
@@ -2246,11 +2846,47 @@ private struct ChatBottomPin: UIViewRepresentable {
     }
 }
 
+private struct ChatCamera: UIViewControllerRepresentable {
+    let finish: (UIImage?) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(finish: finish) }
+
+    func makeUIViewController(context: Context) -> UIImagePickerController {
+        let camera = UIImagePickerController()
+        camera.sourceType = .camera
+        camera.mediaTypes = [UTType.image.identifier]
+        camera.cameraCaptureMode = .photo
+        camera.delegate = context.coordinator
+        return camera
+    }
+
+    func updateUIViewController(_ controller: UIImagePickerController, context: Context) {
+        context.coordinator.finish = finish
+    }
+
+    final class Coordinator: NSObject, UIImagePickerControllerDelegate, UINavigationControllerDelegate {
+        var finish: (UIImage?) -> Void
+
+        init(finish: @escaping (UIImage?) -> Void) { self.finish = finish }
+
+        func imagePickerControllerDidCancel(_ picker: UIImagePickerController) {
+            finish(nil)
+        }
+
+        func imagePickerController(_ picker: UIImagePickerController,
+                                   didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]) {
+            finish(info[.originalImage] as? UIImage)
+        }
+    }
+}
+
 private enum LibraryMediaSelection {
     case asset(PHAsset)
     case provider(NSItemProvider)
     case prepared(DraftMedia)
+    case camera(UIImage)
 
+    @MainActor
     func media() async throws -> DraftMedia {
         switch self {
         case .asset(let asset):
@@ -2259,6 +2895,19 @@ private enum LibraryMediaSelection {
             return try await Self.readProvider(provider)
         case .prepared(let media):
             return media
+        case .camera(let image):
+            let longestSide = max(image.size.width, image.size.height)
+            guard longestSide > 0 else { throw AttachmentError.download }
+            let factor = min(1, 2400 / longestSide)
+            let size = CGSize(width: image.size.width * factor, height: image.size.height * factor)
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = 1
+            let renderer = UIGraphicsImageRenderer(size: size, format: format)
+            let data = renderer.jpegData(withCompressionQuality: 0.86) { _ in
+                image.draw(in: CGRect(origin: .zero, size: size))
+            }
+            guard (1...AttachmentService.maxSize).contains(data.count) else { throw AttachmentError.size }
+            return DraftMedia(name: AppLanguage.text("图片") + ".jpg", kind: .image, data: data)
         }
     }
 
@@ -2442,6 +3091,30 @@ private struct SystemChatMediaReview: View {
     }
 }
 
+private struct LimitedPhotoAccessPresenter: UIViewControllerRepresentable {
+    let request: UUID?
+    let finished: () -> Void
+
+    func makeUIViewController(context: Context) -> UIViewController { UIViewController() }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func updateUIViewController(_ controller: UIViewController, context: Context) {
+        guard let request, request != context.coordinator.handledRequest else { return }
+        context.coordinator.handledRequest = request
+        Task { @MainActor in
+            if PHPhotoLibrary.authorizationStatus(for: .readWrite) == .limited, let parent = controller.parent {
+                _ = await PHPhotoLibrary.shared().presentLimitedLibraryPicker(from: parent)
+            }
+            finished()
+        }
+    }
+
+    final class Coordinator {
+        var handledRequest: UUID?
+    }
+}
+
 private struct ChatPhotoPicker: View {
     let canConfigureVideoAudio: () -> Bool
     let send: ([LibraryMediaSelection]) -> Void
@@ -2469,11 +3142,20 @@ private struct ChatPhotoPicker: View {
     @State private var albumAssets: [PHAsset] = []
     @State private var assets: [PHAsset] = []
     @State private var selection: [PHAsset] = []
+    private struct Preview: Identifiable {
+        let id: String
+        let thumbnail: UIImage?
+    }
+
     @State private var previewID: String?
-    @State private var reviewing = false
+    @State private var preview: Preview?
     @State private var sendingSelection = false
     @State private var systemSelection: [LibraryMediaSelection]?
-    @State private var showingSystemPicker = PHPhotoLibrary.authorizationStatus(for: .readWrite) != .authorized
+    @State private var libraryAccess = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+    @State private var showingSystemPicker = false
+    @State private var limitedAccessRequest: UUID?
+
+    private var canBrowseLibrary: Bool { libraryAccess == .authorized || libraryAccess == .limited }
 
     private var filteredAssets: [PHAsset] {
         let source = albumID == nil ? assets : albumAssets
@@ -2495,7 +3177,7 @@ private struct ChatPhotoPicker: View {
             if let systemSelection {
                 SystemChatMediaReview(items: systemSelection, canConfigureVideoAudio: canConfigureVideoAudio,
                                       chooseAgain: { self.systemSelection = nil }, send: send)
-            } else if showingSystemPicker {
+            } else if !canBrowseLibrary {
                 SystemChatMediaPicker { items in
                     if items.isEmpty { dismiss() }
                     else { systemSelection = items }
@@ -2509,19 +3191,43 @@ private struct ChatPhotoPicker: View {
                     } else {
                         albumGrid
                     }
+                    if libraryAccess == .limited {
+                        Button(AppLanguage.text("授权更多照片"), systemImage: "plus.circle") {
+                            limitedAccessRequest = UUID()
+                        }
+                        .disabled(limitedAccessRequest != nil)
+                        .padding(.bottom, 8)
+                    } else {
+                        Button(AppLanguage.text("系统相册"), systemImage: "photo.on.rectangle") {
+                            showingSystemPicker = true
+                        }
+                        .padding(.bottom, 8)
+                    }
                 }
                 .background(Color(uiColor: .systemBackground))
             }
         }
-        .task { await loadLibrary() }
+        .background {
+            LimitedPhotoAccessPresenter(request: limitedAccessRequest) {
+                loadLibrary()
+                limitedAccessRequest = nil
+            }
+            .frame(width: 0, height: 0)
+        }
+        .sheet(isPresented: $showingSystemPicker) {
+            SystemChatMediaPicker { items in
+                showingSystemPicker = false
+                if !items.isEmpty { systemSelection = items }
+            }
+        }
+        .task { loadLibrary() }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
-            Task { await loadLibrary() }
+            loadLibrary()
         }
         .onChange(of: albumID) { _, _ in loadAlbum() }
-        .fullScreenCover(isPresented: $reviewing, onDismiss: { previewID = nil }) {
-            if let previewID {
-                photoReview(currentID: previewID)
-            }
+        .fullScreenCover(item: $preview, onDismiss: { previewID = nil }) { initial in
+            photoReview(currentID: previewID ?? initial.id, initial: initial)
+                .presentationBackground(.black)
         }
     }
 
@@ -2632,10 +3338,10 @@ private struct ChatPhotoPicker: View {
         }
     }
 
-    private func photoReview(currentID: String) -> some View {
+    private func photoReview(currentID: String, initial: Preview) -> some View {
         VStack(spacing: 0) {
             HStack {
-                Button { reviewing = false } label: {
+                Button { preview = nil } label: {
                     Image(systemName: "chevron.left").frame(width: 48, height: 44)
                 }
                 .accessibilityLabel(AppLanguage.text("关闭"))
@@ -2647,8 +3353,11 @@ private struct ChatPhotoPicker: View {
             }
             .frame(height: 52)
 
-            PhotoPager(items: reviewAssets.map { PhotoPage(id: $0.localIdentifier, source: .library($0)) },
-                       selection: currentID, close: { reviewing = false },
+            PhotoPager(items: reviewAssets.map { asset in
+                let placeholder = asset.localIdentifier == initial.id ? initial.thumbnail : nil
+                return PhotoPage(id: asset.localIdentifier, source: .library(asset), placeholder: placeholder)
+            },
+                       selection: currentID, close: { preview = nil },
                        canConfigureVideoAudio: canConfigureVideoAudio, selected: { previewID = $0 })
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 
@@ -2661,6 +3370,9 @@ private struct ChatPhotoPicker: View {
                                     .frame(width: 54, height: 54)
                                     .clipped()
                                     .clipShape(.rect(cornerRadius: 6))
+                                    .overlay(alignment: .bottomTrailing) {
+                                        if asset.mediaType == .video { PhotoVideoBadge(duration: nil) }
+                                    }
                                     .overlay {
                                         if asset.localIdentifier == currentID {
                                             RoundedRectangle(cornerRadius: 6)
@@ -2693,19 +3405,23 @@ private struct ChatPhotoPicker: View {
         .foregroundStyle(.white)
         .background(Color.black.ignoresSafeArea())
         .environment(\.colorScheme, .dark)
-        .accessibilityAction(.escape) { reviewing = false }
+        .accessibilityAction(.escape) { preview = nil }
     }
 
     private func photoCell(_ asset: PHAsset, side: CGFloat) -> some View {
         ZStack(alignment: .bottomTrailing) {
             Button {
-                previewID = asset.localIdentifier
-                reviewing = true
+                previewID = nil
+                preview = Preview(id: asset.localIdentifier,
+                                  thumbnail: PhotoAssetImage.cachedThumbnail(for: asset))
             } label: {
-                PhotoAssetImage(asset: asset, showsVideoDuration: true)
+                PhotoAssetImage(asset: asset)
                     .frame(width: side, height: side)
                     .clipped()
                     .contentShape(Rectangle())
+                    .overlay(alignment: .bottomTrailing) {
+                        if asset.mediaType == .video { PhotoVideoBadge(duration: asset.duration) }
+                    }
             }
             .buttonStyle(.plain)
             .accessibilityLabel(AppLanguage.text(asset.mediaType == .video ? "视频" : "图片"))
@@ -2760,16 +3476,13 @@ private struct ChatPhotoPicker: View {
     private func sendSelection() {
         guard !selection.isEmpty, !sendingSelection else { return }
         sendingSelection = true
-        reviewing = false
+        preview = nil
         send(selection.map { .asset($0) })
     }
 
-    private func loadLibrary() async {
-        guard !showingSystemPicker else { return }
-        guard PHPhotoLibrary.authorizationStatus(for: .readWrite) == .authorized else {
-            showingSystemPicker = true
-            return
-        }
+    private func loadLibrary() {
+        libraryAccess = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+        guard canBrowseLibrary else { return }
         let options = PHFetchOptions()
         options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
         var media: [PHAsset] = []
@@ -2854,9 +3567,30 @@ private struct ChatPhotoPicker: View {
     }
 }
 
+private struct PhotoVideoBadge: View {
+    let duration: TimeInterval?
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Image(systemName: "play.fill")
+            if let duration {
+                Text(Duration.seconds(duration.rounded(.down))
+                    .formatted(.time(pattern: duration >= 3600 ? .hourMinuteSecond : .minuteSecond)))
+                    .monospacedDigit()
+            }
+        }
+        .font(.caption.weight(.semibold))
+        .foregroundStyle(.white)
+        .padding(.horizontal, 7)
+        .padding(.vertical, 4)
+        .background(.black.opacity(0.82), in: .capsule)
+        .padding(5)
+        .accessibilityHidden(true)
+    }
+}
+
 private struct PhotoAssetImage: View {
     let asset: PHAsset
-    var showsVideoDuration = false
     @State private var image: UIImage?
     @State private var request: PHImageRequestID?
     @State private var requestToken: UUID?
@@ -2868,29 +3602,14 @@ private struct PhotoAssetImage: View {
         return cache
     }()
 
+    static func cachedThumbnail(for asset: PHAsset) -> UIImage? {
+        cache.object(forKey: asset.localIdentifier as NSString)
+    }
+
     var body: some View {
         Group {
             if let image { Image(uiImage: image).resizable().scaledToFill() }
             else { Rectangle().fill(.secondary.opacity(0.15)) }
-        }
-        .overlay(alignment: .bottomLeading) {
-            if asset.mediaType == .video {
-                HStack(spacing: 4) {
-                    Image(systemName: "play.fill")
-                    if showsVideoDuration {
-                        Text(Duration.seconds(asset.duration.rounded(.down))
-                            .formatted(.time(pattern: asset.duration >= 3600 ? .hourMinuteSecond : .minuteSecond)))
-                            .monospacedDigit()
-                    }
-                }
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.white)
-                .padding(.horizontal, 7)
-                .padding(.vertical, 4)
-                .background(.black.opacity(0.82), in: .capsule)
-                .padding(5)
-                .accessibilityHidden(true)
-            }
         }
         .onAppear {
             let key = asset.localIdentifier as NSString
@@ -2931,11 +3650,57 @@ private struct PhotoAssetImage: View {
 
 private struct DeliveryStatusIcon: View {
     let state: DeliveryState
+    var pending = false
+    @ScaledMetric(relativeTo: .caption2) private var iconWidth: CGFloat = 18
+    @ScaledMetric(relativeTo: .caption2) private var iconHeight: CGFloat = 15
 
     var body: some View {
-        Image(systemName: state.symbol)
+        Image(systemName: pending ? "clock" : state.symbol)
             .foregroundStyle(state == .submitted ? Color.gray : .green)
-            .accessibilityLabel(Text(state.label))
+            .frame(width: iconWidth, height: iconHeight)
+            .transaction { $0.animation = nil }
+            .accessibilityLabel(Text(pending ? AppLanguage.text("发送中") : state.label))
+    }
+}
+
+enum ChatImageThumbnails {
+    private static let directory = URL.applicationSupportDirectory
+        .appendingPathComponent("ChatImageThumbnails", isDirectory: true)
+
+    private static func file(for id: String) -> URL? {
+        guard id.range(of: #"^[a-f0-9]{48}$"#, options: .regularExpression) != nil else { return nil }
+        if let shared = try? ShareInbox.sharedThumbnail(for: id),
+           FileManager.default.fileExists(atPath: shared.path) { return shared }
+        return directory.appendingPathComponent(id).appendingPathExtension("jpg")
+    }
+
+    static func image(for id: String) -> UIImage? {
+        file(for: id).flatMap { UIImage(contentsOfFile: $0.path) }
+    }
+
+    static func size(for id: String) -> Int64 {
+        guard let file = file(for: id),
+              let size = try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize else { return 0 }
+        return Int64(size)
+    }
+
+    static func remove(_ id: String) {
+        if let file = file(for: id) { try? FileManager.default.removeItem(at: file) }
+    }
+
+    static func save(_ image: UIImage, for id: String) throws {
+        guard let file = file(for: id), let data = image.jpegData(compressionQuality: 0.84) else {
+            throw AttachmentError.download
+        }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try data.write(to: file, options: [.atomic, .completeFileProtection])
+    }
+
+    static func preserve(from original: URL) throws {
+        let id = original.deletingLastPathComponent().lastPathComponent
+        if image(for: id) != nil { return }
+        guard let thumbnail = chatPhotoImage(original, maxPixels: 660) else { throw AttachmentError.download }
+        try save(thumbnail, for: id)
     }
 }
 
@@ -2972,6 +3737,7 @@ private struct ChatImageGallery: View {
     @State private var closing = false
     @State private var files: [UUID: URL] = [:]
     @State private var failedID: UUID?
+    @State private var storedThumbnails: [UUID: UIImage] = [:]
     @State private var retry = 0
     @State private var currentID: UUID?
     @State private var forwarding: ChatPhotoPreviewItem?
@@ -2984,16 +3750,28 @@ private struct ChatImageGallery: View {
         selection.media.first { $0.id == selectedID }
     }
 
+    private func adjacentPhotos(to id: UUID) -> [OutgoingMessage] {
+        guard let index = selection.media.firstIndex(where: { $0.id == id }) else { return [] }
+        return [index - 1, index + 1].compactMap { neighbor in
+            guard selection.media.indices.contains(neighbor),
+                  selection.media[neighbor].attachment?.kind == .image else { return nil }
+            return selection.media[neighbor]
+        }
+    }
+
     private var pages: [PhotoPage] {
-        selection.media.map { item in
+        let neighboring = Set(adjacentPhotos(to: selectedID).map(\.id))
+        return selection.media.map { item in
             let source: PhotoPage.Source
             if let file = files[item.id] {
                 source = item.attachment?.isVideo == true ? .video(file) : .file(file)
             } else {
                 source = .waiting(item.id)
             }
-            return PhotoPage(id: item.id.uuidString, source: source,
-                             placeholder: item.id == selection.id ? selection.thumbnail : nil)
+            let thumbnail = storedThumbnails[item.id]
+                ?? (item.id == selection.id ? selection.thumbnail : nil)
+                ?? (neighboring.contains(item.id) ? MessageBubble.cachedThumbnail(for: item.id, account: model.account) : nil)
+            return PhotoPage(id: item.id.uuidString, source: source, placeholder: thumbnail)
         }
     }
 
@@ -3023,12 +3801,12 @@ private struct ChatImageGallery: View {
             .frame(height: 52)
 
             PhotoPager(items: pages, selection: selectedID.uuidString, close: dismissPreview,
-                       canConfigureVideoAudio: { !model.voice.phase.active }) {
+                       canConfigureVideoAudio: { !model.voice.phase.active }, preloadsAdjacentImages: true) {
                 currentID = UUID(uuidString: $0)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .overlay {
-                if files[selectedID] == nil {
+                if files[selectedID] == nil, storedThumbnails[selectedID] == nil {
                     if failedID == selectedID {
                         Button { retry += 1 } label: {
                             Image(systemName: "arrow.clockwise")
@@ -3067,7 +3845,7 @@ private struct ChatImageGallery: View {
             withAnimation(.easeOut(duration: 0.23)) { visible = true }
         }
         .task(id: LoadRequest(id: selectedID, retry: retry)) {
-            await loadSelected(selectedID)
+            await loadNearby(selectedID)
         }
         .sheet(item: $forwarding, onDismiss: {
             if forwardCompleted {
@@ -3095,10 +3873,39 @@ private struct ChatImageGallery: View {
         }
     }
 
+    private func loadNearby(_ id: UUID) async {
+        guard let service = model.attachmentService else { return }
+        let neighbors = adjacentPhotos(to: id)
+        let nearby = neighbors + selection.media.filter { $0.id == id }
+        var thumbnails: [UUID: UIImage] = [:]
+        for item in nearby {
+            guard let attachment = item.attachment, attachment.kind == .image,
+                  let image = storedThumbnails[item.id]
+                    ?? ChatImageThumbnails.image(for: attachment.url.lastPathComponent) else { continue }
+            thumbnails[item.id] = image
+        }
+        storedThumbnails = thumbnails
+        for item in nearby where files[item.id] == nil {
+            guard let attachment = item.attachment,
+                  let url = try? service.localFile(attachment, outgoing: item.incoming != true),
+                  FileManager.default.fileExists(atPath: url.path) else { continue }
+            files[item.id] = url
+        }
+        await loadSelected(id)
+        for item in neighbors where files[item.id] == nil && storedThumbnails[item.id] == nil {
+            guard !Task.isCancelled, let attachment = item.attachment else { return }
+            let file = try? await service.file(attachment, outgoing: item.incoming != true)
+            if Task.isCancelled { return }
+            files[item.id] = file
+        }
+    }
+
     private func loadSelected(_ id: UUID) async {
-        guard files[id] == nil, let message = selection.media.first(where: { $0.id == id }),
+        guard let message = selection.media.first(where: { $0.id == id }),
+              files[id] == nil || message.incoming == true,
               let attachment = message.attachment, let service = model.attachmentService else { return }
         failedID = nil
+        if files[id] == nil, storedThumbnails[id] != nil { return }
         do {
             let file = try await service.file(attachment, outgoing: message.incoming != true)
             try Task.checkCancellation()
@@ -3167,6 +3974,7 @@ private struct PhotoPager: UIViewControllerRepresentable {
     let selection: String
     let close: () -> Void
     let canConfigureVideoAudio: () -> Bool
+    var preloadsAdjacentImages = false
     let selected: (String) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(pager: self) }
@@ -3189,6 +3997,7 @@ private struct PhotoPager: UIViewControllerRepresentable {
         private var paging = false
         private var pending: PhotoPager?
         private let cache = NSCache<NSString, UIImage>()
+        private var prefetch: [URL: Task<Void, Never>] = [:]
 
         init(pager: PhotoPager) {
             self.pager = pager
@@ -3203,8 +4012,12 @@ private struct PhotoPager: UIViewControllerRepresentable {
             pager = newPager
             let item = pager.items.first { $0.id == pager.selection } ?? pager.items.first
             guard let item else { return }
+            preloadPhotos(around: item.id)
             let visible = controller.viewControllers?.first as? PhotoPageController
-            guard visible?.item.id != item.id || visible?.item.source != item.source else { return }
+            if let visible, visible.item.id == item.id, visible.item.source == item.source {
+                visible.updateWaitingThumbnail(item.placeholder)
+                return
+            }
             let next = page(item)
             visible?.setPlaybackVisible(false)
             controller.setViewControllers([next], direction: .forward, animated: false) { [weak controller, weak next] _ in
@@ -3212,6 +4025,35 @@ private struct PhotoPager: UIViewControllerRepresentable {
                       controller.viewControllers?.first === next else { return }
                 next.setPlaybackVisible(true)
             }
+        }
+
+        private func preloadPhotos(around id: String) {
+            guard pager.preloadsAdjacentImages,
+                  let index = pager.items.firstIndex(where: { $0.id == id }) else { return }
+            let nearby: Set<URL> = Set([index - 1, index + 1].compactMap { neighbor in
+                guard pager.items.indices.contains(neighbor),
+                      case .file(let url) = pager.items[neighbor].source else { return nil }
+                return url
+            })
+            for url in Array(prefetch.keys) where !nearby.contains(url) {
+                prefetch.removeValue(forKey: url)?.cancel()
+            }
+            for url in nearby {
+                let key = url.absoluteString as NSString
+                guard prefetch[url] == nil, cache.object(forKey: key) == nil else { continue }
+                prefetch[url] = Task { [weak self] in
+                    let image = await PhotoPage.Source.file(url).image()
+                    guard !Task.isCancelled, let self else { return }
+                    self.prefetch[url] = nil
+                    if let image, let frame = image.cgImage {
+                        self.cache.setObject(image, forKey: key, cost: frame.bytesPerRow * frame.height)
+                    }
+                }
+            }
+        }
+
+        deinit {
+            for task in prefetch.values { task.cancel() }
         }
 
         private func page(_ item: PhotoPage) -> PhotoPageController {
@@ -3249,6 +4091,7 @@ private struct PhotoPager: UIViewControllerRepresentable {
                 self.pending = nil
                 apply(PhotoPager(items: pending.items, selection: visible?.item.id ?? pending.selection,
                                      close: pending.close, canConfigureVideoAudio: pending.canConfigureVideoAudio,
+                                     preloadsAdjacentImages: pending.preloadsAdjacentImages,
                                      selected: pending.selected), to: controller)
             }
             if let current = controller.viewControllers?.first as? PhotoPageController,
@@ -3287,6 +4130,11 @@ private final class PhotoPageController: UIViewController, UIScrollViewDelegate,
     }
 
     required init?(coder: NSCoder) { nil }
+
+    func updateWaitingThumbnail(_ image: UIImage?) {
+        guard case .waiting = item.source, let image else { return }
+        photo.image = image
+    }
 
     override func loadView() {
         if case .video(let file) = item.source {
@@ -3544,6 +4392,7 @@ private final class ChatVideoSurface: UIView {
 private struct ChatPhotoForwardSheet: View {
     @ObservedObject var model: PhoneModel
     let files: [URL]
+    var message: OutgoingMessage? = nil
     var title: String.LocalizationValue = "转发"
     var sentFile: (URL) -> Void = { _ in }
     let sent: () -> Void
@@ -3553,7 +4402,7 @@ private struct ChatPhotoForwardSheet: View {
     @State private var forwarding = false
     @State private var failure: String?
     @State private var selected: [String] = []
-    @State private var sentRecipients: [URL: Set<String>] = [:]
+    @State private var sentRecipients: [Int: Set<String>] = [:]
 
     private var selectionLocked: Bool { !sentRecipients.isEmpty }
 
@@ -3564,14 +4413,10 @@ private struct ChatPhotoForwardSheet: View {
     }
 
     private var recipients: [String] {
-        Set(contacts.keys).union(model.history.map(\.recipient))
-            .filter { $0 != model.account?.user && SIPAccount.validUser($0) }
-            .sorted {
-                let lhs = contacts[$0]?.displayName(fallback: $0) ?? $0
-                let rhs = contacts[$1]?.displayName(fallback: $1) ?? $1
-                let order = lhs.localizedStandardCompare(rhs)
-                return order == .orderedSame ? $0 < $1 : order == .orderedAscending
-            }
+        guard let account = model.account else { return [] }
+        return ShareInbox.Session(host: account.host, port: account.port, user: account.user,
+                                  recipients: model.shareRecipients(account: account, contacts: contacts))
+            .recipientsByRecentShare().map(\.number)
     }
 
     var body: some View {
@@ -3647,32 +4492,106 @@ private struct ChatPhotoForwardSheet: View {
             .contentShape(Rectangle())
         }
         .accessibilityAddTraits(isSelected ? .isSelected : [])
-        .disabled(selectionLocked)
+        .disabled(selectionLocked && !isSelected)
     }
 
     private func forward(to destinations: [String]) async {
         defer { forwarding = false }
         guard let identity = model.account?.identity else { return }
+        var errors: [String: String] = [:]
         do {
-            for file in files {
-                let remaining = destinations.filter { sentRecipients[file]?.contains($0) != true }
-                guard !remaining.isEmpty else { continue }
-                let kind: MediaKind = ShareInbox.isVideo(named: file.lastPathComponent) ? .file : .image
-                let media = try DraftMedia.read(file, kind: kind, name: file.lastPathComponent, copyVideo: false)
-                for destination in remaining {
-                    guard model.account?.identity == identity,
-                          await model.send(to: destination, text: "", media: media) else {
-                        failure = model.error ?? AttachmentError.upload.localizedDescription
-                        model.error = nil
-                        return
-                    }
-                    sentRecipients[file, default: []].insert(destination)
+            let count = message == nil ? files.count : 1
+            for index in 0..<count {
+                let remaining = destinations.filter {
+                    sentRecipients[index]?.contains($0) != true && errors[$0] == nil
                 }
-                sentFile(file)
+                guard !remaining.isEmpty else { continue }
+                let (text, media) = try await content(at: index)
+                for destination in remaining {
+                    guard model.account?.identity == identity else { return }
+                    if await model.send(to: destination, text: text, media: media, forwarded: true) {
+                        sentRecipients[index, default: []].insert(destination)
+                    } else {
+                        errors[destination] = model.error ?? AttachmentError.upload.localizedDescription
+                        model.error = nil
+                    }
+                }
             }
+            if !errors.isEmpty {
+                failure = destinations.compactMap { destination in
+                    errors[destination].map { "\(destination) · \($0)" }
+                }.joined(separator: "\n")
+                return
+            }
+            for file in files { sentFile(file) }
             sent()
         } catch {
             failure = error.localizedDescription
+        }
+    }
+    private func content(at index: Int) async throws -> (String, DraftMedia?) {
+        if let message {
+            guard let attachment = message.attachment else { return (message.text, nil) }
+            guard let service = model.attachmentService else { throw AttachmentError.configuration }
+            let file = try await service.file(attachment, outgoing: message.incoming != true)
+            let media = try DraftMedia.read(file, kind: attachment.kind, name: attachment.name, copyVideo: false)
+            return ("", media)
+        }
+        let file = files[index]
+        let kind: MediaKind = ShareInbox.isVideo(named: file.lastPathComponent) ? .file : .image
+        return ("", try DraftMedia.read(file, kind: kind, name: file.lastPathComponent, copyVideo: false))
+    }
+
+}
+
+private struct ChatQuoteLabel: View {
+    let quote: ChatQuote
+    let source: OutgoingMessage?
+    let sender: String?
+    let service: AttachmentService?
+    var compact = false
+
+    private var photo: OutgoingMessage? {
+        source?.attachment?.kind == .image ? source : nil
+    }
+    @State private var thumbnail: UIImage?
+
+    var body: some View {
+        HStack(spacing: 7) {
+            if photo != nil {
+                let size: CGFloat = compact ? 30 : 34
+                Group {
+                    if let thumbnail {
+                        Image(uiImage: thumbnail).resizable().scaledToFill()
+                    } else {
+                        Image(systemName: "photo").frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
+                }
+                .frame(width: size, height: size)
+                .background(.primary.opacity(0.06))
+                .clipShape(.rect(cornerRadius: 4))
+                .accessibilityHidden(true)
+            } else {
+                Image(systemName: "quote.opening")
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                if let sender { Text(sender).fontWeight(.semibold) }
+                Text(source?.summary ?? quote.summary).lineLimit(2)
+            }
+        }
+        .font(compact ? .caption2 : .caption)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .background(.primary.opacity(0.08), in: .rect(cornerRadius: 5))
+        .task(id: photo?.id) {
+            thumbnail = nil
+            guard let photo, let attachment = photo.attachment else { return }
+            let local = try? service?.localFile(attachment, outgoing: photo.incoming != true)
+            let key = attachment.url.lastPathComponent
+            let image = await Task.detached(priority: .utility) {
+                ChatImageThumbnails.image(for: key) ?? local.flatMap { chatPhotoImage($0, maxPixels: 100) }
+            }.value
+            if !Task.isCancelled { thumbnail = image }
         }
     }
 }
@@ -3681,17 +4600,25 @@ private struct MessageBubble: View {
     let model: PhoneModel
     let message: OutgoingMessage
     let playback: ChatVoicePlayback
+    let quoteSource: OutgoingMessage?
+    let quoteSender: String?
     @Binding var preview: URL?
+    let quoteMessage: () -> Void
+    let jumpToQuote: () -> Void
+    let forward: () -> Void
+    let delete: () -> Void
     let openGallery: (UIImage?) -> Void
     @State private var downloading = false
     @State private var thumbnail: UIImage?
     @State private var measuredDuration: Double?
     @State private var imageUnavailable = false
     @State private var thumbnailRetry = 0
+    @State private var thumbnailRevision: Int?
 
     private struct ThumbnailRequest: Hashable {
         let accountAndMessage: String
         let retry: Int
+        let cacheRevision: Int
     }
 
     private static let thumbnailCache: NSCache<NSString, UIImage> = {
@@ -3700,51 +4627,72 @@ private struct MessageBubble: View {
         return cache
     }()
 
+    private static let documentTextCache: NSCache<NSString, NSString> = {
+        let cache = NSCache<NSString, NSString>()
+        cache.countLimit = 200
+        return cache
+    }()
+
+    static func clearThumbnailCache() {
+        thumbnailCache.removeAllObjects()
+        documentTextCache.removeAllObjects()
+    }
+
+    static func cachedThumbnail(for id: UUID, account: SIPAccount?) -> UIImage? {
+        thumbnailCache.object(forKey: thumbnailKey(for: id, account: account))
+    }
+
+    private static func thumbnailKey(for id: UUID, account: SIPAccount?) -> NSString {
+        ((account?.identity ?? "") + "/" + id.uuidString) as NSString
+    }
+
     private var thumbnailKey: NSString {
-        ((model.account?.identity ?? "") + "/" + message.id.uuidString) as NSString
+        Self.thumbnailKey(for: message.id, account: model.account)
     }
 
     private var incoming: Bool { message.incoming == true }
-    private var hasVisualPreview: Bool {
-        message.attachment?.kind == .image || message.attachment?.isVideo == true
+    @State private var documentText: String?
+
+    private var documentSuffix: String? {
+        guard let attachment = message.attachment, attachment.kind == .file else { return nil }
+        let suffix = (attachment.name as NSString).pathExtension.lowercased()
+        return ["pdf", "txt"].contains(suffix) ? suffix : nil
     }
+
+    private var hasVisualPreview: Bool { message.hasVisualPreview }
 
     var body: some View {
         VStack(alignment: incoming ? .leading : .trailing, spacing: 3) {
-            Group {
-                if let attachment = message.attachment {
-                    switch attachment.kind {
-                    case .image:
-                        imageAttachment(attachment)
-                    case .voice:
-                        voiceAttachment(attachment)
-                    case .file:
-                        if attachment.isVideo {
-                            videoAttachment(attachment)
-                        } else {
-                            Button { openFile(attachment) } label: {
-                                if downloading { ProgressView() }
-                                else { Label(attachment.name, systemImage: attachment.kind.icon) }
-                            }
-                            .buttonStyle(.plain)
-                            .disabled(downloading)
-                        }
-                    }
-                } else {
-                    Text(message.text).textSelection(.enabled)
+            if let quote = message.quote {
+                Button(action: jumpToQuote) {
+                    ChatQuoteLabel(quote: quote, source: quoteSource, sender: quoteSender,
+                                   service: model.attachmentService, compact: true)
+                        .foregroundStyle(.secondary)
                 }
+                .buttonStyle(.plain)
             }
-            .padding(.horizontal, hasVisualPreview ? 0 : 14)
-            .padding(.vertical, hasVisualPreview ? 0 : 9)
-            .foregroundStyle(incoming || hasVisualPreview ? Color.primary : .white)
-            .background(hasVisualPreview ? Color.clear :
-                        (incoming ? Color(uiColor: .secondarySystemBackground) : .accentColor),
-                        in: RoundedRectangle(cornerRadius: 18))
+            if let attachment = message.attachment, attachment.kind == .image {
+                imageAttachment(attachment)
+            } else if message.attachment == nil, let url = WebLinkCard.firstURL(in: message.text) {
+                withMessageMenu(WebLinkCard(url: url, message: message.text))
+            } else {
+                withMessageMenu(
+                    otherContent
+                        .padding(.horizontal, hasVisualPreview ? 0 : 14)
+                        .padding(.vertical, hasVisualPreview ? 0 : 9)
+                        .foregroundStyle(incoming || hasVisualPreview || documentSuffix != nil ? Color.primary : .white)
+                        .background(hasVisualPreview ? Color.clear :
+                                    (incoming || documentSuffix != nil
+                                        ? Color(uiColor: .secondarySystemBackground) : .accentColor),
+                                    in: RoundedRectangle(cornerRadius: 18))
+                )
+            }
             HStack(spacing: 5) {
                 Text(message.sentAt.shortCommunicationTime)
                     .foregroundStyle(.secondary)
                 if !incoming {
-                    DeliveryStatusIcon(state: message.delivery ?? .submitted)
+                    DeliveryStatusIcon(state: message.delivery ?? .submitted,
+                                       pending: message.status == 0 && message.delivery == nil)
                 }
             }
             .font(.caption2)
@@ -3752,35 +4700,93 @@ private struct MessageBubble: View {
         }
         .frame(maxWidth: .infinity, alignment: incoming ? .leading : .trailing)
         .padding(incoming ? .trailing : .leading, 42)
-        .task(id: ThumbnailRequest(accountAndMessage: thumbnailKey as String, retry: thumbnailRetry)) {
-            guard let attachment = message.attachment, hasVisualPreview else { return }
-            await loadThumbnail(attachment)
+        .task(id: ThumbnailRequest(accountAndMessage: thumbnailKey as String, retry: thumbnailRetry,
+                                   cacheRevision: model.attachmentCacheRevision)) {
+            guard let attachment = message.attachment, hasVisualPreview || documentSuffix != nil else { return }
+            if thumbnailRevision != model.attachmentCacheRevision {
+                thumbnailRevision = model.attachmentCacheRevision
+                thumbnail = nil
+                documentText = nil
+            }
+            if documentSuffix == "txt" {
+                await loadDocumentText(attachment)
+            } else {
+                await loadThumbnail(attachment)
+            }
         }
     }
 
+    @ViewBuilder
+    private var otherContent: some View {
+        if let attachment = message.attachment {
+            if attachment.kind == .voice {
+                voiceAttachment(attachment)
+            } else if attachment.isVideo {
+                videoAttachment(attachment)
+            } else if let documentSuffix {
+                documentAttachment(attachment, suffix: documentSuffix)
+            } else {
+                Button { openFile(attachment) } label: {
+                    if downloading { ProgressView() }
+                    else { Label(attachment.name, systemImage: attachment.kind.icon) }
+                }
+                .buttonStyle(.plain)
+                .disabled(downloading)
+            }
+        } else {
+            Text(message.text)
+        }
+    }
+
+    private func withMessageMenu<Content: View>(_ content: Content) -> some View {
+        content
+            .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 8))
+            .contextMenu {
+                if message.cpimID != nil {
+                    Button(AppLanguage.text("引用"), systemImage: "quote.bubble", action: quoteMessage)
+                        .disabled(model.account == nil || message.summary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+                Button(AppLanguage.text("转发"), systemImage: "arrowshape.turn.up.right", action: forward)
+                    .disabled(model.account == nil || model.sending)
+                if message.attachment == nil {
+                    Button(AppLanguage.text("复制"), systemImage: "doc.on.doc") {
+                        UIPasteboard.general.string = message.text
+                    }
+                }
+                Button(role: .destructive, action: delete) {
+                    Label(AppLanguage.text("删除消息"), systemImage: "trash")
+                }
+            }
+    }
+
+    @ViewBuilder
     private func imageAttachment(_ attachment: ChatAttachment) -> some View {
-        ZStack(alignment: incoming ? .leading : .trailing) {
-            if let thumbnail = thumbnail ?? Self.thumbnailCache.object(forKey: thumbnailKey) {
+        if let thumbnail = thumbnail ?? Self.thumbnailCache.object(forKey: thumbnailKey),
+           thumbnail.size.width > 0, thumbnail.size.height > 0 {
+            let scale = 220 / max(thumbnail.size.width, thumbnail.size.height)
+            withMessageMenu(
                 Button { openGallery(thumbnail) } label: {
                     Image(uiImage: thumbnail)
                         .resizable()
-                        .scaledToFit()
+                        .frame(width: thumbnail.size.width * scale, height: thumbnail.size.height * scale)
                         .clipShape(.rect(cornerRadius: 8))
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(attachment.name)
-            } else if imageUnavailable {
+            )
+        } else if imageUnavailable {
+            withMessageMenu(
                 Button { thumbnailRetry += 1 } label: {
                     Label(attachment.name, systemImage: "arrow.clockwise")
                         .lineLimit(2)
                 }
                 .buttonStyle(.plain)
-                .frame(maxWidth: .infinity)
-            } else {
-                ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
-            }
+                .padding(12)
+            )
+        } else {
+            withMessageMenu(ProgressView().padding(12))
+                .frame(width: 220, height: 220)
         }
-        .frame(width: 220, height: 220, alignment: incoming ? .leading : .trailing)
     }
 
     private func videoAttachment(_ attachment: ChatAttachment) -> some View {
@@ -3843,13 +4849,73 @@ private struct MessageBubble: View {
         }
     }
 
-    private func loadThumbnail(_ attachment: ChatAttachment) async {
-        guard thumbnail == nil, model.account != nil, !Task.isCancelled else { return }
+    private func documentAttachment(_ attachment: ChatAttachment, suffix: String) -> some View {
+        Button { openFile(attachment) } label: {
+            VStack(alignment: .leading, spacing: 7) {
+                Group {
+                    if let thumbnail = thumbnail ?? Self.thumbnailCache.object(forKey: thumbnailKey) {
+                        Image(uiImage: thumbnail).resizable().scaledToFit()
+                    } else if let text = documentText ?? Self.documentTextCache.object(forKey: thumbnailKey).map({ $0 as String }),
+                              !text.isEmpty {
+                        Text(text)
+                            .font(.caption.monospaced())
+                            .lineLimit(6)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(8)
+                    } else {
+                        Image(systemName: suffix == "pdf" ? "doc.richtext" : "doc.plaintext")
+                            .font(.title2)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .frame(width: 180, height: 112)
+                .background(Color(uiColor: .systemBackground), in: RoundedRectangle(cornerRadius: 6))
+                .foregroundStyle(Color.primary)
+                Label(attachment.name, systemImage: "doc")
+                    .font(.caption.weight(.semibold))
+                    .lineLimit(1)
+                if downloading { ProgressView().controlSize(.small) }
+            }
+        }
+        .buttonStyle(.plain)
+        .disabled(downloading)
+    }
+
+    private func loadDocumentText(_ attachment: ChatAttachment) async {
+        guard documentText == nil, !Task.isCancelled else { return }
         let key = thumbnailKey
+        if let cached = Self.documentTextCache.object(forKey: key) {
+            documentText = cached.length == 0 ? nil : cached as String
+            return
+        }
+        guard let file = try? await attachmentFile(attachment), !Task.isCancelled else { return }
+        let text = await Task.detached(priority: .utility) {
+            guard let handle = try? FileHandle(forReadingFrom: file) else { return nil as String? }
+            defer { try? handle.close() }
+            guard let bytes = try? handle.read(upToCount: 4096) else { return nil }
+            let utf16 = bytes.starts(with: [0xFF, 0xFE]) || bytes.starts(with: [0xFE, 0xFF])
+            let value = utf16 ? String(data: bytes, encoding: .utf16) : String(decoding: bytes, as: UTF8.self)
+            return value.map { String($0.prefix(600)).trimmingCharacters(in: .whitespacesAndNewlines) }
+        }.value
+        if !Task.isCancelled, let text {
+            Self.documentTextCache.setObject(text as NSString, forKey: key)
+            documentText = text.isEmpty ? nil : text
+        }
+    }
+
+    private func loadThumbnail(_ attachment: ChatAttachment) async {
+        guard thumbnail == nil, !Task.isCancelled else { return }
+        let key = thumbnailKey
+        let attachmentID = attachment.url.lastPathComponent
         if let cached = Self.thumbnailCache.object(forKey: key) {
             thumbnail = cached
             return
         }
+        if attachment.kind == .image, let stored = ChatImageThumbnails.image(for: attachmentID) {
+            thumbnail = stored
+            return
+        }
+        guard model.account != nil else { return }
         imageUnavailable = false
         do {
             let file = try await attachmentFile(attachment)
@@ -3860,6 +4926,10 @@ private struct MessageBubble: View {
                 generator.appliesPreferredTrackTransform = true
                 generator.maximumSize = CGSize(width: 660, height: 660)
                 image = try await UIImage(cgImage: generator.image(at: .zero).image)
+            } else if documentSuffix == "pdf" {
+                let request = QLThumbnailGenerator.Request(fileAt: file, size: CGSize(width: 360, height: 224),
+                                                           scale: 1, representationTypes: .thumbnail)
+                image = try await QLThumbnailGenerator.shared.generateBestRepresentation(for: request).uiImage
             } else {
                 let decode = Task.detached(priority: .utility) {
                     guard !Task.isCancelled else { return nil as UIImage? }
@@ -3873,6 +4943,7 @@ private struct MessageBubble: View {
             }
             try Task.checkCancellation()
             guard let image else { throw AttachmentError.download }
+            if attachment.kind == .image { try? ChatImageThumbnails.save(image, for: attachmentID) }
             if let pixels = image.cgImage {
                 Self.thumbnailCache.setObject(image, forKey: key, cost: pixels.bytesPerRow * pixels.height)
             }

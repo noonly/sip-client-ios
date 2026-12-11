@@ -241,46 +241,6 @@
         }
       }
     },
-    "Share Photos and Videos": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "分享照片和视频"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "分享照片和影片"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "写真と動画を共有"
-          }
-        },
-        "vi": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Chia sẻ ảnh và video"
-          }
-        },
-        "my": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "ဓာတ်ပုံနှင့် ဗီဒီယို မျှဝေရန်"
-          }
-        },
-        "ne": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "फोटो र भिडियो साझा गर्नुहोस्"
-          }
-        }
-      }
-    },
     "Open Crocodile Call and sign in before sharing.": {
       "localizations": {
         "zh-Hans": {
@@ -357,6 +317,46 @@
           "stringUnit": {
             "state": "translated",
             "value": "पठाउन तयार छ। पठाउन Crocodile Call खोल्नुहोस्।"
+          }
+        }
+      }
+    },
+    "Share Media and Links": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "分享媒体和链接"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "分享媒體和連結"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "メディアとリンクを共有"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Chia sẻ nội dung và liên kết"
+          }
+        },
+        "my": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "မီဒီယာနှင့် လင့်ခ်များ မျှဝေရန်"
+          }
+        },
+        "ne": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "मिडिया र लिङ्क साझा गर्नुहोस्"
           }
         }
       }

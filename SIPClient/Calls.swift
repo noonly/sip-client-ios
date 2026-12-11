@@ -3,6 +3,7 @@ import CallKit
 import CryptoKit
 import OSLog
 import SwiftUI
+import UIKit
 import linphonesw
 
 final class SIPActivityLog: @unchecked Sendable {
@@ -264,19 +265,35 @@ final class VoiceCall: NSObject, ObservableObject {
         }
     }
 
-    @Published private(set) var phase: Phase = .idle
+    @Published private(set) var phase: Phase = .idle {
+        didSet {
+            if phase != .incoming {
+                if oldValue == .incoming, let incomingRangAt {
+                    incomingRingingDuration = incomingRangAt.duration(to: .now)
+                }
+                fallbackRingtone?.cancel()
+                fallbackRingtone = nil
+            }
+        }
+    }
+    private var fallbackRingtone: Task<Void, Never>?
     @Published private(set) var endedConnectedSeconds: Int64?
     @Published private(set) var recentCalls: [RecentCall] = []
     @Published private(set) var unreadMissedCalls = 0
     @Published private(set) var isRegistered = false
+    private var sharedRoomRevision: Data?
+    private var reloadingSharedRooms = false
+    private var registrationPaused = false
+    private var unregisterTask: UIBackgroundTaskIdentifier = .invalid
     @Published private(set) var incoming = false
     @Published private(set) var number = ""
     @Published private(set) var muted = false
     @Published private(set) var speaker = false
     @Published var error: String?
-    var onMessage: ((String, String, UUID?, String, String) -> Void)?
+    var onMessage: ((String, String, UUID?, String, String, Date?, String?) -> Void)?
     var onReceipt: ((String, UUID, DeliveryState) -> Void)?
     var onTyping: ((String, Bool) -> Void)?
+    var onUnansweredIncoming: ((String, Bool, Duration) -> Void)?
 
     private static let usesCallKit: Bool = {
         #if targetEnvironment(simulator)
@@ -313,6 +330,8 @@ final class VoiceCall: NSObject, ObservableObject {
     private var attempt: UUID?
     private var connectedAt: ContinuousClock.Instant?
     private var userHungUpBeforeAnswer = false
+    private var incomingRangAt: ContinuousClock.Instant?
+    private var incomingRingingDuration: Duration?
     private var hangUpsByCallID: [String: Bool] = [:]
     private var seenMissedCallIDs: Set<String> = []
     private var missedCallsBadgeKey: String?
@@ -324,7 +343,6 @@ final class VoiceCall: NSObject, ObservableObject {
     private var rooms = [String: ChatRoom]()
     private var outgoing = [UUID: (ChatMessage, ChatMessageDelegateStub)]()
     private var pending = [UUID: CheckedContinuation<Int, Error>]()
-    private var recentMessages: [UUID] = []
 
     func prepareActivityLog(user: String, host: String, port: UInt16) {
         activityLog = SIPActivityLog(user: user, host: host, port: port)
@@ -337,6 +355,8 @@ final class VoiceCall: NSObject, ObservableObject {
     func start(account: SIPAccount) async throws {
         prepareActivityLog(user: account.user, host: account.host, port: account.port)
         let factory = Factory.Instance
+        factory.dataDir = try ChatHistoryStore.prepareSDKDirectory().path + "/"
+        sharedRoomRevision = ChatHistoryStore.sdkRoomRevision()
         let core = try factory.createCore(configPath: nil, factoryConfigPath: nil, systemContext: nil)
         self.core = core
         configuration = account
@@ -396,8 +416,15 @@ final class VoiceCall: NSObject, ObservableObject {
                     if state == .Ok || state == .Failed || state == .Cleared {
                         self.logActivity("REGISTER state=\(state) code=\(code) reason=\(String(describing: reason))")
                     }
-                    if self.isRegistered != (state == .Ok) { self.isRegistered = state == .Ok }
-                    if state == .Ok { self.finishRegistration(.success(())) }
+                    let registered = state == .Ok && !self.registrationPaused
+                    if self.isRegistered != registered { self.isRegistered = registered }
+                    if self.registrationPaused, state == .Cleared || state == .Failed {
+                        self.endUnregisterTask()
+                    }
+                    if state == .Ok {
+                        self.finishRegistration(.success(()))
+                        self.updateRegistrationAvailability()
+                    }
                     if state == .Failed {
                         let error: SIPError
                         if code == 408 || reason == .NoResponse || reason == .NotAnswered { error = .timeout }
@@ -423,7 +450,7 @@ final class VoiceCall: NSObject, ObservableObject {
             parameters.realm = "voip-server"
         }
         parameters.outboundProxyEnabled = true
-        parameters.cpimInBasicChatRoomEnabled = false
+        parameters.cpimInBasicChatRoomEnabled = true
         parameters.registerEnabled = true
         let registeredAccount = try core.createAccount(params: parameters)
         sdkAccount = registeredAccount
@@ -564,13 +591,65 @@ final class VoiceCall: NSObject, ObservableObject {
         continuation?.resume(with: result)
     }
 
+    func setRegistrationPaused(_ paused: Bool) {
+        registrationPaused = paused
+        refreshSharedRoomsAndRegistration()
+    }
+
+    func refreshSharedRoomsAndRegistration() {
+        if !registrationPaused, !phase.active, let account = configuration,
+           sharedRoomRevision != ChatHistoryStore.sdkRoomRevision(), !reloadingSharedRooms {
+            reloadingSharedRooms = true
+            let previousRevision = sharedRoomRevision
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                defer { self.reloadingSharedRooms = false }
+                guard !self.registrationPaused, self.configuration?.identity == account.identity else { return }
+                self.stop()
+                do {
+                    try await self.start(account: account)
+                } catch {
+                    guard self.configuration?.identity == account.identity else { return }
+                    self.stop()
+                    self.configuration = account
+                    self.sharedRoomRevision = previousRevision
+                    self.logActivity("REGISTER state=Failed code=0 reason=SharedRoomReload")
+                }
+            }
+            return
+        }
+        if !reloadingSharedRooms { updateRegistrationAvailability() }
+    }
+
+    private func updateRegistrationAvailability() {
+        guard registration == nil, let sdkAccount, let params = sdkAccount.params,
+              params.registerEnabled == registrationPaused, let updated = params.clone() else { return }
+        if registrationPaused {
+            endUnregisterTask()
+            unregisterTask = UIApplication.shared.beginBackgroundTask(withName: "SIP unregister") { [weak self] in
+                Task { @MainActor in self?.endUnregisterTask() }
+            }
+            isRegistered = false
+        } else {
+            endUnregisterTask()
+        }
+        updated.registerEnabled = !registrationPaused
+        sdkAccount.params = updated
+    }
+
+    private func endUnregisterTask() {
+        guard unregisterTask != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(unregisterTask)
+        unregisterTask = .invalid
+    }
+
     func stop() {
+        endUnregisterTask()
         finishRegistration(.failure(SIPError.connection))
         for continuation in pending.values { continuation.resume(throwing: SIPError.connection) }
         pending.removeAll()
         for (message, listener) in outgoing.values { message.removeDelegate(delegate: listener) }
         outgoing.removeAll()
-        recentMessages.removeAll()
         rooms.removeAll()
         if let delegate { core?.removeDelegate(delegate: delegate) }
         delegate = nil
@@ -596,18 +675,31 @@ final class VoiceCall: NSObject, ObservableObject {
     }
 
     func message(to user: String, body: String, contentType: String = "text/plain",
-                 messageID: UUID? = nil) async throws -> Int {
+                 messageID: UUID? = nil, referenceID: String? = nil,
+                 onProtocolID: ((String) -> Void)? = nil) async throws -> Int {
         guard let core, let configuration, let sdkAccount else { throw SIPError.connection }
-        guard body.utf8.count <= 1000 else { throw SIPError.tooLong }
         let room = try chatRoom(for: user, core: core, configuration: configuration)
         let textCPIM = contentType == CPIMMessage.type ? CPIMMessage(body) : nil
-        let nativeCPIM = textCPIM?.contentType == "text/plain"
+        let nativeCPIM = textCPIM?.contentType == "text/plain" && textCPIM?.replyReference == nil
+        let limit = contentType == CPIMMessage.type && !nativeCPIM ? 4096 : 1000
+        guard (nativeCPIM ? textCPIM?.body.utf8.count ?? 0 : body.utf8.count) <= limit else {
+            throw SIPError.tooLong
+        }
         let id = messageID ?? UUID()
         if let params = sdkAccount.params?.clone(), params.cpimInBasicChatRoomEnabled != nativeCPIM {
             params.cpimInBasicChatRoomEnabled = nativeCPIM
             sdkAccount.params = params
         }
-        let chat = try room.createEmptyMessage()
+        let chat: ChatMessage
+        if let referenceID {
+            guard let original = room.findMessage(messageId: referenceID) ??
+                outgoing.values.first(where: { $0.0.messageId == referenceID })?.0 else {
+                throw SIPError.originalMessageUnavailable
+            }
+            chat = try room.createReplyMessage(message: original)
+        } else {
+            chat = try room.createEmptyMessage()
+        }
         let content = try Factory.Instance.createContent()
         if contentType == CPIMMessage.type && !nativeCPIM {
             content.type = "message"
@@ -625,15 +717,14 @@ final class VoiceCall: NSObject, ObservableObject {
         return try await withCheckedThrowingContinuation { continuation in
             pending[id] = continuation
             let tracked = messageID != nil
-            if tracked {
-                recentMessages.append(id)
-                if recentMessages.count > 256,
-                   let oldest = recentMessages.first(where: { pending[$0] == nil }) {
-                    removeMessageListener(oldest)
+            let listener = ChatMessageDelegateStub(onMsgStateChanged: { [weak self] message, state in
+                Task { @MainActor in
+                    if state == .Delivered || state == .DeliveredToUser || state == .Displayed {
+                        let transportID = message.messageId
+                        if !transportID.isEmpty { onProtocolID?(transportID) }
+                    }
+                    self?.messageChanged(id, to: user, state: state, trackReceipts: tracked)
                 }
-            }
-            let listener = ChatMessageDelegateStub(onMsgStateChanged: { [weak self] _, state in
-                Task { @MainActor in self?.messageChanged(id, to: user, state: state, trackReceipts: tracked) }
             })
             outgoing[id] = (chat, listener)
             chat.addDelegate(delegate: listener)
@@ -645,6 +736,33 @@ final class VoiceCall: NSObject, ObservableObject {
                     waiter.resume(throwing: SIPError.timeout)
                 }
             }
+        }
+    }
+
+    func observeReceipt(id: UUID, protocolID: String, to user: String) -> DeliveryState? {
+        let message: ChatMessage
+        if let tracked = outgoing[id]?.0 {
+            message = tracked
+        } else {
+            guard let core, let configuration,
+                  let room = try? chatRoom(for: user, core: core, configuration: configuration),
+                  let stored = room.findMessage(messageId: protocolID), stored.isOutgoing else { return nil }
+            message = stored
+            if message.state != .Displayed {
+                let listener = ChatMessageDelegateStub(onMsgStateChanged: { [weak self] message, state in
+                    Task { @MainActor in
+                        guard let self, self.outgoing[id]?.0 === message else { return }
+                        self.messageChanged(id, to: user, state: state, trackReceipts: true)
+                    }
+                })
+                outgoing[id] = (message, listener)
+                message.addDelegate(delegate: listener)
+            }
+        }
+        switch message.state {
+        case .Displayed: return .read
+        case .DeliveredToUser: return .received
+        default: return nil
         }
     }
 
@@ -666,20 +784,30 @@ final class VoiceCall: NSObject, ObservableObject {
     }
 
     private func removeMessageListener(_ id: UUID) {
-        recentMessages.removeAll { $0 == id }
         if let (message, listener) = outgoing.removeValue(forKey: id) {
             message.removeDelegate(delegate: listener)
         }
     }
 
+    private static let sipMessageDateFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(secondsFromGMT: 0)
+        formatter.dateFormat = "EEE, dd MMM yyyy HH:mm:ss 'GMT'"
+        return formatter
+    }()
+
     private func receive(room: ChatRoom, message: ChatMessage) {
         guard let sender = message.fromAddress?.username, SIPAccount.validUser(sender) else { return }
         rooms[sender] = room
         let id = UUID(uuidString: message.getCustomHeader(headerName: "X-SIPClient-Message-ID"))
+        let sipDate = Self.sipMessageDateFormatter.date(from: message.getCustomHeader(headerName: "Date"))
+        let sdkDate = message.time > 0 ? Date(timeIntervalSince1970: TimeInterval(message.time)) : nil
+        let sentAt = sipDate ?? sdkDate
         if let text = message.utf8Text {
-            onMessage?(sender, text, id, "text/plain", message.messageId)
+            onMessage?(sender, text, id, "text/plain", message.messageId, sentAt, message.replyMessageId)
         } else if let content = message.contents.first, let text = content.utf8Text {
-            onMessage?(sender, text, id, "\(content.type)/\(content.subtype)", message.messageId)
+            onMessage?(sender, text, id, "\(content.type)/\(content.subtype)", message.messageId, sentAt, message.replyMessageId)
         }
     }
 
@@ -719,6 +847,10 @@ final class VoiceCall: NSObject, ObservableObject {
         }
         _ = callProvider
         core?.callkitEnabled = true
+        let configuration = callProvider.configuration
+        configuration.ringtoneSound = NotificationPreferences.rings
+            ? NotificationPreferences.ringtone.filename : "AlertSilent.wav"
+        callProvider.configuration = configuration
         let id = UUID()
         systemCallID = id
         systemStartPending = true
@@ -831,10 +963,10 @@ final class VoiceCall: NSObject, ObservableObject {
         guard let call else { finish(.ended); return }
         let ringing = phase == .incoming
         phase = .ending
+        userHungUpBeforeAnswer = userInitiated && connectedAt == nil
         do {
             if ringing { try call.decline(reason: .Declined) }
             else { try call.terminate() }
-            userHungUpBeforeAnswer = userInitiated && connectedAt == nil
         } catch { finish(.failed, error: AppLanguage.text("通话已关闭，未收到挂断确认。")) }
     }
 
@@ -893,10 +1025,12 @@ final class VoiceCall: NSObject, ObservableObject {
                 call = eventCall
                 endedConnectedSeconds = nil
                 incoming = true
+                incomingRangAt = .now
                 number = eventCall.remoteAddress?.username ?? AppLanguage.text("未知分机")
                 error = nil
                 if Self.usesCallKit { reportIncomingCall(eventCall) }
                 phase = .incoming
+                if !Self.usesCallKit { startFallbackRingtone() }
             }
             return
         }
@@ -938,6 +1072,9 @@ final class VoiceCall: NSObject, ObservableObject {
 
     private func finish(_ phase: Phase, error: String? = nil, systemReason: CXCallEndedReason? = nil) {
         let unanswered = incoming && connectedAt == nil
+        let replyRecipient = unanswered && call != nil ? call?.remoteAddress?.username : nil
+        let userDeclined = userHungUpBeforeAnswer
+        let ringingDuration = incomingRingingDuration ?? incomingRangAt.map { $0.duration(to: .now) }
         let dismissUnansweredIncoming = unanswered && (self.phase == .incoming || phase == .ended)
         let defaultReason: CXCallEndedReason = phase == .failed ? .failed : unanswered ? .unanswered : .remoteEnded
         endSystemCall(reason: systemReason ?? defaultReason)
@@ -952,6 +1089,10 @@ final class VoiceCall: NSObject, ObservableObject {
             self.error = error
             self.phase = phase
         }
+        if let replyRecipient, let ringingDuration, SIPAccount.validUser(replyRecipient),
+           replyRecipient != configuration?.user {
+            onUnansweredIncoming?(replyRecipient, userDeclined, ringingDuration)
+        }
     }
 
     private func resetCall() {
@@ -959,6 +1100,8 @@ final class VoiceCall: NSObject, ObservableObject {
         call = nil
         connectedAt = nil
         userHungUpBeforeAnswer = false
+        incomingRangAt = nil
+        incomingRingingDuration = nil
         if audioActive {
             try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
             audioActive = false
@@ -992,6 +1135,16 @@ extension VoiceCall: @preconcurrency CXProviderDelegate {
         }
     }
 
+    private func startFallbackRingtone() {
+        guard fallbackRingtone == nil else { return }
+        fallbackRingtone = Task { @MainActor [weak self] in
+            while !Task.isCancelled, self?.phase == .incoming {
+                if NotificationPreferences.rings { NotificationPreferences.play(NotificationPreferences.ringtone) }
+                try? await Task.sleep(for: .seconds(2))
+            }
+        }
+    }
+
     private func reportIncomingCall(_ sipCall: Call) {
         core?.callkitEnabled = true
         let id = UUID()
@@ -1013,7 +1166,10 @@ extension VoiceCall: @preconcurrency CXProviderDelegate {
                 let code = CXErrorCodeIncomingCallError.Code(rawValue: failure.code)
                 if failure.domain != CXErrorDomainIncomingCall || code == .unknown || code == .unentitled {
                     // Keep ringing in the app when the system presentation is unavailable.
-                    if self.phase == .incoming { self.phase = .incoming }
+                    if self.phase == .incoming {
+                        self.phase = .incoming
+                        self.startFallbackRingtone()
+                    }
                 } else {
                     self.hangUpSIP()
                 }

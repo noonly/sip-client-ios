@@ -24,7 +24,7 @@ enum MediaKind: String, Codable {
     }
 }
 
-struct ChatAttachment: Codable {
+struct ChatAttachment: Codable, Equatable {
     let kind: MediaKind
     let name: String
     let url: URL
@@ -84,15 +84,32 @@ struct AttachmentService {
     let session: AccountSession
     var outgoingRoot: URL? = nil
 
-    func upload(_ data: Data, name: String, kind: MediaKind, recipient: String) async throws -> ChatAttachment {
+    func upload(_ data: Data, name: String, kind: MediaKind, recipient: String,
+                retainLocalCopy: Bool = true) async throws -> ChatAttachment {
         guard SIPAccount.validUser(recipient) else { throw AttachmentError.recipient }
+        return try await upload(data, name: name, kind: kind, route: "upload",
+                                header: ("X-SIP-Recipient", recipient), retainLocalCopy: retainLocalCopy)
+    }
+
+    func uploadSharedPhoto(_ data: Data, name: String, recipients: [String]) async throws -> ChatAttachment {
+        guard (1...ShareInbox.maxPhotoRecipients).contains(recipients.count),
+              recipients.allSatisfy(SIPAccount.validUser),
+              let value = String(data: try JSONEncoder().encode(recipients), encoding: .utf8) else {
+            throw AttachmentError.recipient
+        }
+        return try await upload(data, name: name, kind: .image, route: "upload/group",
+                                header: ("X-SIP-Recipients", value), retainLocalCopy: false)
+    }
+
+    private func upload(_ data: Data, name: String, kind: MediaKind, route: String,
+                        header: (name: String, value: String), retainLocalCopy: Bool) async throws -> ChatAttachment {
         guard !data.isEmpty, data.count <= Self.maxSize else { throw AttachmentError.size }
         let (result, status) = try await session.authorized(account) { token in
-            var request = URLRequest(url: Self.base.appendingPathComponent("upload"), timeoutInterval: 45)
+            var request = URLRequest(url: Self.base.appendingPathComponent(route), timeoutInterval: 45)
             request.httpMethod = "POST"
             request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
             request.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
-            request.setValue(recipient, forHTTPHeaderField: "X-SIP-Recipient")
+            request.setValue(header.value, forHTTPHeaderField: header.name)
             let (result, response) = try await URLSession.shared.upload(
                 for: request, from: data, delegate: RejectRedirects()
             )
@@ -102,15 +119,19 @@ struct AttachmentService {
         if status == 413 { throw AttachmentError.size }
         guard status == 201, let id = String(data: result, encoding: .utf8),
               ChatAttachment.validID(id) else { throw AttachmentError.upload }
+        if !retainLocalCopy {
+            return ChatAttachment(kind: kind, name: name, url: Self.base.appendingPathComponent("files").appendingPathComponent(id))
+        }
         return try saveOutgoing(id: id, name: name, kind: kind, data: data)
     }
 
-    func uploadVideo(_ file: URL, name: String, recipient: String) async throws -> ChatAttachment {
+    func uploadVideo(_ file: URL, name: String, recipient: String,
+                     retainLocalCopy: Bool = true) async throws -> ChatAttachment {
         guard SIPAccount.validUser(recipient) else { throw AttachmentError.recipient }
         let size = try file.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
         guard (1...ShareInbox.maxVideoBytes).contains(size) else { throw AttachmentError.videoSize }
         if size <= Self.maxSize {
-            return try await upload(Data(contentsOf: file), name: name, kind: .file, recipient: recipient)
+            return try await upload(Data(contentsOf: file), name: name, kind: .file, recipient: recipient, retainLocalCopy: retainLocalCopy)
         }
 
         let root = Self.base.appendingPathComponent("upload").appendingPathComponent("video")
@@ -138,6 +159,9 @@ struct AttachmentService {
         } catch {
             if !Task.isCancelled { _ = try? await videoRequest(upload, method: "DELETE", expecting: 204) }
             throw error
+        }
+        if !retainLocalCopy {
+            return ChatAttachment(kind: .file, name: name, url: Self.base.appendingPathComponent("files").appendingPathComponent(id))
         }
         return try saveOutgoing(id: id, name: name, kind: .file, file: file)
     }
@@ -191,7 +215,14 @@ struct AttachmentService {
     }
 
     func localFile(_ attachment: ChatAttachment, outgoing: Bool) throws -> URL {
-        try localFile(attachment, outgoing: outgoing, legacy: false)
+        let local = try localFile(attachment, outgoing: outgoing, legacy: false)
+        if outgoing, outgoingRoot == nil, !FileManager.default.fileExists(atPath: local.path),
+           let sharedRoot = try? ShareInbox.sentFolder(account) {
+            let shared = AttachmentService(account: account, session: session, outgoingRoot: sharedRoot)
+            let sharedFile = try shared.localFile(attachment, outgoing: true, legacy: false)
+            if FileManager.default.fileExists(atPath: sharedFile.path) { return sharedFile }
+        }
+        return local
     }
 
     private func localFile(_ attachment: ChatAttachment, outgoing: Bool, legacy: Bool) throws -> URL {
@@ -206,6 +237,12 @@ struct AttachmentService {
         let name = (attachment.name as NSString).lastPathComponent
         let safeName = name.isEmpty || name == "." || name == ".." || name.utf8.count > 240 ? "attachment" : name
         return folder.appendingPathComponent(safeName)
+    }
+
+    func localCopyLocations(_ attachment: ChatAttachment, outgoing: Bool) -> [URL] {
+        let current = try? localFile(attachment, outgoing: outgoing)
+        let legacy = outgoing ? nil : try? localFile(attachment, outgoing: false, legacy: true)
+        return [current, legacy].compactMap { $0 }
     }
 
     func file(_ attachment: ChatAttachment, outgoing: Bool) async throws -> URL {
@@ -226,33 +263,12 @@ struct AttachmentService {
                 do {
                     try await download(attachment, destination: destination)
                 } catch {
-                    // Another visible view may have saved and confirmed the same attachment.
+                    // Another visible view may have saved the same attachment.
                     guard manager.fileExists(atPath: destination.path) else { throw error }
                 }
             }
         }
-        Task { await confirmReceipt(attachment, destination: destination) }
         return destination
-    }
-
-    private func confirmReceipt(_ attachment: ChatAttachment, destination: URL) async {
-        guard let url = attachment.fileAt(Self.base) else { return }
-        let folder = destination.deletingLastPathComponent().deletingLastPathComponent()
-        let marker = folder.appendingPathComponent(".received-" + url.lastPathComponent)
-        guard !FileManager.default.fileExists(atPath: marker.path) else { return }
-
-        do {
-            let (_, status) = try await session.authorized(account) { token in
-                var request = URLRequest(url: url.appendingPathComponent("received"), timeoutInterval: 10)
-                request.httpMethod = "POST"
-                request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
-                let (data, response) = try await URLSession.shared.data(for: request, delegate: RejectRedirects())
-                return (data, (response as? HTTPURLResponse)?.statusCode ?? 0)
-            }
-            if status == 204 { try Data().write(to: marker, options: .atomic) }
-        } catch {
-            // The local copy remains usable. The next open retries confirmation.
-        }
     }
 
     private func download(_ attachment: ChatAttachment, destination: URL) async throws {

@@ -294,7 +294,7 @@ struct ContactDetails: View {
     }
 }
 
-private struct ContactEditor: View {
+struct ContactEditor: View {
     @State var draft: SIPContact
     let existing: Bool
     let save: (SIPContact) -> Bool

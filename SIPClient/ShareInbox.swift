@@ -1,11 +1,30 @@
 import CryptoKit
+import Darwin
 import Foundation
 import UniformTypeIdentifiers
 
 enum ShareInbox {
     static let group = "group.win.amazonberry.sipclient"
+    static let maxPhotoRecipients = 50
     static let maxBytes = 10 * 1024 * 1024
     static let maxVideoBytes = 500 * 1024 * 1024
+    static let linkExtension = "weblink"
+    static let textExtension = "sharetext"
+    static let maxTextBytes = 1000
+
+    static func messageText(_ value: String) throws -> String {
+        let text = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { throw AttachmentError.download }
+        guard text.utf8.count <= maxTextBytes else { throw SIPError.tooLong }
+        return text
+    }
+
+    static func webURL(_ value: String) -> URL? {
+        guard let parts = URLComponents(string: value),
+              let scheme = parts.scheme?.lowercased(), scheme == "https" || scheme == "http",
+              let host = parts.host, !host.isEmpty, parts.user == nil, parts.password == nil else { return nil }
+        return parts.url
+    }
 
     static func isVideo(named name: String) -> Bool {
         let suffix = (name as NSString).pathExtension.lowercased()
@@ -27,6 +46,17 @@ enum ShareInbox {
         let recipients: [Recipient]
 
         var key: String { "photo-share:" + user + "@" + host.lowercased() + ":" + String(port) }
+        var historyKey: String { "messages.\(user)@\(host):\(port)" }
+
+        func recipientsByRecentShare() -> [Recipient] {
+            guard let recent = try? ChatHistoryStore.shared().recentlySharedRecipients(account: historyKey),
+                  !recent.isEmpty else { return recipients }
+            let byNumber = Dictionary(recipients.map { ($0.number, $0) }, uniquingKeysWith: { first, _ in first })
+            let recentNumbers = Set(recent)
+            return recent.map { byNumber[$0] ?? Recipient(number: $0, name: $0) }
+                + recipients.filter { !recentNumbers.contains($0.number) }
+        }
+
 
     }
 
@@ -37,6 +67,9 @@ enum ShareInbox {
         let messageIDs: [UUID]
         let createdAt: Date
         var nextIndex = 0
+        var uploadedImages: [UUID: ChatAttachment]? = nil
+        var usesHTTPS: Bool? = nil
+        var sharedPhotos: [String: ChatAttachment]? = nil
     }
 
     private static func queueFolder() throws -> URL {
@@ -49,13 +82,18 @@ enum ShareInbox {
         return staging
     }
 
-    static func commitJob(in staging: URL, accountKey: String, recipients: [String], photos: [String]) throws {
+    static func commitJob(in staging: URL, accountKey: String, recipients: [String], photos: [String]) throws -> URL {
         let ids = (0..<(recipients.count * photos.count)).map { _ in UUID() }
         try saveJob(.init(accountKey: accountKey, recipients: recipients, photos: photos,
-                          messageIDs: ids, createdAt: .now), in: staging)
+                          messageIDs: ids, createdAt: .now, usesHTTPS: true), in: staging)
         let ready = staging.deletingLastPathComponent()
             .appendingPathComponent(String(staging.lastPathComponent.dropFirst()), isDirectory: true)
         try FileManager.default.moveItem(at: staging, to: ready)
+        return ready
+    }
+
+    static func stagedThumbnail(for file: URL) -> URL {
+        file.deletingLastPathComponent().appendingPathComponent("." + file.lastPathComponent + ".preview.jpg")
     }
 
     static func saveJob(_ job: SendJob, in folder: URL) throws {
@@ -69,14 +107,124 @@ enum ShareInbox {
                 at: root, includingPropertiesForKeys: nil, options: .skipsHiddenFiles
               ) else { return [] }
         return folders.compactMap { folder -> (URL, SendJob)? in
-            guard let data = try? Data(contentsOf: folder.appendingPathComponent("job.json")),
-                  let job = try? JSONDecoder().decode(SendJob.self, from: data),
-                  job.accountKey == accountKey,
-                  (1...10).contains(job.photos.count), !job.recipients.isEmpty,
-                  job.messageIDs.count == job.photos.count * job.recipients.count,
-                  (0...job.messageIDs.count).contains(job.nextIndex) else { return nil }
+            guard let job = loadJob(in: folder, accountKey: accountKey) else { return nil }
             return (folder, job)
         }.sorted { $0.1.createdAt < $1.1.createdAt }
+    }
+
+    private static func loadJob(in folder: URL, accountKey: String) -> SendJob? {
+        guard let data = try? Data(contentsOf: folder.appendingPathComponent("job.json")),
+              let job = try? JSONDecoder().decode(SendJob.self, from: data),
+              job.accountKey == accountKey,
+              (1...10).contains(job.photos.count), !job.recipients.isEmpty,
+              job.messageIDs.count == job.photos.count * job.recipients.count,
+              (0...job.messageIDs.count).contains(job.nextIndex) else { return nil }
+        return job
+    }
+
+    static func sharedThumbnail(for id: String) throws -> URL {
+        try folder().deletingLastPathComponent().appendingPathComponent("ChatThumbnails", isDirectory: true)
+            .appendingPathComponent(id).appendingPathExtension("jpg")
+    }
+
+    @MainActor
+    static func sendHTTPSJob(in folder: URL, snapshot: Session, session: AccountSession,
+                             skipIfBusy: Bool = false) async throws {
+        let fd = open(folder.appendingPathComponent(".lock").path, O_CREAT | O_RDWR, S_IRUSR | S_IWUSR)
+        guard fd >= 0 else {
+            if !FileManager.default.fileExists(atPath: folder.path) { return }
+            throw CocoaError(.fileWriteUnknown)
+        }
+        defer { close(fd) }
+        guard flock(fd, LOCK_EX | LOCK_NB) == 0 else {
+            if skipIfBusy, errno == EWOULDBLOCK { return }
+            throw CocoaError(.fileLocking)
+        }
+        defer { flock(fd, LOCK_UN) }
+
+        guard let queued = loadJob(in: folder, accountKey: snapshot.key),
+              queued.usesHTTPS == true else {
+            if !FileManager.default.fileExists(atPath: folder.path) { return }
+            throw AttachmentError.configuration
+        }
+        var job = queued
+        let account = SIPAccount(host: snapshot.host, port: snapshot.port, user: snapshot.user, password: "")
+        let outbox = try sentFolder(account)
+        let service = AttachmentService(account: account, session: session, outgoingRoot: outbox)
+        let history = try ChatHistoryStore.shared()
+        let historyKey = snapshot.historyKey
+        let manager = FileManager.default
+
+        while job.nextIndex < job.messageIDs.count {
+            try Task.checkCancellation()
+            guard currentSession()?.key == snapshot.key else { throw CancellationError() }
+            let index = job.nextIndex
+            let id = job.messageIDs[index]
+            let recipient = job.recipients[index / job.photos.count]
+            let name = job.photos[index % job.photos.count]
+            guard !name.isEmpty, name != ".", name != "..", name == (name as NSString).lastPathComponent else {
+                throw AttachmentError.download
+            }
+            let file = folder.appendingPathComponent(name)
+            let text: String
+            var attachment = job.sharedPhotos?[name] ?? job.uploadedImages?[id]
+            if [textExtension, linkExtension].contains(file.pathExtension) {
+                text = try messageText(String(contentsOf: file, encoding: .utf8))
+            } else {
+                text = ""
+                if attachment == nil {
+                    let isImage = UTType(filenameExtension: file.pathExtension)?.conforms(to: .image) == true
+                    let hasLegacyUpload = stride(from: index % job.photos.count, to: job.messageIDs.count, by: job.photos.count)
+                        .contains { job.uploadedImages?[job.messageIDs[$0]] != nil }
+                    if isImage, job.recipients.count > 1, !hasLegacyUpload {
+                        attachment = try await service.uploadSharedPhoto(Data(contentsOf: file), name: name,
+                                                                         recipients: job.recipients)
+                        if job.sharedPhotos == nil { job.sharedPhotos = [:] }
+                        job.sharedPhotos?[name] = attachment
+                    } else {
+                        if isVideo(named: name) {
+                            attachment = try await service.uploadVideo(file, name: name, recipient: recipient, retainLocalCopy: false)
+                        } else {
+                            attachment = try await service.upload(Data(contentsOf: file), name: name,
+                                                                 kind: isImage ? .image : .file, recipient: recipient,
+                                                                 retainLocalCopy: false)
+                        }
+                        if job.uploadedImages == nil { job.uploadedImages = [:] }
+                        job.uploadedImages?[id] = attachment
+                    }
+                    try saveJob(job, in: folder)
+                }
+                if let attachment {
+                    let original = try service.localFile(attachment, outgoing: true)
+                    if !manager.fileExists(atPath: original.path) {
+                        try manager.createDirectory(at: original.deletingLastPathComponent(), withIntermediateDirectories: true)
+                        do { try manager.linkItem(at: file, to: original) }
+                        catch { try manager.copyItem(at: file, to: original) }
+                    }
+                    let thumbnail = stagedThumbnail(for: file)
+                    if attachment.kind == .image, manager.fileExists(atPath: thumbnail.path) {
+                        let target = try sharedThumbnail(for: attachment.url.lastPathComponent)
+                        if !manager.fileExists(atPath: target.path) {
+                            try manager.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+                            do { try manager.linkItem(at: thumbnail, to: target) }
+                            catch { try manager.copyItem(at: thumbnail, to: target) }
+                        }
+                    }
+                }
+            }
+            let body = try attachment?.wireText(sentAt: job.createdAt) ?? text
+            guard currentSession()?.key == snapshot.key else { throw CancellationError() }
+            try history.insertSharedMessage(.init(id: id, recipient: recipient, text: text,
+                                                  sentAt: job.createdAt, status: 0, attachment: attachment,
+                                                  cpimID: id.uuidString),
+                                            account: historyKey)
+            try ChatHistoryStore.recordSDKShare(id, account: account, recipient: recipient, body: body, sentAt: job.createdAt)
+            try await session.sendSharedMessage(account, id: id, recipient: recipient, body: body, sentAt: job.createdAt)
+            try history.markSharedMessageAccepted(id: id, account: historyKey)
+            job.nextIndex += 1
+            try saveJob(job, in: folder)
+        }
+        try manager.removeItem(at: folder)
     }
 
     struct SentPhoto: Codable {
@@ -89,6 +237,12 @@ enum ShareInbox {
 
     private static var keychainGroup: String? {
         Bundle.main.object(forInfoDictionaryKey: "SharedSIPKeychainGroup") as? String
+    }
+
+    @MainActor
+    static func attachmentSession() -> AccountSession? {
+        guard let keychainGroup else { return nil }
+        return AccountSession(keychainGroup: keychainGroup, keyPrefix: "share-attachment-session:")
     }
 
     private static func sessionURL() throws -> URL {
@@ -113,6 +267,8 @@ enum ShareInbox {
     static func clearSession() {
         if let previous = currentSession(), let group = keychainGroup {
             SavedSIPPassword.remove(for: previous.key, accessGroup: group)
+            SavedSIPPassword.remove(for: "share-attachment-session:" + previous.user + "@" + previous.host.lowercased(),
+                                    accessGroup: group)
         }
         if let url = try? sessionURL() { try? FileManager.default.removeItem(at: url) }
     }

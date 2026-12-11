@@ -6,7 +6,7 @@
 
 这是自制客户端之间的功能。用 `tt.amazonberry.win` 的 SIP 账号登录后，在聊天窗口选择图片、录音或文件。App 与诊断日志共用账号令牌，收件人可以在聊天里点开文件。每个附件最多 10 MB。收件端保存文件并确认后，服务端删除附件。未收取的附件最多保留七天。
 
-上传端点为 `POST /upload`，请求体是文件，`X-SIP-Recipient` 是收件人的 SIP 用户名。Worker 从 JWT 的 `sip_address` 确认发送者，并把发送者与收件人的完整 SIP 地址随文件存入私有 R2。返回的附件编号为 48 个十六进制字符。SIP 消息以 `SIPCLIENT-ATTACHMENT:` 开头，随后是 Base64 编码的 UTF-8 JSON，字段为 `id`、`kind`（`image`、`voice` 或 `file`）和 `name`。下载端点是 `GET /files/{id}`，只有指定收件人可以下载。收件端完整保存后调用 `POST /files/{id}/received`，Worker 校验收件人并删除文件。若确认中断，App 打开本地副本时会重试确认。发送者直接使用本机副本。各端点使用 HTTPS Bearer JWT。超过 10 MB 的视频通过 `/upload/video` 分片上传，每片最多 10 MiB。升级时先部署附件 Worker，再更新发送方和接收方的 App。
+上传端点为 `POST /upload`，请求体是文件，`X-SIP-Recipient` 是收件人的 SIP 用户名。Worker 从 JWT 的 `sip_address` 确认发送者，并把发送者与收件人的完整 SIP 地址随文件存入私有 R2。返回的附件编号为 48 个十六进制字符。SIP 消息以 `SIPCLIENT-ATTACHMENT:` 开头，随后是 Base64 编码的 UTF-8 JSON，字段为 `id`、`kind`（`image`、`voice` 或 `file`）和 `name`。下载端点是 `GET /files/{id}`，只有指定收件人可以下载。收件端下载后保留本机副本。R2 的生命周期规则负责清理附件，Worker 对上传满 7 天的附件停止提供下载。发送者直接使用本机副本。各端点使用 HTTPS Bearer JWT。超过 10 MB 的视频通过 `/upload/video` 分片上传，每片最多 10 MiB。升级时先更新收件端 App，再部署移除下载确认端点的附件 Worker，避免旧版 App 重复请求该端点。
 
 从 iOS「照片」打开系统分享菜单并选择「鳄鱼通话」，可以在弹窗中查看好友头像和姓名、多选收件人，照片和视频合计最多分享 10 个。视频每个最多 500 MB，其他附件每个最多 10 MB。先在主 App 登录一次。点「发送」后，分享扩展会把已确认的媒体和收件人保存到 App Group。打开主 App 后，它在 SIP 注册成功后发送。收到视频后，可在聊天中点开播放。
 
@@ -47,3 +47,11 @@ npx wrangler secret put DIAGNOSTICS_READ_TOKEN
 ```
 
 管理页使用诊断编号和读取令牌查看提交者 ID 与报告，也可下载 `.txt`。报告超过 72 小时就无法通过 Worker 读取，R2 生命周期规则负责删除对象。iOS 用户用 tt.amazonberry.win 的 SIP 账号正常登录后，在「设置 → 本机记录 → 消息日志」预览并提交。App 按需获取和续期访问令牌，成功后可复制或分享诊断编号。
+
+### iOS 系统分享
+
+分享扩展在用户选择收件人后，使用共享钥匙串里的独立刷新令牌。主 App 登录时为扩展准备这份会话。扩展先上传媒体到附件 Worker，再调用 `https://auth.amazonberry.win/auth/token/message`。文字和链接直接提交消息。收到 `202 Accepted` 后，分享页显示已提交，主 App 可从 App Group 的 SQLite 读取发送记录。SIP 投递与已读回执沿用同一消息 ID。分享上传需要扩展保持运行，未完成的任务保存在共享队列中，可重试。
+
+上线时先部署配套服务端 `feature/shared-chat-sharing` 的 SIP 进程、令牌 CGI 和 Nginx 新路由，再发布此版本。附件 Worker 使用现有上传端点。
+
+系统分享同一张照片给多位好友时，`POST /upload/group` 接收 `X-SIP-Recipients` JSON 数组，最多 50 位。每张照片只创建一个 R2 对象，各条消息共享附件 ID，Worker 按对象的收件人名单授权下载。部署时先更新附件 Worker，再安装新版客户端。
