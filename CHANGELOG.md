@@ -1,5 +1,9 @@
 # 更新日志
 
+## 1.1.026 · 2026-12-11
+
+- Present long-press message actions without animating a preview of the message bubble.
+
 ## 1.1.025 · 2026-12-11
 
 - Hide the system scroll edge tint over messages in the inverted chat list on iOS 26.

@@ -4592,6 +4592,7 @@ private struct MessageBubble: View {
     let forward: () -> Void
     let delete: () -> Void
     let openGallery: (UIImage?) -> Void
+    @State private var showingMessageActions = false
     @State private var downloading = false
     @State private var thumbnail: UIImage?
     @State private var measuredDuration: Double?
@@ -4724,8 +4725,10 @@ private struct MessageBubble: View {
 
     private func withMessageMenu<Content: View>(_ content: Content) -> some View {
         content
-            .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 8))
-            .contextMenu {
+            .contentShape(.interaction, RoundedRectangle(cornerRadius: 8))
+            .onLongPressGesture { showingMessageActions = true }
+            .accessibilityAction(named: Text(AppLanguage.text("消息操作"))) { showingMessageActions = true }
+            .confirmationDialog(AppLanguage.text("消息操作"), isPresented: $showingMessageActions, titleVisibility: .hidden) {
                 if message.cpimID != nil {
                     Button(AppLanguage.text("引用"), systemImage: "quote.bubble", action: quoteMessage)
                         .disabled(model.account == nil || message.summary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
