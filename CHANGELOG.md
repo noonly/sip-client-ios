@@ -1,5 +1,9 @@
 # 更新日志
 
+## 1.1.024 · 2026-12-11
+
+- Load older chat messages beyond the visible rows without repositioning the scroll view after each page.
+
 ## 1.1.023 · 2026-12-11
 
 - Wait for scrolling and the top bounce to settle before prepending older messages, then restore the visible row without animation.
