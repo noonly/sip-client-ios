@@ -4,6 +4,12 @@
     "返回最新消息" : {
       "extractionState" : "manual",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "최신 메시지로 이동"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -45,6 +51,12 @@
     "找不到原消息" : {
       "extractionState" : "manual",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "원본 메시지를 찾을 수 없음"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -86,6 +98,12 @@
     "引用" : {
       "extractionState" : "manual",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "인용"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -127,6 +145,12 @@
     "取消引用" : {
       "extractionState" : "manual",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "인용 취소"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -168,6 +192,12 @@
     "授权更多照片" : {
       "extractionState" : "manual",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "더 많은 사진 접근 허용"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -209,6 +239,12 @@
     "聊天设置" : {
       "extractionState" : "manual",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "채팅 설정"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -250,6 +286,12 @@
     "删除好友" : {
       "extractionState" : "manual",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "연락처 삭제"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -291,6 +333,12 @@
     "消息提醒" : {
       "extractionState" : "manual",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "메시지 알림"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -332,6 +380,12 @@
     "图片和视频" : {
       "extractionState" : "manual",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "사진 및 동영상"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -373,6 +427,12 @@
     "暂无图片或视频" : {
       "extractionState" : "manual",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "사진이나 동영상이 없습니다"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -414,6 +474,12 @@
     "来电响铃至少 %lld 秒且未接通才会回复。": {
       "extractionState": "manual",
       "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "수신 전화가 %lld초 이상 울리고 연결되지 않은 경우에만 답장합니다."
+          }
+        },
         "en": {
           "stringUnit": {
             "state": "translated",
@@ -455,6 +521,12 @@
     "自动回复": {
       "extractionState": "manual",
       "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "자동 답장"
+          }
+        },
         "en": {
           "stringUnit": {
             "state": "translated",
@@ -496,6 +568,12 @@
     "未接来电自动回复": {
       "extractionState": "manual",
       "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "부재중 전화 자동 답장"
+          }
+        },
         "en": {
           "stringUnit": {
             "state": "translated",
@@ -537,6 +615,12 @@
     "排除我主动挂断的来电": {
       "extractionState": "manual",
       "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "내가 직접 끊은 전화 제외"
+          }
+        },
         "en": {
           "stringUnit": {
             "state": "translated",
@@ -578,6 +662,12 @@
     "回复内容": {
       "extractionState": "manual",
       "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "답장 내용"
+          }
+        },
         "en": {
           "stringUnit": {
             "state": "translated",
@@ -619,6 +709,12 @@
     "输入自动回复内容": {
       "extractionState": "manual",
       "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "자동 답장 내용 입력"
+          }
+        },
         "en": {
           "stringUnit": {
             "state": "translated",
@@ -660,6 +756,12 @@
     "回复内容不能超过 1000 字节。": {
       "extractionState": "manual",
       "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "답장 내용은 1,000바이트를 초과할 수 없습니다."
+          }
+        },
         "en": {
           "stringUnit": {
             "state": "translated",
@@ -701,6 +803,12 @@
     "通知": {
       "extractionState": "manual",
       "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "알림"
+          }
+        },
         "en": {
           "stringUnit": {
             "state": "translated",
@@ -742,6 +850,12 @@
     "声音": {
       "extractionState": "manual",
       "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "소리"
+          }
+        },
         "en": {
           "stringUnit": {
             "state": "translated",
@@ -783,6 +897,12 @@
     "来电响铃": {
       "extractionState": "manual",
       "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "수신 전화 벨 울림"
+          }
+        },
         "en": {
           "stringUnit": {
             "state": "translated",
@@ -824,6 +944,12 @@
     "来电铃声": {
       "extractionState": "manual",
       "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "벨소리"
+          }
+        },
         "en": {
           "stringUnit": {
             "state": "translated",
@@ -865,6 +991,12 @@
     "通知声音": {
       "extractionState": "manual",
       "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "알림음"
+          }
+        },
         "en": {
           "stringUnit": {
             "state": "translated",
@@ -906,6 +1038,12 @@
     "App 内通知声音": {
       "extractionState": "manual",
       "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "앱 내 알림음"
+          }
+        },
         "en": {
           "stringUnit": {
             "state": "translated",
@@ -947,6 +1085,12 @@
     "App 内消息震动": {
       "extractionState": "manual",
       "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "앱 내 메시지 진동"
+          }
+        },
         "en": {
           "stringUnit": {
             "state": "translated",
@@ -988,6 +1132,12 @@
     "系统通知设置": {
       "extractionState": "manual",
       "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "시스템 알림 설정"
+          }
+        },
         "en": {
           "stringUnit": {
             "state": "translated",
@@ -1029,6 +1179,12 @@
     "系统默认": {
       "extractionState": "manual",
       "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "시스템 기본값"
+          }
+        },
         "en": {
           "stringUnit": {
             "state": "translated",
@@ -1070,6 +1226,12 @@
     "轻柔": {
       "extractionState": "manual",
       "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "부드러운 소리"
+          }
+        },
         "en": {
           "stringUnit": {
             "state": "translated",
@@ -1111,6 +1273,12 @@
     "双音": {
       "extractionState": "manual",
       "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "두 음"
+          }
+        },
         "en": {
           "stringUnit": {
             "state": "translated",
@@ -1152,6 +1320,12 @@
     "收到新消息": {
       "extractionState": "manual",
       "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "새 메시지 수신"
+          }
+        },
         "en": {
           "stringUnit": {
             "state": "translated",
@@ -1193,6 +1367,12 @@
     "全选": {
       "extractionState": "manual",
       "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "모두 선택"
+          }
+        },
         "en": {
           "stringUnit": {
             "state": "translated",
@@ -1234,6 +1414,12 @@
     "取消全选": {
       "extractionState": "manual",
       "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "모두 선택 해제"
+          }
+        },
         "en": {
           "stringUnit": {
             "state": "translated",
@@ -1275,6 +1461,12 @@
     "图片缓存": {
       "extractionState": "manual",
       "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "사진 캐시"
+          }
+        },
         "en": {
           "stringUnit": {
             "state": "translated",
@@ -1316,6 +1508,12 @@
     "存储空间": {
       "extractionState": "manual",
       "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "저장 공간"
+          }
+        },
         "en": {
           "stringUnit": {
             "state": "translated",
@@ -1357,6 +1555,12 @@
     "设备存储空间": {
       "extractionState": "manual",
       "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "기기 저장 공간"
+          }
+        },
         "en": {
           "stringUnit": {
             "state": "translated",
@@ -1398,6 +1602,12 @@
     "磁盘占用率": {
       "extractionState": "manual",
       "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "디스크 사용률"
+          }
+        },
         "en": {
           "stringUnit": {
             "state": "translated",
@@ -1439,6 +1649,12 @@
     "设备已用容量": {
       "extractionState": "manual",
       "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "기기 사용 용량"
+          }
+        },
         "en": {
           "stringUnit": {
             "state": "translated",
@@ -1480,6 +1696,12 @@
     "App 占用空间": {
       "extractionState": "manual",
       "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "앱 사용 용량"
+          }
+        },
         "en": {
           "stringUnit": {
             "state": "translated",
@@ -1521,6 +1743,12 @@
     "视频缓存": {
       "extractionState": "manual",
       "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "동영상 캐시"
+          }
+        },
         "en": {
           "stringUnit": {
             "state": "translated",
@@ -1562,6 +1790,12 @@
     "文件和其他附件": {
       "extractionState": "manual",
       "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "파일 및 기타 첨부 파일"
+          }
+        },
         "en": {
           "stringUnit": {
             "state": "translated",
@@ -1603,6 +1837,12 @@
     "聊天记录": {
       "extractionState": "manual",
       "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "채팅 기록"
+          }
+        },
         "en": {
           "stringUnit": {
             "state": "translated",
@@ -1644,6 +1884,12 @@
     "清理": {
       "extractionState": "manual",
       "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "정리"
+          }
+        },
         "en": {
           "stringUnit": {
             "state": "translated",
@@ -1685,6 +1931,12 @@
     "清理存储空间": {
       "extractionState": "manual",
       "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "저장 공간 정리"
+          }
+        },
         "en": {
           "stringUnit": {
             "state": "translated",
@@ -1726,6 +1978,12 @@
     "清理失败": {
       "extractionState": "manual",
       "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "정리 실패"
+          }
+        },
         "en": {
           "stringUnit": {
             "state": "translated",
@@ -1767,6 +2025,12 @@
     "聊天记录包含当前账号消息、缩略图及本机原附件。附件也计入各缓存分类。": {
       "extractionState": "manual",
       "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "채팅 기록에는 현재 계정의 메시지, 썸네일, 기기에 저장된 원본 첨부 파일이 포함됩니다. 첨부 파일은 각 캐시 항목에도 포함됩니다."
+          }
+        },
         "en": {
           "stringUnit": {
             "state": "translated",
@@ -1808,6 +2072,12 @@
     "附件的本机副本将被删除，清理后可能无法再次打开。": {
       "extractionState": "manual",
       "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "기기에 저장된 첨부 파일이 삭제됩니다. 정리 후 다시 열 수 없을 수 있습니다."
+          }
+        },
         "en": {
           "stringUnit": {
             "state": "translated",
@@ -1849,6 +2119,12 @@
     "删除消息": {
       "extractionState": "manual",
       "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "메시지 삭제"
+          }
+        },
         "en": {
           "stringUnit": {
             "state": "translated",
@@ -1890,6 +2166,12 @@
     "这条消息只会从这台设备删除。": {
       "extractionState": "manual",
       "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 메시지는 이 기기에서만 삭제됩니다."
+          }
+        },
         "en": {
           "stringUnit": {
             "state": "translated",
@@ -1931,6 +2213,12 @@
     "SIP 服务器找不到该分机（404）。请确认分机号。": {
       "extractionState": "manual",
       "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SIP 서버에서 해당 내선을 찾을 수 없습니다(404). 내선 번호를 확인해 주세요."
+          }
+        },
         "en": {
           "stringUnit": {
             "state": "translated",
@@ -1972,6 +2260,12 @@
     "拍照": {
       "extractionState": "manual",
       "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "사진 촬영"
+          }
+        },
         "en": {
           "stringUnit": {
             "state": "translated",
@@ -2013,6 +2307,12 @@
     "无法使用相机。": {
       "extractionState": "manual",
       "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "카메라를 사용할 수 없습니다."
+          }
+        },
         "en": {
           "stringUnit": {
             "state": "translated",
@@ -2054,6 +2354,12 @@
     "请在设置中允许相机权限后再拍照。": {
       "extractionState": "manual",
       "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "설정에서 카메라 접근을 허용한 후 촬영해 주세요."
+          }
+        },
         "en": {
           "stringUnit": {
             "state": "translated",
@@ -2095,6 +2401,12 @@
     "视频大小不能超过 500 MB。": {
       "extractionState": "manual",
       "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "동영상은 500 MB를 초과할 수 없습니다."
+          }
+        },
         "en": {
           "stringUnit": {
             "state": "translated",
@@ -2136,6 +2448,12 @@
     "播放进度": {
       "extractionState": "manual",
       "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "재생 위치"
+          }
+        },
         "en": {
           "stringUnit": {
             "state": "translated",
@@ -2177,6 +2495,12 @@
     "全部" : {
       "extractionState" : "manual",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "전체"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2218,6 +2542,12 @@
     "相簿" : {
       "extractionState" : "manual",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "앨범"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2259,6 +2589,12 @@
     "系统相册" : {
       "extractionState" : "manual",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "시스템 사진 보관함"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2300,6 +2636,12 @@
     "链接" : {
       "extractionState" : "manual",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "링크"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2341,6 +2683,12 @@
     "视频" : {
       "extractionState" : "manual",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "동영상"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2382,6 +2730,12 @@
     "删除聊天" : {
       "extractionState" : "manual",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "채팅 삭제"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2423,6 +2777,12 @@
     "删除通话记录" : {
       "extractionState" : "manual",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "통화 기록 삭제"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2464,6 +2824,12 @@
     "App 版本号" : {
       "extractionState" : "manual",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "앱 버전"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2505,6 +2871,12 @@
     "编译版本号" : {
       "extractionState" : "manual",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "빌드 버전"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2546,6 +2918,12 @@
     "加载更早记录" : {
       "extractionState" : "manual",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이전 기록 불러오기"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2587,6 +2965,12 @@
     "报告超过大小限制，已保留每个所选日期的最新记录。" : {
       "extractionState" : "manual",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "보고서가 크기 제한을 초과하여 선택한 날짜별 최신 기록만 남겼습니다."
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2628,6 +3012,12 @@
     "选择" : {
       "extractionState" : "manual",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "선택"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2669,6 +3059,12 @@
     "已发送" : {
       "extractionState" : "manual",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "전송됨"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2710,6 +3106,12 @@
     "转发" : {
       "extractionState" : "manual",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "전달"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2751,6 +3153,12 @@
     "附件上传失败，请稍后再试。" : {
       "extractionState" : "manual",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "첨부 파일 업로드에 실패했습니다. 잠시 후 다시 시도해 주세요."
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2792,6 +3200,12 @@
     "找不到可以接收附件的账号。" : {
       "extractionState" : "manual",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "첨부 파일을 받을 수 있는 계정을 찾을 수 없습니다."
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2833,6 +3247,12 @@
     "当前 SIP 账号无法使用附件服务。" : {
       "extractionState" : "manual",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "현재 SIP 계정은 첨부 파일 서비스를 사용할 수 없습니다."
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2874,6 +3294,12 @@
     "提交诊断日志失败，请稍后重试。" : {
       "extractionState" : "manual",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "진단 로그 제출에 실패했습니다. 잠시 후 다시 시도해 주세요."
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2915,6 +3341,12 @@
     "账号服务拒绝了当前登录凭据。" : {
       "extractionState" : "manual",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "계정 서비스에서 현재 로그인 정보를 거부했습니다."
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2956,6 +3388,12 @@
     "请先登录 SIP 账号。" : {
       "extractionState" : "manual",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "먼저 SIP 계정에 로그인해 주세요."
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2997,6 +3435,12 @@
     "当前 SIP 账号不支持诊断上传。" : {
       "extractionState" : "manual",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "현재 SIP 계정은 진단 로그 업로드를 지원하지 않습니다."
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3038,6 +3482,12 @@
     "提交诊断日志" : {
       "extractionState" : "manual",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "진단 로그 제출"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3079,6 +3529,12 @@
     "诊断编号" : {
       "extractionState" : "manual",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "진단 번호"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3120,6 +3576,12 @@
     "复制编号" : {
       "extractionState" : "manual",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "번호 복사"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3161,6 +3623,12 @@
     "诊断服务器" : {
       "extractionState" : "manual",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "진단 서버"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3202,6 +3670,12 @@
     "诊断上传令牌" : {
       "extractionState" : "manual",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "진단 업로드 토큰"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3243,6 +3717,12 @@
     "上传预览" : {
       "extractionState" : "manual",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "업로드 미리보기"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3284,6 +3764,12 @@
     "上传内容仅限诊断字段，不包含聊天正文、附件链接或认证信息。" : {
       "extractionState" : "manual",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "업로드에는 진단 정보만 포함되며 메시지 본문, 첨부 파일 링크, 인증 정보는 포함되지 않습니다."
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3325,6 +3811,12 @@
     "确认提交" : {
       "extractionState" : "manual",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "제출 확인"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3366,6 +3858,12 @@
     "提交失败，请检查诊断服务地址和上传令牌。" : {
       "extractionState" : "manual",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "제출에 실패했습니다. 진단 서버 주소와 업로드 토큰을 확인해 주세요."
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3407,6 +3905,12 @@
     "没有可提交的诊断记录" : {
       "extractionState" : "manual",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "제출할 진단 기록이 없습니다"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3448,6 +3952,12 @@
     "清空全部" : {
       "extractionState" : "manual",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "모두 지우기"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3489,6 +3999,12 @@
     "消息日志" : {
       "extractionState" : "manual",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "메시지 로그"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3530,6 +4046,12 @@
     "暂无消息日志" : {
       "extractionState" : "manual",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "메시지 로그가 없습니다"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3571,6 +4093,12 @@
     "复制全部" : {
       "extractionState" : "manual",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "모두 복사"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3612,6 +4140,12 @@
     "已复制" : {
       "extractionState" : "manual",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "복사됨"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3653,6 +4187,12 @@
     "应用语言" : {
       "extractionState" : "manual",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "앱 언어"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3694,6 +4234,12 @@
     "正在登录…" : {
       "extractionState" : "manual",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "로그인 중…"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3735,6 +4281,12 @@
     "跟随系统" : {
       "extractionState" : "manual",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "시스템 설정 따르기"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3776,6 +4328,12 @@
     "已接通" : {
       "extractionState" : "manual",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "연결됨"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3817,6 +4375,12 @@
     "%lld 条未读消息" : {
       "extractionState" : "stale",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "읽지 않은 메시지 %lld개"
+          }
+        },
         "en" : {
           "variations" : {
             "plural" : {
@@ -3870,6 +4434,12 @@
     "HTTPS 服务地址" : {
       "extractionState" : "stale",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "HTTPS 서비스 주소"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3911,6 +4481,12 @@
     "SIP 呼叫未能发起，请检查分机号和网络。" : {
       "extractionState" : "stale",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SIP 통화를 시작할 수 없습니다. 내선 번호와 네트워크를 확인해 주세요."
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3952,6 +4528,12 @@
     "SIP 地址" : {
       "extractionState" : "stale",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SIP 주소"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3993,6 +4575,12 @@
     "SIP 服务器拒绝了通话请求。" : {
       "extractionState" : "stale",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SIP 서버에서 통화 요청을 거부했습니다."
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4034,6 +4622,12 @@
     "SIP 服务器拒绝授权（%lld）。请确认分机号和 SIP 密码。" : {
       "extractionState" : "stale",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SIP 서버에서 인증을 거부했습니다(%lld). 내선 번호와 SIP 비밀번호를 확인해 주세요."
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4075,6 +4669,12 @@
     "SIP 服务器未及时响应。" : {
       "extractionState" : "stale",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SIP 서버 응답 시간이 초과되었습니다."
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4116,6 +4716,12 @@
     "SIP 账号" : {
       "extractionState" : "stale",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SIP 계정"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4157,6 +4763,12 @@
     "UDP 端口" : {
       "extractionState" : "stale",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "UDP 포트"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4198,6 +4810,12 @@
     "上传令牌" : {
       "extractionState" : "stale",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "업로드 토큰"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4239,6 +4857,12 @@
     "传输" : {
       "extractionState" : "stale",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "전송 방식"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4280,6 +4904,12 @@
     "住宅地址" : {
       "extractionState" : "stale",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "집 주소"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4321,6 +4951,12 @@
     "保存" : {
       "extractionState" : "stale",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "저장"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4362,6 +4998,12 @@
     "信息" : {
       "extractionState" : "stale",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "메시지"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4403,6 +5045,12 @@
     "公司" : {
       "extractionState" : "stale",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "회사"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4444,6 +5092,12 @@
     "公司名称" : {
       "extractionState" : "stale",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "회사 이름"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4485,6 +5139,12 @@
     "关闭" : {
       "extractionState" : "stale",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "닫기"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4526,6 +5186,12 @@
     "关闭扬声器" : {
       "extractionState" : "stale",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "스피커 끄기"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4567,6 +5233,12 @@
     "关闭标准回执" : {
       "extractionState" : "stale",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "표준 수신 확인 끄기"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4608,6 +5280,12 @@
     "分机" : {
       "extractionState" : "stale",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "내선"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4649,6 +5327,12 @@
     "分机号" : {
       "extractionState" : "stale",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "내선 번호"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4690,6 +5374,12 @@
     "分机登录" : {
       "extractionState" : "stale",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "내선 로그인"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4731,6 +5421,12 @@
     "删除末位" : {
       "extractionState" : "stale",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "마지막 숫자 삭제"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4772,6 +5468,12 @@
     "去电" : {
       "extractionState" : "stale",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "발신"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4813,6 +5515,12 @@
     "发送" : {
       "extractionState" : "stale",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "보내기"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4854,6 +5562,12 @@
     "取消" : {
       "extractionState" : "stale",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "취소"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4895,6 +5609,12 @@
     "取消静音" : {
       "extractionState" : "stale",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "음소거 해제"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4936,6 +5656,12 @@
     "只有确认对方客户端支持 CPIM 时才启用。否则对方可能看到消息封装内容。" : {
       "extractionState" : "stale",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "상대방 클라이언트가 CPIM을 지원하는 경우에만 사용하세요. 그렇지 않으면 상대방에게 메시지의 원시 형식이 표시될 수 있습니다."
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4977,6 +5703,12 @@
     "号码详情" : {
       "extractionState" : "stale",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "번호 상세 정보"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5018,6 +5750,12 @@
     "启用" : {
       "extractionState" : "stale",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "사용"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5059,6 +5797,12 @@
     "启用标准回执" : {
       "extractionState" : "stale",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "표준 수신 확인 켜기"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5100,6 +5844,12 @@
     "启用标准回执？" : {
       "extractionState" : "stale",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "표준 수신 확인을 켤까요?"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5141,6 +5891,12 @@
     "回拨 %@" : {
       "extractionState" : "stale",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@에 다시 전화"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5182,6 +5938,12 @@
     "图片" : {
       "extractionState" : "stale",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "사진"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5223,6 +5985,12 @@
     "图片.%@" : {
       "extractionState" : "stale",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "사진.%@"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5264,6 +6032,12 @@
     "域名" : {
       "extractionState" : "stale",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "도메인"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5305,6 +6079,12 @@
     "备注" : {
       "extractionState" : "stale",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "메모"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5346,6 +6126,12 @@
     "好" : {
       "extractionState" : "stale",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "확인"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5387,6 +6173,12 @@
     "好友分机号" : {
       "extractionState" : "stale",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "연락처 내선 번호"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5428,6 +6220,12 @@
     "好友详情" : {
       "extractionState" : "stale",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "연락처 상세 정보"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5469,6 +6267,12 @@
     "好友资料" : {
       "extractionState" : "stale",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "연락처 정보"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5510,6 +6314,12 @@
     "姓名" : {
       "extractionState" : "stale",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이름"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5551,6 +6361,12 @@
     "完成录音" : {
       "extractionState" : "stale",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "녹음 완료"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5592,6 +6408,12 @@
     "密码" : {
       "extractionState" : "stale",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "비밀번호"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5633,6 +6455,12 @@
     "对方拒接了来电。" : {
       "extractionState" : "stale",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "상대방이 전화를 거절했습니다."
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5674,6 +6502,12 @@
     "对方振铃中…" : {
       "extractionState" : "stale",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "상대방에게 벨이 울리는 중…"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5715,6 +6549,12 @@
     "对方未接听或服务器未响应。" : {
       "extractionState" : "stale",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "상대방이 받지 않았거나 서버가 응답하지 않습니다."
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5756,6 +6596,12 @@
     "对方正在输入…" : {
       "extractionState" : "stale",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "상대방이 입력 중…"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5797,6 +6643,12 @@
     "对方正在通话。" : {
       "extractionState" : "stale",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "상대방이 통화 중입니다."
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5838,6 +6690,12 @@
     "将删除当前 SIP 账号在这台设备上的对应记录，删除后无法恢复。" : {
       "extractionState" : "stale",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 기기에 저장된 현재 SIP 계정의 해당 기록이 삭제됩니다. 삭제 후 복구할 수 없습니다."
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5879,6 +6737,12 @@
     "已投送" : {
       "extractionState" : "stale",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "전달됨"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5920,6 +6784,12 @@
     "已接收" : {
       "extractionState" : "stale",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "수신됨"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5961,6 +6831,12 @@
     "已登录，但无法将密码保存到钥匙串。" : {
       "extractionState" : "stale",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "로그인했지만 비밀번호를 키체인에 저장하지 못했습니다."
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -6002,6 +6878,12 @@
     "已读" : {
       "extractionState" : "stale",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "읽음"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -6043,6 +6925,12 @@
     "当前 SIP 账号无法呼叫或发送消息到这个地址。" : {
       "extractionState" : "stale",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "현재 SIP 계정으로는 이 주소에 전화하거나 메시지를 보낼 수 없습니다."
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -6084,6 +6972,12 @@
     "录制语音" : {
       "extractionState" : "stale",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "음성 녹음"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -6125,6 +7019,12 @@
     "打开" : {
       "extractionState" : "stale",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "열기"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -6166,6 +7066,12 @@
     "打开拨号键盘" : {
       "extractionState" : "stale",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "다이얼 키패드 열기"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -6207,6 +7113,12 @@
     "打开通话详情" : {
       "extractionState" : "stale",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "통화 상세 정보 열기"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -6248,6 +7160,12 @@
     "扬声器" : {
       "extractionState" : "stale",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "스피커"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -6289,6 +7207,12 @@
     "找不到好友" : {
       "extractionState" : "stale",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "연락처를 찾을 수 없음"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -6330,6 +7254,12 @@
     "拒接" : {
       "extractionState" : "stale",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "거절"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -6371,6 +7301,12 @@
     "拨号" : {
       "extractionState" : "stale",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "전화 걸기"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -6412,6 +7348,12 @@
     "拨号键盘" : {
       "extractionState" : "stale",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "다이얼 키패드"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -6453,6 +7395,12 @@
     "挂断" : {
       "extractionState" : "stale",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "통화 종료"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -6494,6 +7442,12 @@
     "接听" : {
       "extractionState" : "stale",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "받기"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -6535,6 +7489,12 @@
     "收起表情" : {
       "extractionState" : "stale",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이모지 닫기"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -6576,6 +7536,12 @@
     "文件" : {
       "extractionState" : "stale",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "파일"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -6617,6 +7583,12 @@
     "新建聊天" : {
       "extractionState" : "stale",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "새 채팅"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -6658,6 +7630,12 @@
     "无法下载附件，链接可能已失效。" : {
       "extractionState" : "stale",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "첨부 파일을 다운로드할 수 없습니다. 링크가 만료되었을 수 있습니다."
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -6699,6 +7677,12 @@
     "无法保存好友资料，请重试。" : {
       "extractionState" : "stale",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "연락처 정보를 저장할 수 없습니다. 다시 시도해 주세요."
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -6740,6 +7724,12 @@
     "无法切换音频输出。" : {
       "extractionState" : "stale",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "오디오 출력을 전환할 수 없습니다."
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -6781,6 +7771,12 @@
     "无法启动语音通话，请检查网络和麦克风权限。" : {
       "extractionState" : "stale",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "음성 통화를 시작할 수 없습니다. 네트워크와 마이크 권한을 확인해 주세요."
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -6822,6 +7818,12 @@
     "无法完成 SIP Digest 认证。" : {
       "extractionState" : "stale",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SIP 다이제스트 인증에 실패했습니다."
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -6863,6 +7865,12 @@
     "无法录制语音。" : {
       "extractionState" : "stale",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "음성을 녹음할 수 없습니다."
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -6904,6 +7912,12 @@
     "无法接听此通话。" : {
       "extractionState" : "stale",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 전화를 받을 수 없습니다."
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -6945,6 +7959,12 @@
     "无法读取这张图片。" : {
       "extractionState" : "stale",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 사진을 읽을 수 없습니다."
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -6986,6 +8006,12 @@
     "无法连接 SIP 服务器。" : {
       "extractionState" : "stale",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SIP 서버에 연결할 수 없습니다."
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -7027,6 +8053,12 @@
     "暂无好友" : {
       "extractionState" : "stale",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "연락처가 없습니다"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -7068,6 +8100,12 @@
     "暂无聊天记录" : {
       "extractionState" : "stale",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "채팅 기록이 없습니다"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -7109,6 +8147,12 @@
     "暂无通话记录" : {
       "extractionState" : "stale",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "통화 기록이 없습니다"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -7150,6 +8194,12 @@
     "更换头像" : {
       "extractionState" : "stale",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "프로필 사진 변경"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -7191,6 +8241,12 @@
     "服务器" : {
       "extractionState" : "stale",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "서버"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -7232,6 +8288,12 @@
     "服务器找不到这个分机。" : {
       "extractionState" : "stale",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "서버에서 이 내선을 찾을 수 없습니다."
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -7273,6 +8335,12 @@
     "服务器返回 SIP %lld。" : {
       "extractionState" : "stale",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "서버에서 SIP %lld 응답을 반환했습니다."
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -7314,6 +8382,12 @@
     "未填写" : {
       "extractionState" : "stale",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "미입력"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -7355,6 +8429,12 @@
     "未打通" : {
       "extractionState" : "manual",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "연결 실패"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -7396,6 +8476,12 @@
     "未接通" : {
       "extractionState" : "stale",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "미연결"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -7437,6 +8523,12 @@
     "未知分机" : {
       "extractionState" : "stale",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "알 수 없는 내선"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -7478,6 +8570,12 @@
     "未输入" : {
       "extractionState" : "stale",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "입력되지 않음"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -7519,6 +8617,12 @@
     "本机记录" : {
       "extractionState" : "stale",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 기기의 기록"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -7560,6 +8664,12 @@
     "来电" : {
       "extractionState" : "stale",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "수신"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -7601,6 +8711,12 @@
     "正在挂断…" : {
       "extractionState" : "stale",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "통화 종료 중…"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -7642,6 +8758,12 @@
     "正在连接…" : {
       "extractionState" : "stale",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "연결 중…"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -7683,6 +8805,12 @@
     "消息过长。请缩短后重试。" : {
       "extractionState" : "stale",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "메시지가 너무 깁니다. 내용을 줄인 후 다시 시도해 주세요."
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -7724,6 +8852,12 @@
     "消息选项" : {
       "extractionState" : "stale",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "메시지 옵션"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -7765,6 +8899,12 @@
     "添加备注" : {
       "extractionState" : "stale",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "메모 추가"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -7806,6 +8946,12 @@
     "添加好友" : {
       "extractionState" : "stale",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "연락처 추가"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -7847,6 +8993,12 @@
     "添加附件" : {
       "extractionState" : "stale",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "첨부 파일 추가"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -7888,6 +9040,12 @@
     "清空" : {
       "extractionState" : "stale",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "지우기"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -7929,6 +9087,12 @@
     "清空聊天记录" : {
       "extractionState" : "stale",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "채팅 기록 지우기"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -7970,6 +9134,12 @@
     "清空通话记录" : {
       "extractionState" : "stale",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "통화 기록 지우기"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -8011,6 +9181,12 @@
     "电话" : {
       "extractionState" : "stale",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "전화"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -8052,6 +9228,12 @@
     "登录" : {
       "extractionState" : "stale",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "로그인"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -8093,6 +9275,12 @@
     "移除头像" : {
       "extractionState" : "stale",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "프로필 사진 제거"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -8134,6 +9322,12 @@
     "移除附件" : {
       "extractionState" : "stale",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "첨부 파일 제거"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -8175,6 +9369,12 @@
     "编辑" : {
       "extractionState" : "stale",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "편집"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -8216,6 +9416,12 @@
     "编辑好友" : {
       "extractionState" : "stale",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "연락처 편집"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -8257,6 +9463,12 @@
     "职位" : {
       "extractionState" : "stale",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "직책"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -8298,6 +9510,12 @@
     "设置" : {
       "extractionState" : "stale",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "설정"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -8339,6 +9557,12 @@
     "设置头像" : {
       "extractionState" : "stale",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "프로필 사진 설정"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -8380,6 +9604,12 @@
     "详细信息" : {
       "extractionState" : "stale",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "상세 정보"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -8421,6 +9651,12 @@
     "语音" : {
       "extractionState" : "stale",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "음성"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -8462,6 +9698,12 @@
     "语音消息.m4a" : {
       "extractionState" : "stale",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "음성 메시지.m4a"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -8503,6 +9745,12 @@
     "语音通话" : {
       "extractionState" : "stale",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "음성 통화"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -8544,6 +9792,12 @@
     "请允许麦克风权限后再录音。" : {
       "extractionState" : "stale",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "녹음하려면 먼저 마이크 접근을 허용해 주세요."
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -8585,6 +9839,12 @@
     "请在 iPhone 设置中允许麦克风访问。" : {
       "extractionState" : "stale",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "iPhone 설정에서 마이크 접근을 허용해 주세요."
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -8626,6 +9886,12 @@
     "请在设置里配置可信的 HTTPS 附件服务；上传还需要上传令牌。" : {
       "extractionState" : "stale",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "설정에서 신뢰할 수 있는 HTTPS 첨부 파일 서비스를 구성해 주세요. 업로드하려면 업로드 토큰도 필요합니다."
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -8667,6 +9933,12 @@
     "请输入分机号或 SIP 地址，例如 1001 或 sip:1001@example.com。" : {
       "extractionState" : "stale",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "내선 번호 또는 SIP 주소(예: 1001 또는 sip:1001@example.com)를 입력해 주세요."
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -8708,6 +9980,12 @@
     "输入分机号" : {
       "extractionState" : "stale",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "내선 번호 입력"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -8749,6 +10027,12 @@
     "输入消息" : {
       "extractionState" : "stale",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "메시지 입력"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -8790,6 +10074,12 @@
     "退出登录" : {
       "extractionState" : "stale",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "로그아웃"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -8831,6 +10121,12 @@
     "选择表情" : {
       "extractionState" : "stale",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이모지 선택"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -8872,6 +10168,12 @@
     "通讯录" : {
       "extractionState" : "stale",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "연락처"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -8913,6 +10215,12 @@
     "通话" : {
       "extractionState" : "stale",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "통화"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -8954,6 +10262,12 @@
     "通话中" : {
       "extractionState" : "stale",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "통화 중"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -8995,6 +10309,12 @@
     "通话已关闭，未收到挂断确认。" : {
       "extractionState" : "stale",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "종료 확인을 받지 못했지만 통화가 종료되었습니다."
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -9036,6 +10356,12 @@
     "通话已结束" : {
       "extractionState" : "stale",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "통화 종료됨"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -9077,6 +10403,12 @@
     "通话未接通，请检查网络和分机状态。" : {
       "extractionState" : "stale",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "통화가 연결되지 않았습니다. 네트워크와 내선 상태를 확인해 주세요."
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -9118,6 +10450,12 @@
     "通话未能接通" : {
       "extractionState" : "stale",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "통화 연결 실패"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -9159,6 +10497,12 @@
     "通话记录" : {
       "extractionState" : "stale",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "통화 기록"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -9200,6 +10544,12 @@
     "邮件" : {
       "extractionState" : "stale",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이메일"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -9241,6 +10591,12 @@
     "附件上传失败，请检查服务地址和上传令牌。" : {
       "extractionState" : "stale",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "첨부 파일 업로드에 실패했습니다. 서비스 주소와 업로드 토큰을 확인해 주세요."
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -9282,6 +10638,12 @@
     "附件不能为空，且大小不能超过 10 MB。" : {
       "extractionState" : "stale",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "첨부 파일은 비어 있거나 10 MB를 초과할 수 없습니다."
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -9323,6 +10685,12 @@
     "附件服务" : {
       "extractionState" : "stale",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "첨부 파일 서비스"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -9364,6 +10732,12 @@
     "静音" : {
       "extractionState" : "stale",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "음소거"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -9398,6 +10772,108 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "靜音"
+          }
+        }
+      }
+    },
+    "复制": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copy"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "コピー"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "복사"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "复制"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "複製"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sao chép"
+          }
+        },
+        "my": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ကူးယူရန်"
+          }
+        },
+        "ne": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "प्रतिलिपि बनाउनुहोस्"
+          }
+        }
+      }
+    },
+    "发送中": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "보내는 중"
+          }
+        }
+      }
+    },
+    "我": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "나"
+          }
+        }
+      }
+    },
+    "添加联系人": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "연락처 추가"
+          }
+        }
+      }
+    },
+    "返回": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "뒤로"
+          }
+        }
+      }
+    },
+    "重试": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "다시 시도"
           }
         }
       }

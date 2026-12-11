@@ -4,6 +4,12 @@
     "NSCameraUsageDescription": {
       "extractionState": "manual",
       "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "채팅에 보낼 사진을 촬영합니다."
+          }
+        },
         "en": {
           "stringUnit": {
             "state": "translated",
@@ -51,6 +57,12 @@
     "CFBundleDisplayName" : {
       "comment" : "Bundle display name",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "크로커다일 콜"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -99,6 +111,12 @@
       "comment" : "Bundle name",
       "extractionState" : "extracted_with_value",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "크로커다일 콜"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "new",
@@ -110,6 +128,12 @@
     "NSLocalNetworkUsageDescription" : {
       "comment" : "Privacy - Local Network Usage Description",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "로컬 네트워크의 SIP 서버와 음성 통화 기기에 연결합니다."
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -157,6 +181,12 @@
     "NSMicrophoneUsageDescription" : {
       "comment" : "Privacy - Microphone Usage Description",
       "localizations" : {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "음성 통화와 음성 메시지 녹음에 마이크를 사용합니다."
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",

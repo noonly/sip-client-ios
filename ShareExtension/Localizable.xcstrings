@@ -3,6 +3,12 @@
   "strings": {
     "Add Recipient": {
       "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "받는 사람 추가"
+          }
+        },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
@@ -43,6 +49,12 @@
     },
     "Done": {
       "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "완료"
+          }
+        },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
@@ -83,6 +95,12 @@
     },
     "Extension Number": {
       "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "내선 번호"
+          }
+        },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
@@ -123,6 +141,12 @@
     },
     "Contacts": {
       "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "연락처"
+          }
+        },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
@@ -163,6 +187,12 @@
     },
     "Send": {
       "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "보내기"
+          }
+        },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
@@ -203,6 +233,12 @@
     },
     "Cancel": {
       "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "취소"
+          }
+        },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
@@ -243,6 +279,12 @@
     },
     "Open Crocodile Call and sign in before sharing.": {
       "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "공유하기 전에 크로커다일 콜을 열고 로그인해 주세요."
+          }
+        },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
@@ -283,6 +325,12 @@
     },
     "Ready to send. Open Crocodile Call to finish sending.": {
       "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "보낼 준비가 되었습니다. 크로커다일 콜을 열어 전송을 완료해 주세요."
+          }
+        },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
@@ -323,6 +371,12 @@
     },
     "Share Media and Links": {
       "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "미디어 및 링크 공유"
+          }
+        },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
@@ -357,6 +411,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "मिडिया र लिङ्क साझा गर्नुहोस्"
+          }
+        }
+      }
+    },
+    "Open Crocodile Call once to renew sharing access, then retry.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "크로커다일 콜을 한 번 열어 공유 권한을 갱신한 후 다시 시도해 주세요."
           }
         }
       }

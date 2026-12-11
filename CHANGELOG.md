@@ -1,5 +1,10 @@
 # 更新日志
 
+## 1.1.034 · 2026-12-12
+
+- Add Korean for the app and share extension.
+- Translate the chat message Copy action in all supported languages.
+
 ## 1.1.033 · 2026-12-12
 
 - Show newly received photos after preparing their thumbnail and row dimensions. Show a retry action if preparation fails.

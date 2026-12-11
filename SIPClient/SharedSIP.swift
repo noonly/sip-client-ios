@@ -5,6 +5,7 @@ enum AppLanguage: String, CaseIterable, Identifiable {
     case system
     case english = "en"
     case japanese = "ja"
+    case korean = "ko"
     case simplifiedChinese = "zh-Hans"
     case traditionalChinese = "zh-Hant"
     case vietnamese = "vi"
@@ -20,6 +21,7 @@ enum AppLanguage: String, CaseIterable, Identifiable {
         case .system: Self.text("跟随系统")
         case .english: "English"
         case .japanese: "日本語"
+        case .korean: "한국어"
         case .simplifiedChinese: "简体中文"
         case .traditionalChinese: "繁體中文"
         case .vietnamese: "Tiếng Việt"

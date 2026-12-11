@@ -215,6 +215,7 @@
 				"zh-Hans",
 				"en",
 				"ja",
+				"ko",
 				"zh-Hant",
 				"vi",
 				"my",
@@ -307,7 +308,7 @@
 			buildSettings = {
 				SDKROOT = iphoneos;
 				CURRENT_PROJECT_VERSION = 1;
-				MARKETING_VERSION = 1.1.033;
+				MARKETING_VERSION = 1.1.034;
 			};
 			name = Debug;
 		};
@@ -316,7 +317,7 @@
 			buildSettings = {
 				SDKROOT = iphoneos;
 				CURRENT_PROJECT_VERSION = 1;
-				MARKETING_VERSION = 1.1.033;
+				MARKETING_VERSION = 1.1.034;
 			};
 			name = Release;
 		};
