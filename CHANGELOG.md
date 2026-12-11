@@ -1,5 +1,10 @@
 # 更新日志
 
+## 1.1.027 · 2026-12-11
+
+- Restore the native message context menu and translucent chat navigation bar.
+- Keep the chat list upright and preserve the visible message position during history pagination on iOS 18 and later.
+
 ## 1.1.026 · 2026-12-11
 
 - Present long-press message actions without animating a preview of the message bubble.

@@ -1846,52 +1846,6 @@
         }
       }
     },
-    "消息操作": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Message Actions"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "メッセージ操作"
-          }
-        },
-        "my": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "မက်ဆေ့ဂျ် လုပ်ဆောင်ချက်များ"
-          }
-        },
-        "ne": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "सन्देशका कार्यहरू"
-          }
-        },
-        "vi": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Thao tác với tin nhắn"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "消息操作"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "訊息操作"
-          }
-        }
-      }
-    },
     "删除消息": {
       "extractionState": "manual",
       "localizations": {

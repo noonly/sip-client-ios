@@ -1930,7 +1930,59 @@ struct Conversation: View {
     @State private var followingLatest = true
     @State private var latestMediaLayout: ChatMediaLayout?
     @State private var messageLimit = Self.historyPageSize
+    @State private var historyScrollIdle = true
     @State private var oldestVisibleRow: UUID?
+    @State private var pendingPageAnchor: UUID?
+
+    @available(iOS 18.0, *)
+    private struct HistoryPaging: ViewModifier {
+        let anchor: UUID?
+        let loadPage: (UUID) -> Bool
+        @State private var position = ScrollPosition(idType: UUID.self)
+
+        func body(content: Content) -> some View {
+            content
+                .scrollPosition($position, anchor: .top)
+                .task(id: anchor) {
+                    guard let anchor else { return }
+                    try? await Task.sleep(for: .milliseconds(120))
+                    guard !Task.isCancelled else { return }
+                    var transaction = Transaction()
+                    transaction.disablesAnimations = true
+                    withTransaction(transaction) {
+                        if loadPage(anchor) {
+                            position.scrollTo(id: anchor, anchor: .top)
+                        }
+                    }
+                }
+        }
+    }
+
+    @ViewBuilder
+    private func historyPaging<Content: View>(_ content: Content, anchor: UUID?) -> some View {
+        if #available(iOS 18.0, *) {
+            content.modifier(HistoryPaging(anchor: anchor, loadPage: loadOlderPage))
+        } else {
+            content.task(id: anchor) {
+                guard let anchor else { return }
+                try? await Task.sleep(for: .milliseconds(120))
+                guard !Task.isCancelled else { return }
+                var transaction = Transaction()
+                transaction.disablesAnimations = true
+                withTransaction(transaction) {
+                    if loadOlderPage(anchor) { pendingPageAnchor = anchor }
+                }
+            }
+        }
+    }
+
+    private func loadOlderPage(_ anchor: UUID) -> Bool {
+        guard historyScrollIdle, oldestVisibleRow == anchor, pendingPageAnchor == nil,
+              quoteJumpID == nil, latestJumpRequest == nil, !followingLatest else { return false }
+        oldestVisibleRow = nil
+        messageLimit += Self.historyPageSize
+        return true
+    }
 
     private static let historyPageSize = 30
     private enum ScrollTarget: Hashable { case latest }
@@ -1978,30 +2030,17 @@ struct Conversation: View {
         }, uniquingKeysWith: { first, _ in first })
         let quoteContacts = quoteReferences.isEmpty ? [:] : SIPContact.byRecipient(savedContacts, account: model.account)
         let latestMediaID = messages.last.flatMap { $0.hasVisualPreview ? $0.id : nil }
-        let pageTrigger = quoteJumpID == nil && latestJumpRequest == nil && didAlignInitialMessages
-            && !followingLatest && hasOlder && oldestVisibleRow == messages.first?.id ? oldestVisibleRow : nil
+        let pageAnchor = historyScrollIdle && quoteJumpID == nil && latestJumpRequest == nil
+            && oldestVisibleRow == messages.first?.id
+            && pendingPageAnchor == nil && didAlignInitialMessages && !followingLatest && hasOlder
+            ? oldestVisibleRow : nil
         return ScrollViewReader { proxy in
-            ScrollView {
+            historyPaging(ScrollView {
                 if messages.isEmpty {
                     ContentUnavailableView(AppLanguage.text("暂无聊天记录"), systemImage: "message")
-                        .scaleEffect(x: 1, y: -1)
                 }
                 LazyVStack(alignment: .trailing, spacing: 10) {
-                    Color.clear.frame(height: 1)
-                        .id(ScrollTarget.latest)
-                        .onGeometryChange(for: Bool.self) { geometry in
-                            let frame = geometry.frame(in: .scrollView)
-                            let viewport = geometry.bounds(of: .scrollView)?.height ?? 0
-                            return viewport > 0 && frame.maxY >= -2 && frame.minY < viewport
-                        } action: { visible in
-                            if visible {
-                                followingLatest = true
-                                showLatestShortcut = false
-                            }
-                        }
-                    // The visual bottom is the scroll origin, so loading history appends rows
-                    // beyond the visible content and requires no scroll correction.
-                    ForEach(messages.reversed()) { message in
+                    ForEach(messages) { message in
                         let quoteSource = message.quote?.sourceID.flatMap { quoteSources[$0] }
                         let bubble = MessageBubble(model: model, message: message, playback: voicePlayback,
                                                    quoteSource: quoteSource,
@@ -2027,7 +2066,6 @@ struct Conversation: View {
                         bubble
                             .background(Color.accentColor.opacity(quoteHighlight?.messageID == message.id ? 0.24 : 0),
                                         in: RoundedRectangle(cornerRadius: 12))
-                            .scaleEffect(x: 1, y: -1)
                             .id(message.id).onGeometryChange(for: ChatMediaLayout?.self) { geometry in
                             guard message.id == latestMediaID else { return nil }
                             return ChatMediaLayout(id: message.id, height: geometry.size.height)
@@ -2035,25 +2073,40 @@ struct Conversation: View {
                             if let layout { latestMediaLayout = layout }
                         }
                         .onGeometryChange(for: UUID?.self) { geometry in
-                            guard hasOlder, message.id == messages.first?.id,
-                                  let viewport = geometry.bounds(of: .scrollView) else { return nil }
+                            guard hasOlder, message.id == messages.first?.id else { return nil }
+                            // Align to the actual top edge before loading, so the same row stays in place.
                             let frame = geometry.frame(in: .scrollView)
-                            return frame.minY <= viewport.height && frame.maxY >= 0 ? message.id : nil
-                        } action: { id in
-                            if id != nil || oldestVisibleRow == message.id { oldestVisibleRow = id }
+                            return abs(frame.minY) <= 1.5 ? message.id : nil
+                        } action: { anchor in
+                            if anchor != nil || oldestVisibleRow == message.id { oldestVisibleRow = anchor }
                         }
                     }
+                    Color.clear.frame(height: 1)
+                        .id(ScrollTarget.latest)
+                        .onGeometryChange(for: Bool.self) { geometry in
+                            let frame = geometry.frame(in: .scrollView)
+                            let viewport = geometry.bounds(of: .scrollView)?.height ?? 0
+                            return viewport > 0 && frame.maxY >= 0 && frame.maxY <= viewport + 2
+                        } action: { visible in
+                            if visible {
+                                followingLatest = true
+                                showLatestShortcut = false
+                            }
+                        }
                 }
-                .padding()
+                .scrollTargetLayout()
+                .padding(.horizontal)
+                .padding(.bottom)
                 .background {
-                    ChatLatestPin(enabled: followingLatest && latestMediaID != nil && latestJumpRequest == nil,
+                    ChatBottomPin(enabled: followingLatest && latestMediaID != nil && latestJumpRequest == nil,
                                   mediaLayout: latestMediaLayout?.id == latestMediaID ? latestMediaLayout : nil)
                         .allowsHitTesting(false)
                 }
-            }
-            .chatScrollEdgesHidden()
-            .scaleEffect(x: 1, y: -1)
+            }, anchor: pageAnchor)
             .chatInitialScrollAnchor()
+            .chatHistoryScrollPhase { idle in
+                historyScrollIdle = idle
+            }
             .scrollDismissesKeyboard(.interactively)
             .onGeometryChange(for: Bool.self) { geometry in
                 geometry.size.height > 0
@@ -2066,10 +2119,10 @@ struct Conversation: View {
                 guard !Task.isCancelled else { return }
                 didAlignInitialMessages = true
                 if !messages.isEmpty {
-                    proxy.scrollTo(ScrollTarget.latest, anchor: .top)
+                    proxy.scrollTo(ScrollTarget.latest, anchor: .bottom)
                 }
             }
-            .simultaneousGesture(DragGesture(minimumDistance: 14, coordinateSpace: .global).onChanged { drag in
+            .simultaneousGesture(DragGesture(minimumDistance: 14).onChanged { drag in
                 if followingLatest, drag.translation.height > 14,
                    abs(drag.translation.height) > abs(drag.translation.width) {
                     followingLatest = false
@@ -2081,7 +2134,7 @@ struct Conversation: View {
                       latestMediaLayout.height > 0, followingLatest else { return }
                 await Task.yield()
                 guard !Task.isCancelled, followingLatest else { return }
-                proxy.scrollTo(ScrollTarget.latest, anchor: .top)
+                proxy.scrollTo(ScrollTarget.latest, anchor: .bottom)
             }
             .overlay(alignment: .bottomTrailing) {
                 if showLatestShortcut {
@@ -2105,7 +2158,7 @@ struct Conversation: View {
                 var transaction = Transaction()
                 transaction.disablesAnimations = true
                 withTransaction(transaction) {
-                    proxy.scrollTo(last, anchor: .top)
+                    proxy.scrollTo(last, anchor: .bottom)
                 }
                 latestJumpRequest = nil
             }
@@ -2127,13 +2180,13 @@ struct Conversation: View {
                     quoteHighlight = nil
                 }
             }
-            .onChange(of: pageTrigger) { _, trigger in
-                guard trigger != nil else { return }
+            .onChange(of: messages.first?.id) { _, _ in
+                guard let anchor = pendingPageAnchor else { return }
                 var transaction = Transaction()
                 transaction.disablesAnimations = true
                 withTransaction(transaction) {
-                    oldestVisibleRow = nil
-                    messageLimit += Self.historyPageSize
+                    proxy.scrollTo(anchor, anchor: .top)
+                    pendingPageAnchor = nil
                 }
             }
             .onChange(of: messages.last?.id) { previous, id in
@@ -2145,18 +2198,18 @@ struct Conversation: View {
                     messageLimit += messages.distance(from: index, to: messages.index(before: messages.endIndex))
                 }
                 if followingLatest, latestJumpRequest == nil {
-                    withAnimation { proxy.scrollTo(ScrollTarget.latest, anchor: .top) }
+                    withAnimation { proxy.scrollTo(ScrollTarget.latest, anchor: .bottom) }
                 }
             }
             .onChange(of: composerFocused) { _, focused in
                 if focused, !messages.isEmpty {
                     followingLatest = true
-                    withAnimation { proxy.scrollTo(ScrollTarget.latest, anchor: .top) }
+                    withAnimation { proxy.scrollTo(ScrollTarget.latest, anchor: .bottom) }
                 }
             }
             .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidShowNotification)) { _ in
                 if composerFocused, !messages.isEmpty {
-                    proxy.scrollTo(ScrollTarget.latest, anchor: .top)
+                    proxy.scrollTo(ScrollTarget.latest, anchor: .bottom)
                 }
             }
         }
@@ -2329,6 +2382,8 @@ struct Conversation: View {
         }
         .navigationTitle(contact?.displayName(fallback: recipient) ?? recipient)
         .navigationBarTitleDisplayMode(.inline)
+        .toolbarBackground(.bar, for: .navigationBar)
+        .toolbarBackground(.visible, for: .navigationBar)
         .toolbar {
             ToolbarItem(placement: .principal) {
                 Button {
@@ -2518,6 +2573,7 @@ struct Conversation: View {
             return
         }
         followingLatest = false
+        pendingPageAnchor = nil
         oldestVisibleRow = nil
         messageLimit = max(messageLimit, index + Self.historyPageSize)
         quoteJumpID = conversation[index].id
@@ -2527,6 +2583,7 @@ struct Conversation: View {
     private func returnToLatestMessage() {
         followingLatest = true
         quoteJumpID = nil
+        pendingPageAnchor = nil
         oldestVisibleRow = nil
         latestJumpRequest = UUID()
     }
@@ -2759,7 +2816,7 @@ private struct ChatMediaLayout: Equatable {
     let height: CGFloat
 }
 
-private struct ChatLatestPin: UIViewRepresentable {
+private struct ChatBottomPin: UIViewRepresentable {
     let enabled: Bool
     let mediaLayout: ChatMediaLayout?
 
@@ -2814,18 +2871,19 @@ private struct ChatLatestPin: UIViewRepresentable {
         private func schedule() {
             pending?.cancel()
             guard enabled, window != nil else { return }
-            let work = DispatchWorkItem { [weak self] in self?.alignLatest() }
+            let work = DispatchWorkItem { [weak self] in self?.alignBottom() }
             pending = work
             DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(35), execute: work)
         }
 
-        private func alignLatest() {
+        private func alignBottom() {
             guard enabled, let scroll, scroll.window != nil,
                   !scroll.isTracking, !scroll.isDragging, !scroll.isDecelerating else { return }
             scroll.layoutIfNeeded()
-            let latestOffset = -scroll.adjustedContentInset.top
-            guard abs(scroll.contentOffset.y - latestOffset) > 1 else { return }
-            scroll.setContentOffset(CGPoint(x: scroll.contentOffset.x, y: latestOffset), animated: false)
+            let inset = scroll.adjustedContentInset
+            let bottom = max(-inset.top, scroll.contentSize.height - scroll.bounds.height + inset.bottom)
+            guard abs(scroll.contentOffset.y - bottom) > 1 else { return }
+            scroll.setContentOffset(CGPoint(x: scroll.contentOffset.x, y: bottom), animated: false)
         }
     }
 }
@@ -4592,7 +4650,6 @@ private struct MessageBubble: View {
     let forward: () -> Void
     let delete: () -> Void
     let openGallery: (UIImage?) -> Void
-    @State private var showingMessageActions = false
     @State private var downloading = false
     @State private var thumbnail: UIImage?
     @State private var measuredDuration: Double?
@@ -4725,10 +4782,8 @@ private struct MessageBubble: View {
 
     private func withMessageMenu<Content: View>(_ content: Content) -> some View {
         content
-            .contentShape(.interaction, RoundedRectangle(cornerRadius: 8))
-            .onLongPressGesture { showingMessageActions = true }
-            .accessibilityAction(named: Text(AppLanguage.text("消息操作"))) { showingMessageActions = true }
-            .confirmationDialog(AppLanguage.text("消息操作"), isPresented: $showingMessageActions, titleVisibility: .hidden) {
+            .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 8))
+            .contextMenu {
                 if message.cpimID != nil {
                     Button(AppLanguage.text("引用"), systemImage: "quote.bubble", action: quoteMessage)
                         .disabled(model.account == nil || message.summary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
@@ -5014,10 +5069,9 @@ private struct VoiceMessageLabel: View {
 
 private extension View {
     @ViewBuilder
-    func chatScrollEdgesHidden() -> some View {
-        if #available(iOS 26.0, *) {
-            // The flipped chat scroll view must not draw system edge material over its rows.
-            scrollEdgeEffectHidden(true, for: .vertical)
+    func chatHistoryScrollPhase(_ onIdle: @escaping (Bool) -> Void) -> some View {
+        if #available(iOS 18.0, *) {
+            onScrollPhaseChange { _, phase in onIdle(phase == .idle) }
         } else {
             self
         }
@@ -5026,10 +5080,10 @@ private extension View {
     @ViewBuilder
     func chatInitialScrollAnchor() -> some View {
         if #available(iOS 18.0, *) {
-            self.defaultScrollAnchor(.top, for: .initialOffset)
-                .defaultScrollAnchor(.top, for: .alignment)
+            self.defaultScrollAnchor(.bottom, for: .initialOffset)
+                .defaultScrollAnchor(.bottom, for: .alignment)
         } else {
-            self.defaultScrollAnchor(.top)
+            self.defaultScrollAnchor(.bottom)
         }
     }
 
