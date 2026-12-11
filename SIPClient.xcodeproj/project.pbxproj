@@ -36,6 +36,7 @@
 		AA0000000000000000000062 /* AlertSoft.wav in Resources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000063 /* AlertSoft.wav */; };
 		AA0000000000000000000064 /* AlertDouble.wav in Resources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000065 /* AlertDouble.wav */; };
 		AA0000000000000000000066 /* AlertSilent.wav in Resources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000067 /* AlertSilent.wav */; };
+		AA0000000000000000000074 /* ConversationList.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000073 /* ConversationList.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -65,6 +66,7 @@
 		AA0000000000000000000063 /* AlertSoft.wav */ = {isa = PBXFileReference; lastKnownFileType = audio.wav; path = AlertSoft.wav; sourceTree = "<group>"; };
 		AA0000000000000000000065 /* AlertDouble.wav */ = {isa = PBXFileReference; lastKnownFileType = audio.wav; path = AlertDouble.wav; sourceTree = "<group>"; };
 		AA0000000000000000000067 /* AlertSilent.wav */ = {isa = PBXFileReference; lastKnownFileType = audio.wav; path = AlertSilent.wav; sourceTree = "<group>"; };
+		AA0000000000000000000073 /* ConversationList.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConversationList.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -101,6 +103,7 @@
 			isa = PBXGroup;
 			children = (
 				AA0000000000000000000012 /* App.swift */,
+				AA0000000000000000000073 /* ConversationList.swift */,
 				AA0000000000000000000013 /* SIP.swift */,
 				AA0000000000000000000018 /* Attachments.swift */,
 				AA0000000000000000000025 /* Calls.swift */,
@@ -274,6 +277,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				AA0000000000000000000016 /* App.swift in Sources */,
+				AA0000000000000000000074 /* ConversationList.swift in Sources */,
 				AA0000000000000000000017 /* SIP.swift in Sources */,
 				AA0000000000000000000019 /* Attachments.swift in Sources */,
 				AA0000000000000000000026 /* Calls.swift in Sources */,
@@ -303,7 +307,7 @@
 			buildSettings = {
 				SDKROOT = iphoneos;
 				CURRENT_PROJECT_VERSION = 1;
-				MARKETING_VERSION = 1.1.028;
+				MARKETING_VERSION = 1.1.029;
 			};
 			name = Debug;
 		};
@@ -312,7 +316,7 @@
 			buildSettings = {
 				SDKROOT = iphoneos;
 				CURRENT_PROJECT_VERSION = 1;
-				MARKETING_VERSION = 1.1.028;
+				MARKETING_VERSION = 1.1.029;
 			};
 			name = Release;
 		};

@@ -1925,11 +1925,7 @@ struct Conversation: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var draft = ""
     @FocusState private var composerFocused: Bool
-    @State private var messageViewportReady = false
-    @State private var didAlignInitialMessages = false
-    @State private var followingLatest = true
-    @State private var latestMediaLayout: ChatMediaLayout?
-    private enum ScrollTarget: Hashable { case latest }
+    @State private var scrollRequest: ConversationScrollRequest?
     @State private var showingEmoji = false
     @State private var importingFile = false
     @State private var choosingPhoto = false
@@ -1939,7 +1935,6 @@ struct Conversation: View {
     @State private var attachmentPreview: URL?
     @State private var messageToForward: OutgoingMessage?
     @State private var draftQuote: ChatQuote?
-    @State private var quoteJumpID: UUID?
     @State private var quoteHighlight: QuoteHighlight?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -1948,7 +1943,6 @@ struct Conversation: View {
         let messageID: UUID
     }
     @State private var showLatestShortcut = false
-    @State private var latestJumpRequest: UUID?
     @State private var quoteUnavailable = false
     @State private var messageToDelete: OutgoingMessage?
     @State private var gallery: ChatImageGallery.Selection?
@@ -1972,159 +1966,66 @@ struct Conversation: View {
             return (id, message)
         }, uniquingKeysWith: { first, _ in first })
         let quoteContacts = quoteReferences.isEmpty ? [:] : SIPContact.byRecipient(savedContacts, account: model.account)
-        let latestMediaID = messages.last.flatMap { $0.hasVisualPreview ? $0.id : nil }
-        return ScrollViewReader { proxy in
-            ScrollView {
-                if messages.isEmpty {
-                    ContentUnavailableView(AppLanguage.text("暂无聊天记录"), systemImage: "message")
-                }
-                LazyVStack(alignment: .trailing, spacing: 10) {
-                    ForEach(messages) { message in
-                        let quoteSource = message.quote?.sourceID.flatMap { quoteSources[$0] }
-                        let bubble = MessageBubble(model: model, message: message, playback: voicePlayback,
-                                                   quoteSource: quoteSource,
-                                                   quoteSender: quotedSender(for: quoteSource, contacts: quoteContacts),
-                                                   preview: $attachmentPreview, quoteMessage: {
-                            guard model.account != nil, let id = message.cpimID else { return }
-                            draftQuote = ChatQuote(summary: message.summary, sourceID: id)
-                            composerFocused = true
-                        }, jumpToQuote: {
-                            jumpToOriginal(of: message)
-                        }, forward: {
-                            messageToForward = message
-                        }, delete: {
-                            messageToDelete = message
-                        }) { thumbnail in
-                            let galleryMedia = model.history.filter {
-                                $0.recipient == recipient &&
-                                $0.hasVisualPreview
-                            }.reversed()
-                            setGallery(ChatImageGallery.Selection(id: message.id, media: Array(galleryMedia),
-                                                                  thumbnail: thumbnail))
-                        }
-                        bubble
-                            .background(Color.accentColor.opacity(quoteHighlight?.messageID == message.id ? 0.24 : 0),
-                                        in: RoundedRectangle(cornerRadius: 12))
-                            .onGeometryChange(for: ChatMediaLayout?.self) { geometry in
-                            guard message.id == latestMediaID else { return nil }
-                            return ChatMediaLayout(id: message.id, height: geometry.size.height)
-                        } action: { layout in
-                            if let layout { latestMediaLayout = layout }
-                        }
+        let rows = messages.map { message in
+            let quoteSource = message.quote?.sourceID.flatMap { quoteSources[$0] }
+            return ConversationRow(message: message, quoteSource: quoteSource,
+                                   quoteSender: quotedSender(for: quoteSource, contacts: quoteContacts),
+                                   highlighted: quoteHighlight?.messageID == message.id)
+        }
+        return Group {
+            if rows.isEmpty {
+                ContentUnavailableView(AppLanguage.text("暂无聊天记录"), systemImage: "message")
+            } else {
+                ConversationList(rows: rows, request: scrollRequest, reduceMotion: reduceMotion,
+                                 imageSize: { imageSize(for: $0) }, reachedLatest: {
+                    showLatestShortcut = false
+                }) { row, size in
+                    MessageBubble(model: model, message: row.message, playback: voicePlayback,
+                                  quoteSource: row.quoteSource, quoteSender: row.quoteSender,
+                                  imageDisplaySize: size, preview: $attachmentPreview, quoteMessage: {
+                        guard model.account != nil, let id = row.message.cpimID else { return }
+                        draftQuote = ChatQuote(summary: row.message.summary, sourceID: id)
+                        composerFocused = true
+                    }, jumpToQuote: {
+                        jumpToOriginal(of: row.message)
+                    }, forward: {
+                        messageToForward = row.message
+                    }, delete: {
+                        messageToDelete = row.message
+                    }) { thumbnail in
+                        let galleryMedia = model.history.filter { $0.recipient == recipient && $0.hasVisualPreview }
+                        setGallery(ChatImageGallery.Selection(id: row.message.id, media: Array(galleryMedia.reversed()),
+                                                              thumbnail: thumbnail))
                     }
-                    Color.clear.frame(height: 1)
-                        .id(ScrollTarget.latest)
-                        .onGeometryChange(for: Bool.self) { geometry in
-                            let frame = geometry.frame(in: .scrollView)
-                            let viewport = geometry.bounds(of: .scrollView)?.height ?? 0
-                            return viewport > 0 && frame.maxY >= 0 && frame.maxY <= viewport + 2
-                        } action: { visible in
-                            if visible {
-                                followingLatest = true
-                                showLatestShortcut = false
-                            }
-                        }
-                }
-                .padding(.horizontal)
-                .padding(.bottom)
-                .background {
-                    ChatBottomPin(enabled: followingLatest && latestMediaID != nil && latestJumpRequest == nil,
-                                  mediaLayout: latestMediaLayout?.id == latestMediaID ? latestMediaLayout : nil)
-                        .allowsHitTesting(false)
+                    .background(Color.accentColor.opacity(row.highlighted ? 0.24 : 0),
+                                in: RoundedRectangle(cornerRadius: 12))
                 }
             }
-            .chatInitialScrollAnchor()
-            .scrollDismissesKeyboard(.interactively)
-            .onGeometryChange(for: Bool.self) { geometry in
-                geometry.size.height > 0
-            } action: { ready in
-                messageViewportReady = ready
-            }
-            .task(id: messageViewportReady) {
-                guard messageViewportReady, !didAlignInitialMessages else { return }
-                await Task.yield()
-                guard !Task.isCancelled else { return }
-                didAlignInitialMessages = true
-                if !messages.isEmpty {
-                    proxy.scrollTo(ScrollTarget.latest, anchor: .bottom)
+        }
+        .overlay(alignment: .bottomTrailing) {
+            if showLatestShortcut {
+                Button(action: returnToLatestMessage) {
+                    Image(systemName: "arrow.down")
+                        .font(.headline)
+                        .frame(width: 44, height: 44)
+                        .background(.regularMaterial, in: .circle)
                 }
+                .buttonStyle(.plain)
+                .accessibilityLabel(AppLanguage.text("返回最新消息"))
+                .padding(12)
             }
-            .simultaneousGesture(DragGesture(minimumDistance: 14).onChanged { drag in
-                if followingLatest, drag.translation.height > 14,
-                   abs(drag.translation.height) > abs(drag.translation.width) {
-                    followingLatest = false
-                    latestJumpRequest = nil
-                }
-            })
-            .task(id: latestMediaLayout) {
-                guard let latestMediaLayout, latestMediaLayout.id == latestMediaID,
-                      latestMediaLayout.height > 0, followingLatest else { return }
-                await Task.yield()
-                guard !Task.isCancelled, followingLatest else { return }
-                proxy.scrollTo(ScrollTarget.latest, anchor: .bottom)
-            }
-            .overlay(alignment: .bottomTrailing) {
-                if showLatestShortcut {
-                    Button {
-                        returnToLatestMessage()
-                    } label: {
-                        Image(systemName: "arrow.down")
-                            .font(.headline)
-                            .frame(width: 44, height: 44)
-                            .background(.regularMaterial, in: .circle)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(AppLanguage.text("返回最新消息"))
-                    .padding(12)
-                }
-            }
-            .task(id: latestJumpRequest) {
-                guard let request = latestJumpRequest, let last = messages.last?.id else { return }
-                await Task.yield()
-                guard !Task.isCancelled, latestJumpRequest == request else { return }
-                var transaction = Transaction()
-                transaction.disablesAnimations = true
-                withTransaction(transaction) {
-                    proxy.scrollTo(last, anchor: .bottom)
-                }
-                latestJumpRequest = nil
-            }
-            .task(id: quoteJumpID) {
-                guard let target = quoteJumpID, messages.contains(where: { $0.id == target }) else { return }
-                await Task.yield()
-                guard !Task.isCancelled else { return }
-                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.3)) {
-                    proxy.scrollTo(target, anchor: .center)
-                }
-                quoteHighlight = QuoteHighlight(messageID: target)
-                quoteJumpID = nil
-            }
-            .task(id: quoteHighlight?.id) {
-                guard quoteHighlight != nil else { return }
-                try? await Task.sleep(for: .seconds(1.2))
-                guard !Task.isCancelled else { return }
-                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.45)) {
-                    quoteHighlight = nil
-                }
-            }
-            .onChange(of: messages.last?.id) { _, id in
-                guard id != nil else { return }
-                if messages.last?.incoming != true { followingLatest = true }
-                if followingLatest, latestJumpRequest == nil {
-                    withAnimation { proxy.scrollTo(ScrollTarget.latest, anchor: .bottom) }
-                }
-            }
-            .onChange(of: composerFocused) { _, focused in
-                if focused, !messages.isEmpty {
-                    followingLatest = true
-                    withAnimation { proxy.scrollTo(ScrollTarget.latest, anchor: .bottom) }
-                }
-            }
-            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidShowNotification)) { _ in
-                if composerFocused, !messages.isEmpty {
-                    proxy.scrollTo(ScrollTarget.latest, anchor: .bottom)
-                }
-            }
+        }
+        .task(id: quoteHighlight?.id) {
+            guard quoteHighlight != nil else { return }
+            try? await Task.sleep(for: .seconds(1.2))
+            guard !Task.isCancelled else { return }
+            quoteHighlight = nil
+        }
+        .onChange(of: composerFocused) { _, focused in
+            if focused { returnToLatestMessage() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidShowNotification)) { _ in
+            if composerFocused { returnToLatestMessage() }
         }
         .quickLookPreview($attachmentPreview)
         .fullScreenCover(item: $gallery) { selection in
@@ -2486,15 +2387,25 @@ struct Conversation: View {
             quoteUnavailable = true
             return
         }
-        followingLatest = false
-        quoteJumpID = original.id
+        quoteHighlight = QuoteHighlight(messageID: original.id)
+        scrollRequest = ConversationScrollRequest(destination: .message(original.id))
         showLatestShortcut = true
     }
 
+    private func imageSize(for message: OutgoingMessage) -> CGSize? {
+        guard let attachment = message.attachment, attachment.kind == .image else { return nil }
+        let cachedSize = MessageBubble.cachedThumbnail(for: message.id, account: model.account)?.size
+            ?? ChatImageThumbnails.dimensions(for: attachment.url.lastPathComponent)
+        let localFile = try? model.attachmentService?.localFile(attachment, outgoing: message.incoming != true)
+        let size = cachedSize ?? localFile.flatMap(ChatImageThumbnails.dimensions(at:))
+            ?? CGSize(width: 220, height: 220)
+        let scale = 220 / max(size.width, size.height)
+        return CGSize(width: size.width * scale, height: size.height * scale)
+    }
+
     private func returnToLatestMessage() {
-        followingLatest = true
-        quoteJumpID = nil
-        latestJumpRequest = UUID()
+        showLatestShortcut = false
+        scrollRequest = ConversationScrollRequest(destination: .latest)
     }
 
     private func send() {
@@ -2717,83 +2628,6 @@ private struct ConversationMediaThumbnail: View {
                     if !Task.isCancelled { image = thumbnail }
                 }
             }
-    }
-}
-
-private struct ChatMediaLayout: Equatable {
-    let id: UUID
-    let height: CGFloat
-}
-
-private struct ChatBottomPin: UIViewRepresentable {
-    let enabled: Bool
-    let mediaLayout: ChatMediaLayout?
-
-    func makeUIView(context: Context) -> PinView { PinView() }
-
-    func updateUIView(_ view: PinView, context: Context) {
-        view.update(enabled: enabled, mediaLayout: mediaLayout)
-    }
-
-    final class PinView: UIView {
-        private weak var scroll: UIScrollView?
-        private var sizeObservation: NSKeyValueObservation?
-        private var enabled = false
-        private var mediaLayout: ChatMediaLayout?
-        private var pending: DispatchWorkItem?
-
-        override func didMoveToWindow() {
-            super.didMoveToWindow()
-            if window == nil {
-                pending?.cancel()
-                sizeObservation = nil
-                scroll = nil
-            } else {
-                connect()
-            }
-        }
-
-        override func layoutSubviews() {
-            super.layoutSubviews()
-            if scroll == nil { connect() }
-        }
-
-        func update(enabled: Bool, mediaLayout: ChatMediaLayout?) {
-            let changed = self.enabled != enabled || self.mediaLayout != mediaLayout
-            self.enabled = enabled
-            self.mediaLayout = mediaLayout
-            if !enabled { pending?.cancel() }
-            else if changed { schedule() }
-        }
-
-        private func connect() {
-            var ancestor = superview
-            while let current = ancestor, !(current is UIScrollView) { ancestor = current.superview }
-            guard let scroll = ancestor as? UIScrollView else { return }
-            self.scroll = scroll
-            sizeObservation = scroll.observe(\.contentSize, options: [.new]) { [weak self] _, _ in
-                DispatchQueue.main.async { self?.schedule() }
-            }
-            schedule()
-        }
-
-        private func schedule() {
-            pending?.cancel()
-            guard enabled, window != nil else { return }
-            let work = DispatchWorkItem { [weak self] in self?.alignBottom() }
-            pending = work
-            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(35), execute: work)
-        }
-
-        private func alignBottom() {
-            guard enabled, let scroll, scroll.window != nil,
-                  !scroll.isTracking, !scroll.isDragging, !scroll.isDecelerating else { return }
-            scroll.layoutIfNeeded()
-            let inset = scroll.adjustedContentInset
-            let bottom = max(-inset.top, scroll.contentSize.height - scroll.bounds.height + inset.bottom)
-            guard abs(scroll.contentOffset.y - bottom) > 1 else { return }
-            scroll.setContentOffset(CGPoint(x: scroll.contentOffset.x, y: bottom), animated: false)
-        }
     }
 }
 
@@ -3627,6 +3461,19 @@ enum ChatImageThumbnails {
 
     static func image(for id: String) -> UIImage? {
         file(for: id).flatMap { UIImage(contentsOfFile: $0.path) }
+    }
+
+    static func dimensions(for id: String) -> CGSize? {
+        file(for: id).flatMap(dimensions(at:))
+    }
+
+    static func dimensions(at url: URL) -> CGSize? {
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary),
+              let values = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = values[kCGImagePropertyPixelWidth] as? CGFloat, width > 0,
+              let height = values[kCGImagePropertyPixelHeight] as? CGFloat, height > 0 else { return nil }
+        let orientation = values[kCGImagePropertyOrientation] as? Int ?? 1
+        return (5...8).contains(orientation) ? CGSize(width: height, height: width) : CGSize(width: width, height: height)
     }
 
     static func size(for id: String) -> Int64 {
@@ -4553,6 +4400,7 @@ private struct MessageBubble: View {
     let playback: ChatVoicePlayback
     let quoteSource: OutgoingMessage?
     let quoteSender: String?
+    let imageDisplaySize: CGSize?
     @Binding var preview: URL?
     let quoteMessage: () -> Void
     let jumpToQuote: () -> Void
@@ -4712,14 +4560,14 @@ private struct MessageBubble: View {
 
     @ViewBuilder
     private func imageAttachment(_ attachment: ChatAttachment) -> some View {
-        if let thumbnail = thumbnail ?? Self.thumbnailCache.object(forKey: thumbnailKey),
-           thumbnail.size.width > 0, thumbnail.size.height > 0 {
-            let scale = 220 / max(thumbnail.size.width, thumbnail.size.height)
+        let size = imageDisplaySize ?? CGSize(width: 220, height: 220)
+        if let thumbnail = thumbnail ?? Self.thumbnailCache.object(forKey: thumbnailKey) {
             withMessageMenu(
                 Button { openGallery(thumbnail) } label: {
                     Image(uiImage: thumbnail)
                         .resizable()
-                        .frame(width: thumbnail.size.width * scale, height: thumbnail.size.height * scale)
+                        .scaledToFit()
+                        .frame(width: size.width, height: size.height)
                         .clipShape(.rect(cornerRadius: 8))
                 }
                 .buttonStyle(.plain)
@@ -4730,13 +4578,12 @@ private struct MessageBubble: View {
                 Button { thumbnailRetry += 1 } label: {
                     Label(attachment.name, systemImage: "arrow.clockwise")
                         .lineLimit(2)
+                        .frame(width: size.width, height: size.height)
                 }
                 .buttonStyle(.plain)
-                .padding(12)
             )
         } else {
-            withMessageMenu(ProgressView().padding(12))
-                .frame(width: 220, height: 220)
+            withMessageMenu(ProgressView().frame(width: size.width, height: size.height))
         }
     }
 
@@ -4977,16 +4824,6 @@ private struct VoiceMessageLabel: View {
 }
 
 private extension View {
-    @ViewBuilder
-    func chatInitialScrollAnchor() -> some View {
-        if #available(iOS 18.0, *) {
-            self.defaultScrollAnchor(.bottom, for: .initialOffset)
-                .defaultScrollAnchor(.bottom, for: .alignment)
-        } else {
-            self.defaultScrollAnchor(.bottom)
-        }
-    }
-
     func sipError(_ model: PhoneModel) -> some View {
         alert("SIP", isPresented: Binding(get: { model.error != nil }, set: { if !$0 { model.error = nil } })) {
             Button(AppLanguage.text("好"), role: .cancel) { model.error = nil }

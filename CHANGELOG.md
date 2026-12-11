@@ -1,5 +1,10 @@
 # 更新日志
 
+## 1.1.029 · 2026-12-11
+
+- Measure history pages before inserting them into the reusable chat list and hold the visible message in place.
+- Reserve image dimensions before displaying thumbnails, keeping native message actions and navigation chrome.
+
 ## 1.1.028 · 2026-12-11
 
 - Render the conversation in one lazy list so older rows appear during scrolling without inserting pages or correcting the scroll position.
