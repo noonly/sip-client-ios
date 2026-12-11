@@ -2392,10 +2392,8 @@ struct Conversation: View {
         let cachedSize = MessageBubble.cachedThumbnail(for: message.id, account: model.account)?.size
             ?? ChatImageThumbnails.dimensions(for: attachment.url.lastPathComponent)
         let localFile = try? model.attachmentService?.localFile(attachment, outgoing: message.incoming != true)
-        let size = cachedSize ?? localFile.flatMap(ChatImageThumbnails.dimensions(at:))
-            ?? CGSize(width: 220, height: 220)
-        let scale = 220 / max(size.width, size.height)
-        return CGSize(width: size.width * scale, height: size.height * scale)
+        return (cachedSize ?? localFile.flatMap(ChatImageThumbnails.dimensions(at:)))
+            .flatMap(ChatImageThumbnails.displaySize(for:))
     }
 
     private func returnToLatestMessage() {
@@ -3456,6 +3454,12 @@ enum ChatImageThumbnails {
 
     static func image(for id: String) -> UIImage? {
         file(for: id).flatMap { UIImage(contentsOfFile: $0.path) }
+    }
+
+    static func displaySize(for size: CGSize) -> CGSize? {
+        guard size.width > 0, size.height > 0, size.width.isFinite, size.height.isFinite else { return nil }
+        let scale = 220 / max(size.width, size.height)
+        return CGSize(width: size.width * scale, height: size.height * scale)
     }
 
     static func dimensions(for id: String) -> CGSize? {
@@ -4555,8 +4559,10 @@ private struct MessageBubble: View {
 
     @ViewBuilder
     private func imageAttachment(_ attachment: ChatAttachment) -> some View {
-        let size = imageDisplaySize ?? CGSize(width: 220, height: 220)
-        if let thumbnail = thumbnail ?? Self.thumbnailCache.object(forKey: thumbnailKey) {
+        let thumbnail = thumbnail ?? Self.thumbnailCache.object(forKey: thumbnailKey)
+        let size = imageDisplaySize ?? thumbnail.flatMap { ChatImageThumbnails.displaySize(for: $0.size) }
+            ?? CGSize(width: 220, height: 220)
+        if let thumbnail {
             withMessageMenu(
                 Button { openGallery(thumbnail) } label: {
                     Image(uiImage: thumbnail)

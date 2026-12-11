@@ -1,5 +1,9 @@
 # 更新日志
 
+## 1.1.031 · 2026-12-12
+
+- Resize newly received image rows to the thumbnail’s aspect ratio once it loads.
+
 ## 1.1.030 · 2026-12-11
 
 - Move emoji into the chat composer’s add menu and widen the message field.
