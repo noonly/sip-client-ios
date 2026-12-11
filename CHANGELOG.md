@@ -1,5 +1,9 @@
 # 更新日志
 
+## 1.1.025 · 2026-12-11
+
+- Hide the system scroll edge tint over messages in the inverted chat list on iOS 26.
+
 ## 1.1.024 · 2026-12-11
 
 - Load older chat messages beyond the visible rows without repositioning the scroll view after each page.

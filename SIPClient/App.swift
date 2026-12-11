@@ -2051,6 +2051,7 @@ struct Conversation: View {
                         .allowsHitTesting(false)
                 }
             }
+            .chatScrollEdgesHidden()
             .scaleEffect(x: 1, y: -1)
             .chatInitialScrollAnchor()
             .scrollDismissesKeyboard(.interactively)
@@ -5009,6 +5010,16 @@ private struct VoiceMessageLabel: View {
 }
 
 private extension View {
+    @ViewBuilder
+    func chatScrollEdgesHidden() -> some View {
+        if #available(iOS 26.0, *) {
+            // The flipped chat scroll view must not draw system edge material over its rows.
+            scrollEdgeEffectHidden(true, for: .vertical)
+        } else {
+            self
+        }
+    }
+
     @ViewBuilder
     func chatInitialScrollAnchor() -> some View {
         if #available(iOS 18.0, *) {
