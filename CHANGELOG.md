@@ -1,5 +1,9 @@
 # 更新日志
 
+## 1.1.032 · 2026-12-12
+
+- Include image aspect ratios in attachment messages and keep image row heights stable while thumbnails load.
+
 ## 1.1.031 · 2026-12-12
 
 - Resize newly received image rows to the thumbnail’s aspect ratio once it loads.

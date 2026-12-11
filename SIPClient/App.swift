@@ -2389,11 +2389,14 @@ struct Conversation: View {
 
     private func imageSize(for message: OutgoingMessage) -> CGSize? {
         guard let attachment = message.attachment, attachment.kind == .image else { return nil }
+        if let ratio = ChatAttachment.validImageRatio(attachment.imageRatio) {
+            return ChatImageThumbnails.displaySize(for: CGSize(width: ratio, height: 1))
+        }
         let cachedSize = MessageBubble.cachedThumbnail(for: message.id, account: model.account)?.size
             ?? ChatImageThumbnails.dimensions(for: attachment.url.lastPathComponent)
         let localFile = try? model.attachmentService?.localFile(attachment, outgoing: message.incoming != true)
         return (cachedSize ?? localFile.flatMap(ChatImageThumbnails.dimensions(at:)))
-            .flatMap(ChatImageThumbnails.displaySize(for:))
+            .flatMap(ChatImageThumbnails.displaySize(for:)) ?? CGSize(width: 220, height: 165)
     }
 
     private func returnToLatestMessage() {
