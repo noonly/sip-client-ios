@@ -2270,7 +2270,7 @@ struct Conversation: View {
     @Environment(\.dismiss) private var dismiss
     @State private var draft = ""
     private enum ComposerFocus: Hashable {
-        case draft, keyboardHandoff
+        case draft, history
     }
     @FocusState private var composerFocus: ComposerFocus?
     @State private var pendingKeyboardSend: UUID?
@@ -2366,6 +2366,8 @@ struct Conversation: View {
                 }
             }
         }
+        .focusable(interactions: .edit)
+        .focused($composerFocus, equals: .history)
         .overlay(alignment: .bottomTrailing) {
             if showLatestShortcut {
                 Button(action: returnToLatestMessage) {
@@ -2386,7 +2388,7 @@ struct Conversation: View {
             quoteHighlight = nil
         }
         .onChange(of: composerFocus) { old, focus in
-            if focus == .draft && old != .keyboardHandoff { returnToLatestMessage() }
+            if focus == .draft && old != .history { returnToLatestMessage() }
         }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidShowNotification)) { _ in
             if composerFocus == .draft { returnToLatestMessage() }
@@ -2531,15 +2533,7 @@ struct Conversation: View {
                                 .padding(.leading, 14)
                                 .padding(.vertical, 12)
                                 .frame(maxWidth: .infinity, minHeight: 48)
-                                .overlay(alignment: .leading) {
-                                    TextField("", text: $draft, axis: .vertical)
-                                        .focused($composerFocus, equals: .keyboardHandoff)
-                                        .frame(width: 1, height: 1)
-                                        .clipped()
-                                        .opacity(0.01)
-                                        .allowsHitTesting(false)
-                                        .accessibilityHidden(true)
-                                }
+
 
                             Button(action: beginRecording) {
                                 Image(systemName: "mic")
@@ -2809,9 +2803,9 @@ struct Conversation: View {
     private func send() {
         guard pendingKeyboardSend == nil else { return }
         if composerFocus == .draft {
-            // Hand off to another text input so UIKit can end editing without leaving the keyboard.
+            // Move focus out of text input so iOS can end dictation before sending.
             pendingKeyboardSend = UUID()
-            composerFocus = .keyboardHandoff
+            composerFocus = .history
         } else {
             sendCurrentDraft()
         }
@@ -2821,7 +2815,7 @@ struct Conversation: View {
         guard pendingKeyboardSend == request else { return }
         pendingKeyboardSend = nil
         sendCurrentDraft()
-        if scenePhase == .active && composerFocus == .keyboardHandoff { composerFocus = .draft }
+        if scenePhase == .active { composerFocus = .draft }
     }
 
     private func sendCurrentDraft() {

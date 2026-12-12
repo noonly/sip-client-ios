@@ -1,5 +1,9 @@
 # 更新日志
 
+## 1.1.063 · 2026-12-12
+
+- Move focus to chat history before sending so system dictation can finish, then restore composer focus.
+
 ## 1.1.062 · 2026-12-12
 
 - Keep the same keyboard layout during the send focus handoff to avoid a visible flash.
