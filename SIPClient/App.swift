@@ -1266,6 +1266,7 @@ private struct Dashboard: View {
     let unreadMissedCalls: Int
     @AppStorage(SIPContact.storageKey) private var savedContacts = Data()
     @State private var conversations: [String] = []
+    @State private var dismissedChatReminders = Set<UUID>()
     @State private var composing = false
     @State private var recipient = ""
     @State private var showCall = false
@@ -1387,7 +1388,8 @@ private struct Dashboard: View {
                 }
                 .navigationDestination(for: String.self) { destination in
                     Conversation(model: model, recipient: destination, contact: contacts[destination],
-                                 dial: dialContact, openMessages: openConversation)
+                                 dial: dialContact, openMessages: openConversation,
+                                 dismissedChatReminders: $dismissedChatReminders)
                 }
                 .sheet(isPresented: $composing) {
                     NavigationStack {
@@ -2263,11 +2265,11 @@ struct Conversation: View {
     let contact: SIPContact?
     let dial: (String) -> Void
     let openMessages: (String) -> Void
+    @Binding var dismissedChatReminders: Set<UUID>
     @AppStorage(SIPContact.storageKey) private var savedContacts = Data()
     @State private var showingContactDetails = false
     @State private var showingConversationSettings = false
     @Environment(\.scenePhase) private var scenePhase
-    @Environment(\.dismiss) private var dismiss
     @State private var draft = ""
     private enum ComposerFocus: Hashable {
         case draft, keyboardHandoff
@@ -2305,7 +2307,12 @@ struct Conversation: View {
     private let emoji = ["😀", "😂", "😊", "😍", "🤔", "😢", "😅", "👍", "👏", "🙏", "❤️", "🎉", "👋", "👌", "🔥", "✅"]
 
     var body: some View {
-        let otherUnread = model.history.count(where: { $0.recipient != recipient && $0.isUnread })
+        let otherUnread = model.history.lazy.filter { $0.recipient != recipient && $0.isUnread }
+        var unreadSenders: [String] = []
+        for message in otherUnread where !dismissedChatReminders.contains(message.id) {
+            if !unreadSenders.contains(message.recipient) { unreadSenders.append(message.recipient) }
+            if unreadSenders.count == 2 { break }
+        }
         let newest = model.history.lazy.filter { $0.recipient == recipient }
         // Give rows stable positions in one lazy stack. Older message views enter as needed.
         let messages = Array(newest.reversed())
@@ -2316,11 +2323,12 @@ struct Conversation: View {
                   quoteReferences.contains(id) else { return nil }
             return (id, message)
         }, uniquingKeysWith: { first, _ in first })
-        let quoteContacts = quoteReferences.isEmpty ? [:] : SIPContact.byRecipient(savedContacts, account: model.account)
+        let localContacts = quoteReferences.isEmpty && unreadSenders.isEmpty
+            ? [:] : SIPContact.byRecipient(savedContacts, account: model.account)
         let rows = messages.filter { !model.preparingIncomingPhotos.contains($0.id) }.map { message in
             let quoteSource = message.quote?.sourceID.flatMap { quoteSources[$0] }
             return ConversationRow(message: message, quoteSource: quoteSource,
-                                   quoteSender: quotedSender(for: quoteSource, contacts: quoteContacts),
+                                   quoteSender: quotedSender(for: quoteSource, contacts: localContacts),
                                    highlighted: quoteHighlight?.messageID == message.id,
                                    photoFailed: model.failedIncomingPhotos.contains(message.id))
         }
@@ -2449,7 +2457,7 @@ struct Conversation: View {
                     HStack {
                         let source = draftQuote.sourceID.flatMap { quoteSources[$0] }
                         ChatQuoteLabel(quote: draftQuote, source: source,
-                                       sender: quotedSender(for: source, contacts: quoteContacts),
+                                       sender: quotedSender(for: source, contacts: localContacts),
                                        service: model.attachmentService)
                         Spacer()
                         Button(AppLanguage.text("取消引用"), systemImage: "xmark.circle.fill") {
@@ -2580,18 +2588,42 @@ struct Conversation: View {
         .toolbarBackground(.bar, for: .navigationBar)
         .toolbarBackground(.visible, for: .navigationBar)
         .toolbar {
-            if otherUnread > 0 {
+            if !unreadSenders.isEmpty {
                 ToolbarItem(placement: .topBarLeading) {
-                    Button { dismiss() } label: {
-                        Text(otherUnread.formatted())
-                            .font(.caption.weight(.semibold).monospacedDigit())
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 7)
-                            .frame(minWidth: 20, minHeight: 20)
-                            .background(.red, in: Capsule())
+                    HStack(spacing: 4) {
+                        ForEach(unreadSenders, id: \.self) { sender in
+                            let contact = localContacts[sender]
+                            let name = contact?.displayName(fallback: sender) ?? sender
+                            Button { openMessages(sender) } label: {
+                                if let avatar = contact?.avatar {
+                                    ContactAvatar(data: avatar, size: 26)
+                                        .frame(width: 30, height: 40)
+                                        .contentShape(Rectangle())
+                                } else {
+                                    Text(sender == name ? String(sender.suffix(2)) : String(name.prefix(1)))
+                                        .font(.caption2.weight(.semibold))
+                                        .frame(width: 26, height: 26)
+                                        .background(Color.accentColor.opacity(0.14), in: Circle())
+                                        .frame(width: 30, height: 40)
+                                        .contentShape(Rectangle())
+                                }
+                            }
+                            .accessibilityLabel(name)
+                            .accessibilityHint(AppLanguage.text("信息"))
+                        }
+
+                        Button {
+                            dismissedChatReminders = Set(otherUnread.map(\.id))
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                                .frame(width: 24, height: 40)
+                                .contentShape(Rectangle())
+                        }
+                        .accessibilityLabel(AppLanguage.text("关闭"))
                     }
-                    .accessibilityLabel(AppLanguage.text("返回"))
-                    .accessibilityValue(AppLanguage.text("\(otherUnread) 条未读消息"))
+                    .buttonStyle(.plain)
                 }
             }
             ToolbarItem(placement: .principal) {

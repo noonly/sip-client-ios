@@ -1,5 +1,9 @@
 # 更新日志
 
+## 1.1.068 · 2026-12-12
+
+- Show up to two unread senders as tappable avatars in the chat toolbar, with a dismiss button that hides existing reminders until new messages arrive.
+
 ## 1.1.067 · 2026-12-12
 
 - Request older chat messages sooner and show a loading indicator while their layout is being prepared.
