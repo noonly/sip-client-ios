@@ -2267,6 +2267,7 @@ struct Conversation: View {
     @State private var showingContactDetails = false
     @State private var showingConversationSettings = false
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.dismiss) private var dismiss
     @State private var draft = ""
     @FocusState private var composerFocused: Bool
     @State private var pendingKeyboardSend: UUID?
@@ -2301,6 +2302,7 @@ struct Conversation: View {
     private let emoji = ["😀", "😂", "😊", "😍", "🤔", "😢", "😅", "👍", "👏", "🙏", "❤️", "🎉", "👋", "👌", "🔥", "✅"]
 
     var body: some View {
+        let otherUnread = model.history.count(where: { $0.recipient != recipient && $0.isUnread })
         let newest = model.history.lazy.filter { $0.recipient == recipient }
         // Give rows stable positions in one lazy stack. Older message views enter as needed.
         let messages = Array(newest.reversed())
@@ -2568,6 +2570,20 @@ struct Conversation: View {
         .toolbarBackground(.bar, for: .navigationBar)
         .toolbarBackground(.visible, for: .navigationBar)
         .toolbar {
+            if otherUnread > 0 {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button { dismiss() } label: {
+                        Text(otherUnread.formatted())
+                            .font(.caption.weight(.semibold).monospacedDigit())
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 7)
+                            .frame(minWidth: 20, minHeight: 20)
+                            .background(.red, in: Capsule())
+                    }
+                    .accessibilityLabel(AppLanguage.text("返回"))
+                    .accessibilityValue(AppLanguage.text("\(otherUnread) 条未读消息"))
+                }
+            }
             ToolbarItem(placement: .principal) {
                 Button {
                     showingContactDetails = true

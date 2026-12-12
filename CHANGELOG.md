@@ -1,5 +1,9 @@
 # 更新日志
 
+## 1.1.053 · 2026-12-12
+
+- Turn in-app message sounds off by default and show the total unread messages from other chats beside the conversation back button.
+
 ## 1.1.052 · 2026-12-12
 
 - Request complete notification authorization for installations that are missing sound support and log the system settings used for lock-screen alerts.
