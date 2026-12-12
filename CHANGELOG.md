@@ -1,5 +1,9 @@
 # 更新日志
 
+## 1.1.048 · 2026-12-12
+
+- Use a dedicated iOS launch storyboard with the same blue background and icon as the in-app loading screen.
+
 ## 1.1.047 · 2026-12-12
 
 - Match the startup background to the dark blue used in the app logo.

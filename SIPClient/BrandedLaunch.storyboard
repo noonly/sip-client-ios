@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<document type="com.apple.InterfaceBuilder3.CocoaTouch.Storyboard.XIB" version="3.0" toolsVersion="23094" targetRuntime="iOS.CocoaTouch" useAutolayout="YES" launchScreen="YES" useTraitCollections="YES" colorMatched="YES" initialViewController="G2K-YM-A4F">
+    <device id="retina6_12" orientation="portrait" appearance="light"/>
+    <dependencies>
+        <deployment identifier="iOS"/>
+        <plugIn identifier="com.apple.InterfaceBuilder.IBCocoaTouchPlugin" version="23084"/>
+        <capability name="Named colors" minToolsVersion="9.0"/>
+        <capability name="documents saved in the Xcode 8 format" minToolsVersion="8.0"/>
+    </dependencies>
+    <scenes>
+        <scene sceneID="B6y-ij-A6p">
+            <objects>
+                <viewController id="G2K-YM-A4F" sceneMemberID="viewController">
+                    <view key="view" contentMode="scaleToFill" id="wqu-6i-ETR">
+                        <rect key="frame" x="0.0" y="0.0" width="393" height="852"/>
+                        <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
+                        <subviews>
+                            <imageView userInteractionEnabled="NO" contentMode="scaleAspectFit" image="LoginIcon" translatesAutoresizingMaskIntoConstraints="NO" id="ZsN-Io-LjA">
+                                <rect key="frame" x="153.833333" y="383.333333" width="85.333333" height="85.333333"/>
+                                <constraints>
+                                    <constraint firstAttribute="width" constant="85.333333" id="T5B-LN-PR4"/>
+                                    <constraint firstAttribute="height" constant="85.333333" id="xZ9-zH-zIn"/>
+                                </constraints>
+                            </imageView>
+                        </subviews>
+                        <color key="backgroundColor" name="LaunchBackground"/>
+                        <constraints>
+                            <constraint firstItem="ZsN-Io-LjA" firstAttribute="centerX" secondItem="wqu-6i-ETR" secondAttribute="centerX" id="hMO-m2-MDx"/>
+                            <constraint firstItem="ZsN-Io-LjA" firstAttribute="centerY" secondItem="wqu-6i-ETR" secondAttribute="centerY" id="sUA-Aq-O1K"/>
+                        </constraints>
+                    </view>
+                </viewController>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="L8p-QF-sCs" sceneMemberID="firstResponder"/>
+            </objects>
+        </scene>
+    </scenes>
+    <resources>
+        <image name="LoginIcon" width="85.333333" height="85.333333"/>
+        <namedColor name="LaunchBackground">
+            <color red="0.035294" green="0.031373" blue="0.266667" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
+        </namedColor>
+    </resources>
+</document>
