@@ -1,5 +1,9 @@
 # 更新日志
 
+## 1.1.043 · 2026-12-12
+
+- Submit diagnostic logs through logs.amazonberry.win.
+
 ## 1.1.042 · 2026-12-12
 
 - End keyboard editing before sending a chat draft so system dictation can commit its final text.

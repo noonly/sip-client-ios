@@ -166,7 +166,7 @@ final class AccountSession {
 
     private static let auth = URL(string: "https://auth.amazonberry.win/auth/token/")!
     #if !PHOTO_SHARE_EXTENSION
-    private static let upload = URL(string: "https://sip-client-diagnostics.joey32083.workers.dev/diagnostics")!
+    private static let upload = URL(string: "https://logs.amazonberry.win/diagnostics")!
     #endif
     private var access: (key: String, token: String, expiry: Date)?
     private var generation = UUID()
