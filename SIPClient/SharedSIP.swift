@@ -71,12 +71,15 @@ enum SavedSIPPassword {
     static func save(_ password: String, for account: String, accessGroup: String? = nil) -> Bool {
         guard !password.isEmpty else { return false }
         let query = attributes(for: account, accessGroup: accessGroup)
-        let value = [kSecValueData as String: Data(password.utf8)]
+        // PushKit can wake the app with the screen locked after the first unlock.
+        let value: [String: Any] = [
+            kSecValueData as String: Data(password.utf8),
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        ]
         let status = SecItemUpdate(query as CFDictionary, value as CFDictionary)
         if status == errSecSuccess { return true }
         guard status == errSecItemNotFound else { return false }
-        var item = query.merging(value) { original, _ in original }
-        item[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        let item = query.merging(value) { original, _ in original }
         return SecItemAdd(item as CFDictionary, nil) == errSecSuccess
     }
 

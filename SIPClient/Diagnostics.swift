@@ -213,6 +213,19 @@ final class AccountSession {
 
     #endif
 
+    func updateVoIPDevice(_ account: SIPAccount, token: String, environment: String, remove: Bool) async throws {
+        let payload = try JSONEncoder().encode(["token": token, "environment": environment,
+                                                "operation": remove ? "remove" : "register"])
+        let (_, status) = try await authorized(account) { bearer in
+            var request = URLRequest(url: Self.auth.appendingPathComponent("voip-device"), timeoutInterval: 5)
+            request.httpMethod = "POST"
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.setValue("Bearer " + bearer, forHTTPHeaderField: "Authorization")
+            return try await send(request, body: payload, stage: "VOIP_DEVICE")
+        }
+        guard status == 200 else { throw DiagnosticSubmissionError.http("VOIP_DEVICE", status) }
+    }
+
     func sendSharedMessage(_ account: SIPAccount, id: UUID, recipient: String, body: String, sentAt: Date) async throws {
         let cpim = CPIMMessage.text(body, id: id, from: account.identity,
                                     to: "sip:\(recipient)@\(account.host)", sentAt: sentAt, reference: nil)

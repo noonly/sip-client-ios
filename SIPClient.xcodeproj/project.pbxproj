@@ -308,7 +308,7 @@
 			buildSettings = {
 				SDKROOT = iphoneos;
 				CURRENT_PROJECT_VERSION = 1;
-				MARKETING_VERSION = 1.1.034;
+				MARKETING_VERSION = 1.1.035;
 			};
 			name = Debug;
 		};
@@ -317,7 +317,7 @@
 			buildSettings = {
 				SDKROOT = iphoneos;
 				CURRENT_PROJECT_VERSION = 1;
-				MARKETING_VERSION = 1.1.034;
+				MARKETING_VERSION = 1.1.035;
 			};
 			name = Release;
 		};
@@ -342,6 +342,9 @@
 				PRODUCT_BUNDLE_IDENTIFIER = "$(SIP_SIM_IDENTIFIER)";
                 SIP_SIM_IDENTIFIER = local.sip.extensionclient;
                 CODE_SIGN_ENTITLEMENTS = SIPClient/ShareInbox.entitlements;
+                "CODE_SIGN_ENTITLEMENTS[sdk=iphoneos*]" = SIPClient/VoIP.entitlements;
+                "APS_ENVIRONMENT[sdk=iphoneos*]" = development;
+                "VOIP_PUSH_ENVIRONMENT[sdk=iphoneos*]" = sandbox;
 				"PRODUCT_BUNDLE_IDENTIFIER[sdk=iphoneos*]" = win.amazonberry.sipclient;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
@@ -371,6 +374,9 @@
 				PRODUCT_BUNDLE_IDENTIFIER = "$(SIP_SIM_IDENTIFIER)";
                 SIP_SIM_IDENTIFIER = local.sip.extensionclient;
                 CODE_SIGN_ENTITLEMENTS = SIPClient/ShareInbox.entitlements;
+                "CODE_SIGN_ENTITLEMENTS[sdk=iphoneos*]" = SIPClient/VoIP.entitlements;
+                "APS_ENVIRONMENT[sdk=iphoneos*]" = production;
+                "VOIP_PUSH_ENVIRONMENT[sdk=iphoneos*]" = production;
 				"PRODUCT_BUNDLE_IDENTIFIER[sdk=iphoneos*]" = win.amazonberry.sipclient;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_VERSION = 5.0;

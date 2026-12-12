@@ -4,6 +4,7 @@ import Photos
 import PhotosUI
 import QuickLook
 import QuickLookThumbnailing
+import PushKit
 import SwiftUI
 import UniformTypeIdentifiers
 import UIKit
@@ -45,6 +46,7 @@ struct ExtensionApp: App {
                 if scenePhase == .active {
                     model.publishPhotoShareSession()
                     await model.restoreLogin()
+                    await model.publishVoIPDevice()
                     model.reloadSharedHistory()
                     model.importSharedSends()
                     model.restoreReceiptListeners()
@@ -86,6 +88,40 @@ struct ExtensionApp: App {
     }
 }
 
+@MainActor
+private final class VoIPPushRegistry: NSObject, @preconcurrency PKPushRegistryDelegate {
+    private let registry = PKPushRegistry(queue: .main)
+    private weak var model: PhoneModel?
+    private(set) var token: String?
+
+    init(model: PhoneModel) {
+        self.model = model
+        super.init()
+        registry.delegate = self
+        #if !targetEnvironment(simulator)
+        registry.desiredPushTypes = [.voIP]
+        #endif
+    }
+
+    func pushRegistry(_ registry: PKPushRegistry, didUpdate credentials: PKPushCredentials, for type: PKPushType) {
+        guard type == .voIP else { return }
+        token = credentials.token.map { String(format: "%02x", $0) }.joined()
+        Task { await model?.publishVoIPDevice() }
+    }
+
+    func pushRegistry(_ registry: PKPushRegistry, didInvalidatePushTokenFor type: PKPushType) {
+        guard type == .voIP, let token else { return }
+        self.token = nil
+        Task { await model?.publishVoIPDevice(removing: token) }
+    }
+
+    func pushRegistry(_ registry: PKPushRegistry, didReceiveIncomingPushWith payload: PKPushPayload,
+                      for type: PKPushType, completion: @escaping () -> Void) {
+        guard type == .voIP, let model else { completion(); return }
+        model.receiveVoIPPush(payload.dictionaryPayload, completion: completion)
+    }
+}
+
 private struct IconBadgeUpdate: Equatable {
     let count: Int
     let isActive: Bool
@@ -123,6 +159,8 @@ final class PhoneModel: ObservableObject {
         }
     }
     @Published var error: String?
+    private var voipPush: VoIPPushRegistry?
+    private var publishedVoIPDevice: (account: String, token: String, date: Date)?
     let accountSession = AccountSession()
     private let photoShareSession = ShareInbox.attachmentSession()
 
@@ -144,6 +182,7 @@ final class PhoneModel: ObservableObject {
             voice.prepareActivityLog(user: rememberedLogin.user, host: rememberedLogin.host, port: rememberedLogin.port)
             voice.restoreMissedCallBadge(user: rememberedLogin.user, host: rememberedLogin.host, port: rememberedLogin.port)
         }
+        voipPush = VoIPPushRegistry(model: self)
     }
 
     private func historyKey(_ account: SIPAccount) -> String {
@@ -171,6 +210,34 @@ final class PhoneModel: ObservableObject {
             if persistedHistoryKey == key { return history }
             return legacy
         }
+    }
+
+    fileprivate func publishVoIPDevice(removing revoked: String? = nil) async {
+        guard let account, AccountSession.supports(account),
+              let token = revoked ?? voipPush?.token,
+              let environment = Bundle.main.object(forInfoDictionaryKey: "VoIPPushEnvironment") as? String,
+              ["sandbox", "production"].contains(environment) else { return }
+        if revoked == nil, let sent = publishedVoIPDevice, sent.account == account.identity,
+           sent.token == token, Date.now.timeIntervalSince(sent.date) < 3600 { return }
+        do {
+            try await accountSession.updateVoIPDevice(account, token: token, environment: environment, remove: revoked != nil)
+            guard self.account?.identity == account.identity else { return }
+            publishedVoIPDevice = revoked == nil ? (account.identity, token, .now) : nil
+            voice.logActivity("PUSH device=\(revoked == nil ? "registered" : "removed")")
+        } catch {
+            voice.logActivity("PUSH device update failed")
+        }
+    }
+
+    fileprivate func receiveVoIPPush(_ fields: [AnyHashable: Any], completion: @escaping () -> Void) {
+        let caller = fields["caller"] as? String ?? ""
+        let callee = fields["callee"] as? String
+        let id = fields["id"] as? String
+        let valid = SIPAccount.validUser(caller) && callee == (account?.user ?? rememberedLogin?.user)
+        let expiry = (fields["expires"] as? NSNumber)?.doubleValue ?? 0
+        guard voice.reportVoIPPush(id: valid ? id : nil, caller: caller, expiry: expiry,
+                                   completion: completion) else { return }
+        Task { await restoreLogin() }
     }
 
     func restoreLogin() async {
@@ -212,6 +279,9 @@ final class PhoneModel: ObservableObject {
                     error = AppLanguage.text("已登录，但无法将密码保存到钥匙串。")
                 }
             }
+            if !remember, let saved = rememberedLogin {
+                _ = SavedSIPPassword.save(password, for: saved.credentialKey)
+            }
             account = candidate
             history = loadHistory(key: historyKey(candidate))
             client = transport
@@ -234,6 +304,7 @@ final class PhoneModel: ObservableObject {
             }
             restoreReceiptListeners()
             flushReceipts()
+            Task { await publishVoIPDevice() }
             return true
         } catch {
             transport.onMessage = nil
@@ -756,6 +827,7 @@ final class PhoneModel: ObservableObject {
 
     func logout() async {
         guard signedIn, !sending, !connecting else { return }
+        if let token = voipPush?.token { await publishVoIPDevice(removing: token) }
         RememberedSIPLogin.clear()
         await photoShareSession?.end(account)
         ShareInbox.clearSession()

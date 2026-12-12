@@ -1,5 +1,9 @@
 # 更新日志
 
+## 1.1.035 · 2026-12-12
+
+- Register VoIP push credentials and let CallKit handle incoming calls while the app reconnects to SIP.
+
 ## 1.1.034 · 2026-12-12
 
 - Add Korean for the app and share extension.

@@ -283,6 +283,12 @@ final class VoiceCall: NSObject, ObservableObject {
     @Published private(set) var isRegistered = false
     private var sharedRoomRevision: Data?
     private var reloadingSharedRooms = false
+    private var pushCallID: String?
+    private var dismissedPushID: String?
+    private var pushedAnswer: CXAnswerCallAction?
+    private var pushTimeout: Task<Void, Never>?
+    private var pushAudioActive = false
+
     private var registrationPaused = false
     private var unregisterTask: UIBackgroundTaskIdentifier = .invalid
     @Published private(set) var incoming = false
@@ -416,7 +422,7 @@ final class VoiceCall: NSObject, ObservableObject {
                     if state == .Ok || state == .Failed || state == .Cleared {
                         self.logActivity("REGISTER state=\(state) code=\(code) reason=\(String(describing: reason))")
                     }
-                    let registered = state == .Ok && !self.registrationPaused
+                    let registered = state == .Ok && (!self.registrationPaused || self.pushCallID != nil)
                     if self.isRegistered != registered { self.isRegistered = registered }
                     if self.registrationPaused, state == .Cleared || state == .Failed {
                         self.endUnregisterTask()
@@ -622,9 +628,10 @@ final class VoiceCall: NSObject, ObservableObject {
     }
 
     private func updateRegistrationAvailability() {
+        let pause = registrationPaused && pushCallID == nil
         guard registration == nil, let sdkAccount, let params = sdkAccount.params,
-              params.registerEnabled == registrationPaused, let updated = params.clone() else { return }
-        if registrationPaused {
+              params.registerEnabled == pause, let updated = params.clone() else { return }
+        if pause {
             endUnregisterTask()
             unregisterTask = UIApplication.shared.beginBackgroundTask(withName: "SIP unregister") { [weak self] in
                 Task { @MainActor in self?.endUnregisterTask() }
@@ -633,7 +640,7 @@ final class VoiceCall: NSObject, ObservableObject {
         } else {
             endUnregisterTask()
         }
-        updated.registerEnabled = !registrationPaused
+        updated.registerEnabled = !pause
         sdkAccount.params = updated
     }
 
@@ -644,6 +651,7 @@ final class VoiceCall: NSObject, ObservableObject {
     }
 
     func stop() {
+        resetVoIPPush()
         endUnregisterTask()
         finishRegistration(.failure(SIPError.connection))
         for continuation in pending.values { continuation.resume(throwing: SIPError.connection) }
@@ -1019,7 +1027,19 @@ final class VoiceCall: NSObject, ObservableObject {
             break
         }
         if state == .IncomingReceived {
-            if phase.active || systemCallID != nil {
+            let wakeID = eventCall.remoteParams?.getCustomHeader(headerName: "X-VoIP-Push-ID")
+            if let wakeID, !wakeID.isEmpty, wakeID == dismissedPushID {
+                try? eventCall.decline(reason: .Declined)
+            } else if let wakeID, !wakeID.isEmpty, wakeID == pushCallID, call == nil {
+                call = eventCall
+                if pushAudioActive { core?.activateAudioSession(activated: true) }
+                pushTimeout?.cancel()
+                pushTimeout = nil
+                if let answer = pushedAnswer {
+                    pushedAnswer = nil
+                    provider(callProvider, perform: answer)
+                }
+            } else if phase.active || systemCallID != nil {
                 try? eventCall.decline(reason: .Busy)
             } else {
                 call = eventCall
@@ -1078,6 +1098,10 @@ final class VoiceCall: NSObject, ObservableObject {
         let dismissUnansweredIncoming = unanswered && (self.phase == .incoming || phase == .ended)
         let defaultReason: CXCallEndedReason = phase == .failed ? .failed : unanswered ? .unanswered : .remoteEnded
         endSystemCall(reason: systemReason ?? defaultReason)
+        if pushCallID != nil {
+            resetVoIPPush()
+            updateRegistrationAvailability()
+        }
         endedConnectedSeconds = connectedAt == nil ? nil : connectedSeconds
         resetCall()
         if dismissUnansweredIncoming {
@@ -1145,6 +1169,62 @@ extension VoiceCall: @preconcurrency CXProviderDelegate {
         }
     }
 
+    func reportVoIPPush(id: String?, caller: String, expiry: TimeInterval,
+                        completion: @escaping () -> Void) -> Bool {
+        if let id, id == pushCallID || id == call?.remoteParams?.getCustomHeader(headerName: "X-VoIP-Push-ID") {
+            completion()
+            return false
+        }
+        let update = CXCallUpdate()
+        update.remoteHandle = CXHandle(type: .generic, value: caller.isEmpty ? "Unknown" : caller)
+        update.supportsHolding = false
+        let uuid = UUID()
+        let seconds = expiry - Date.now.timeIntervalSince1970
+        guard let id, id.count == 24, id.allSatisfy(\.isHexDigit),
+              (0...30).contains(seconds), !phase.active, systemCallID == nil else {
+            callProvider.reportNewIncomingCall(with: uuid, update: update) { [weak self] error in
+                Task { @MainActor in
+                    if error == nil { self?.callProvider.reportCall(with: uuid, endedAt: .now, reason: .unanswered) }
+                    completion()
+                }
+            }
+            return false
+        }
+        pushCallID = id
+        systemCallID = uuid
+        incoming = true
+        number = caller
+        incomingRangAt = .now
+        endedConnectedSeconds = nil
+        error = nil
+        phase = .incoming
+        callProvider.reportNewIncomingCall(with: uuid, update: update) { [weak self] error in
+            Task { @MainActor in
+                if let self, error != nil, self.systemCallID == uuid {
+                    self.finish(.failed)
+                }
+                completion()
+            }
+        }
+        updateRegistrationAvailability()
+        pushTimeout = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(seconds))
+            guard !Task.isCancelled, let self, self.pushCallID == id, self.call == nil else { return }
+            self.finish(.ended)
+        }
+        return true
+    }
+
+    private func resetVoIPPush() {
+        if let pushCallID { dismissedPushID = pushCallID }
+        pushCallID = nil
+        pushTimeout?.cancel()
+        pushTimeout = nil
+        pushedAnswer?.fail()
+        pushedAnswer = nil
+        pushAudioActive = false
+    }
+
     private func reportIncomingCall(_ sipCall: Call) {
         core?.callkitEnabled = true
         let id = UUID()
@@ -1194,6 +1274,8 @@ extension VoiceCall: @preconcurrency CXProviderDelegate {
     func providerDidReset(_ provider: CXProvider) {
         systemCallID = nil
         systemStartPending = false
+        resetVoIPPush()
+        updateRegistrationAvailability()
         core?.activateAudioSession(activated: false)
         hangUpSIP()
     }
@@ -1222,6 +1304,10 @@ extension VoiceCall: @preconcurrency CXProviderDelegate {
     func provider(_ provider: CXProvider, perform action: CXAnswerCallAction) {
         guard systemCallID == action.callUUID, phase == .incoming else {
             action.fail()
+            return
+        }
+        if pushCallID != nil, call == nil {
+            pushedAnswer = action
             return
         }
         Task {
@@ -1256,11 +1342,14 @@ extension VoiceCall: @preconcurrency CXProviderDelegate {
     }
 
     func provider(_ provider: CXProvider, didActivate audioSession: AVAudioSession) {
-        guard systemCallID != nil, let core, core.callkitEnabled else { return }
+        guard systemCallID != nil else { return }
+        pushAudioActive = pushCallID != nil
+        guard let core, core.callkitEnabled else { return }
         core.activateAudioSession(activated: true)
     }
 
     func provider(_ provider: CXProvider, didDeactivate audioSession: AVAudioSession) {
+        pushAudioActive = false
         guard let core, core.callkitEnabled else { return }
         core.activateAudioSession(activated: false)
     }
