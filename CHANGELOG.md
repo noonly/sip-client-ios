@@ -1,5 +1,10 @@
 # 更新日志
 
+## 1.1.041 · 2026-12-12
+
+- Request photo library access when opening the attachment picker and keep the system picker available if access is denied.
+- Use SwiftUI paging for the review of photos and videos chosen from the system picker.
+
 ## 1.1.040 · 2026-12-12
 
 - Review and adjust which items to send after selection in the system photo picker.

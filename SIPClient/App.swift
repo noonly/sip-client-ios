@@ -1,4 +1,5 @@
 import AVFoundation
+import AVKit
 import ImageIO
 import Photos
 import PhotosUI
@@ -3038,7 +3039,8 @@ private struct SystemChatMediaReview: View {
     private struct Preview {
         let id: UUID
         let media: DraftMedia
-        let source: PhotoPage.Source
+        let image: UIImage?
+        let player: AVPlayer?
     }
 
     private struct Request: Equatable {
@@ -3081,27 +3083,36 @@ private struct SystemChatMediaReview: View {
             }
             .frame(height: 52)
 
-            PhotoPager(items: pages.map { page in
-                let source = preview?.id == page.id ? preview?.source : nil
-                return PhotoPage(id: page.id.uuidString, source: source ?? .waiting(page.id))
-            }, selection: selectedID?.uuidString ?? "", close: {},
-               canConfigureVideoAudio: canConfigureVideoAudio) { id in
-                selectedID = UUID(uuidString: id)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .overlay {
-                if let failure {
-                    VStack(spacing: 10) {
-                        Text(failure).multilineTextAlignment(.center)
-                        Button { retry += 1 } label: {
-                            Image(systemName: "arrow.clockwise").frame(width: 44, height: 44)
+            TabView(selection: $selectedID) {
+                ForEach(pages) { page in
+                    ZStack {
+                        if let preview, preview.id == page.id {
+                            if let image = preview.image {
+                                Image(uiImage: image)
+                                    .resizable()
+                                    .scaledToFit()
+                            } else if let player = preview.player {
+                                VideoPlayer(player: player)
+                            }
+                        } else if page.id == selectedID {
+                            if let failure {
+                                VStack(spacing: 10) {
+                                    Text(failure).multilineTextAlignment(.center)
+                                    Button { retry += 1 } label: {
+                                        Label(AppLanguage.text("重试"), systemImage: "arrow.clockwise")
+                                    }
+                                }
+                                .padding(18)
+                            } else {
+                                ProgressView().tint(.white)
+                            }
                         }
                     }
-                    .padding(18)
-                } else if selectedID != nil, preview?.id != selectedID {
-                    ProgressView().tint(.white).allowsHitTesting(false)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .tag(Optional(page.id))
                 }
             }
+            .tabViewStyle(.page(indexDisplayMode: .never))
             HStack {
                 Spacer()
                 Button {
@@ -3118,7 +3129,7 @@ private struct SystemChatMediaReview: View {
             }
             .padding(.horizontal, 16)
             .padding(.bottom, 10)
-
+            .zIndex(1)
         }
         .foregroundStyle(.white)
         .background(Color.black.ignoresSafeArea())
@@ -3129,6 +3140,7 @@ private struct SystemChatMediaReview: View {
             included = Set(pages.map(\.id))
             selectedID = pages.first?.id
         }
+        .onDisappear { preview?.player?.pause() }
         .task(id: Request(id: selectedID, retry: retry)) {
             guard let id = selectedID else { return }
             await loadPreview(id)
@@ -3138,11 +3150,15 @@ private struct SystemChatMediaReview: View {
     private func loadPreview(_ id: UUID) async {
         failure = nil
         guard preview?.id != id, let page = pages.first(where: { $0.id == id }) else { return }
+        preview?.player?.pause()
+        preview = nil
         do {
             let media = try await page.item.media()
-            let source: PhotoPage.Source
+            try Task.checkCancellation()
             if let file = media.videoFile {
-                source = .video(file.url)
+                let player = AVPlayer(url: file.url)
+                player.isMuted = !canConfigureVideoAudio()
+                preview = Preview(id: id, media: media, image: nil, player: player)
             } else {
                 let data = media.data
                 let image = await Task.detached(priority: .userInitiated) {
@@ -3150,11 +3166,10 @@ private struct SystemChatMediaReview: View {
                     return CGImageSourceCreateWithData(data as CFData, options)
                         .flatMap { chatPhotoThumbnail($0, maxPixels: 2000) }
                 }.value
+                try Task.checkCancellation()
                 guard let image else { throw AttachmentError.download }
-                source = .photo(id, image)
+                preview = Preview(id: id, media: media, image: image, player: nil)
             }
-            try Task.checkCancellation()
-            preview = Preview(id: id, media: media, source: source)
         } catch {
             if !Task.isCancelled { failure = error.localizedDescription }
         }
@@ -3252,6 +3267,9 @@ private struct ChatPhotoPicker: View {
                     pickerIdentity = UUID()
                     self.systemReview = nil
                 }, send: send)
+            } else if libraryAccess == .notDetermined {
+                ProgressView()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if !canBrowseLibrary {
                 SystemChatMediaPicker { items in
                     if items.isEmpty { dismiss() }
@@ -3300,7 +3318,12 @@ private struct ChatPhotoPicker: View {
                 showingSystemPicker = false
             }
         }
-        .task { loadLibrary() }
+        .task {
+            if PHPhotoLibrary.authorizationStatus(for: .readWrite) == .notDetermined {
+                _ = await PHPhotoLibrary.requestAuthorization(for: .readWrite)
+            }
+            loadLibrary()
+        }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
             loadLibrary()
         }

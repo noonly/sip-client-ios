@@ -230,6 +230,58 @@
           }
         }
       }
+    },
+    "NSPhotoLibraryUsageDescription": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose, preview, and send photos in chats."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "チャットで写真を選択、プレビュー、送信します。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "채팅에서 사진을 선택하고 미리 보고 보냅니다."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "用于选择、预览和发送聊天照片。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "用於選擇、預覽和傳送聊天照片。"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Chọn, xem trước và gửi ảnh trong cuộc trò chuyện."
+          }
+        },
+        "my": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ချတ်တွင် ဓာတ်ပုံများကို ရွေးချယ်၊ အစမ်းကြည့်ပြီး ပို့ရန် အသုံးပြုပါသည်။"
+          }
+        },
+        "ne": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "च्याटमा फोटो छान्न, पूर्वावलोकन गर्न र पठाउन प्रयोग गरिन्छ।"
+          }
+        }
+      }
     }
   },
   "version" : "1.0"
