@@ -260,6 +260,7 @@ final class PhoneModel: ObservableObject {
     var signedIn: Bool { account != nil || rememberedLogin != nil }
 
     init() {
+        SIPContact.initializeIfNeeded()
         if let rememberedLogin {
             history = loadHistory(key: rememberedLogin.historyKey)
             voice.prepareActivityLog(user: rememberedLogin.user, host: rememberedLogin.host, port: rememberedLogin.port)
@@ -2928,8 +2929,7 @@ private struct ConversationSettingsPage: View {
                     .confirmationDialog(AppLanguage.text("删除好友"), isPresented: $confirmingRemoval,
                                         titleVisibility: .visible) {
                         Button(AppLanguage.text("删除好友"), role: .destructive) {
-                            let remaining = SIPContact.load(savedContacts).filter { $0.id != contact.id }
-                            if let data = try? JSONEncoder().encode(remaining) { savedContacts = data }
+                            if let data = SIPContact.deleting(contact.id, in: savedContacts) { savedContacts = data }
                         }
                     }
                 } else if let account = model.account {

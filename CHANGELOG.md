@@ -1,5 +1,9 @@
 # 更新日志
 
+## 1.1.071 · 2026-12-12
+
+- Seed newly initialized contacts with Support, extension 1006, and add long-press deletion to the contacts list.
+
 ## 1.1.070 · 2026-12-12
 
 - Mark the target conversation as read when opening it from an avatar or notification shortcut, including before SIP registration completes.

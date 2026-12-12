@@ -21,6 +21,14 @@ struct SIPContact: Codable, Identifiable, Hashable {
 
     func displayName(fallback: String) -> String { name.isEmpty ? fallback : name }
 
+    @MainActor
+    static func initializeIfNeeded(in defaults: UserDefaults = .standard) {
+        guard defaults.object(forKey: storageKey) == nil else { return }
+        let support = Self(name: "Support", address: "1006", email: "support@amazonberry.win",
+                           avatar: UIImage(named: "LoginIcon")?.pngData())
+        if let data = try? JSONEncoder().encode([support]) { defaults.set(data, forKey: storageKey) }
+    }
+
     static func load(_ data: Data) -> [Self] {
         (try? JSONDecoder().decode([Self].self, from: data)) ?? []
     }
@@ -33,6 +41,10 @@ struct SIPContact: Codable, Identifiable, Hashable {
             updated.append(contact)
         }
         return try? JSONEncoder().encode(updated)
+    }
+
+    static func deleting(_ id: UUID, in data: Data) -> Data? {
+        try? JSONEncoder().encode(load(data).filter { $0.id != id })
     }
 
     static func byRecipient(_ data: Data, account: SIPAccount?) -> [String: Self] {
@@ -95,6 +107,7 @@ struct ContactsPage: View {
     @AppStorage(SIPContact.storageKey) private var savedContacts = Data()
     @State private var editing: SIPContact?
     @State private var selectedContact: UUID?
+    @State private var contactToDelete: SIPContact?
 
     private var contacts: [SIPContact] {
         SIPContact.load(savedContacts)
@@ -122,6 +135,13 @@ struct ContactsPage: View {
                 .padding(.vertical, 4)
             }
             .buttonStyle(.plain)
+            .contextMenu {
+                Button(role: .destructive) {
+                    contactToDelete = contact
+                } label: {
+                    Label(AppLanguage.text("删除好友"), systemImage: "trash")
+                }
+            }
             .swipeActions(allowsFullSwipe: false) {
                 Button(AppLanguage.text("编辑"), systemImage: "pencil") { editing = contact }.tint(.blue)
             }
@@ -147,6 +167,17 @@ struct ContactsPage: View {
             .padding(.bottom, 8)
         }
         .navigationTitle(AppLanguage.text("通讯录"))
+        .alert(AppLanguage.text("删除好友"), isPresented: Binding(
+            get: { contactToDelete != nil },
+            set: { if !$0 { contactToDelete = nil } }
+        ), presenting: contactToDelete) { contact in
+            Button(AppLanguage.text("删除好友"), role: .destructive) {
+                if let data = SIPContact.deleting(contact.id, in: savedContacts) { savedContacts = data }
+            }
+            Button(AppLanguage.text("取消"), role: .cancel) {}
+        } message: { contact in
+            Text(contact.displayName)
+        }
         .navigationDestination(item: $selectedContact) { id in
             ContactDetails(id: id, account: account, dial: dial, openMessages: openMessages)
         }
