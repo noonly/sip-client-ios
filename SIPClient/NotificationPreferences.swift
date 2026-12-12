@@ -32,6 +32,7 @@ enum NotificationPreferences {
     static let messageToneKey = "notifications.messageTone"
     static let inAppSoundKey = "notifications.inAppSound"
     static let inAppVibrationKey = "notifications.inAppVibration"
+    static let inAppAlertsDefault = true
 
     private static var systemSounds: [String: SystemSoundID] = [:]
 
@@ -80,8 +81,8 @@ enum NotificationPreferences {
     static func receivedMessage(id: UUID, duringCall: Bool) {
         let messageTone = tone(messageToneKey)
         if UIApplication.shared.applicationState == .active {
-            if !duringCall, enabled(inAppSoundKey, fallback: false) { play(messageTone) }
-            if enabled(inAppVibrationKey, fallback: false) {
+            if !duringCall, enabled(inAppSoundKey, fallback: inAppAlertsDefault) { play(messageTone) }
+            if enabled(inAppVibrationKey, fallback: inAppAlertsDefault) {
                 AudioServicesPlaySystemSound(kSystemSoundID_Vibrate)
             }
             return
@@ -107,8 +108,8 @@ struct NotificationSettingsPage: View {
     @AppStorage(NotificationPreferences.ringKey) private var rings = true
     @AppStorage(NotificationPreferences.ringtoneKey) private var ringtone = NotificationTone.system
     @AppStorage(NotificationPreferences.messageToneKey) private var messageTone = NotificationTone.system
-    @AppStorage(NotificationPreferences.inAppSoundKey) private var inAppSound = false
-    @AppStorage(NotificationPreferences.inAppVibrationKey) private var inAppVibration = false
+    @AppStorage(NotificationPreferences.inAppSoundKey) private var inAppSound = NotificationPreferences.inAppAlertsDefault
+    @AppStorage(NotificationPreferences.inAppVibrationKey) private var inAppVibration = NotificationPreferences.inAppAlertsDefault
 
     var body: some View {
         Form {

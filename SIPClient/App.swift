@@ -204,7 +204,7 @@ private struct IconBadgeUpdate: Equatable {
         let center = UNUserNotificationCenter.current()
         if count > 0 && isActive, await center.notificationSettings().authorizationStatus == .notDetermined {
             guard !Task.isCancelled else { return }
-            _ = try? await center.requestAuthorization(options: [.badge])
+            _ = try? await center.requestAuthorization(options: [.alert, .sound, .badge])
         }
         guard !Task.isCancelled else { return }
         try? await center.setBadgeCount(count)

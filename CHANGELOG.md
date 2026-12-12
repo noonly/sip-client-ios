@@ -1,5 +1,10 @@
 # 更新日志
 
+## 1.1.051 · 2026-12-12
+
+- Enable foreground message sound and vibration by default while keeping saved choices.
+- Include sound and alert permissions when requesting badge access during initial notification setup.
+
 ## 1.1.050 · 2026-12-12
 
 - Use a transparent e mark over a single solid background on both startup screens.
