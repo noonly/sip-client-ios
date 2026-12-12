@@ -1,5 +1,9 @@
 # 更新日志
 
+## 1.1.046 · 2026-12-12
+
+- Show the Crocodile Call icon from the iOS launch screen through login restoration.
+
 ## 1.1.045 · 2026-12-12
 
 - Sync the app icon badge with the message push server as local unread counts change.

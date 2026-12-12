@@ -308,7 +308,7 @@
 			buildSettings = {
 				SDKROOT = iphoneos;
 				CURRENT_PROJECT_VERSION = 1;
-				MARKETING_VERSION = 1.1.045;
+				MARKETING_VERSION = 1.1.046;
 			};
 			name = Debug;
 		};
@@ -317,7 +317,7 @@
 			buildSettings = {
 				SDKROOT = iphoneos;
 				CURRENT_PROJECT_VERSION = 1;
-				MARKETING_VERSION = 1.1.045;
+				MARKETING_VERSION = 1.1.046;
 			};
 			name = Release;
 		};
@@ -332,7 +332,6 @@
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.social-networking";
 				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "连接局域网内的 SIP 服务器和语音通话设备。";
 				INFOPLIST_KEY_NSMicrophoneUsageDescription = "用于语音通话和录制语音消息。";
-				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
@@ -364,7 +363,6 @@
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.social-networking";
 				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "连接局域网内的 SIP 服务器和语音通话设备。";
 				INFOPLIST_KEY_NSMicrophoneUsageDescription = "用于语音通话和录制语音消息。";
-				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",

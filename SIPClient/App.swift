@@ -16,6 +16,7 @@ struct ExtensionApp: App {
     @UIApplicationDelegateAdaptor(MessagePushDelegate.self) private var messagePush
     @StateObject private var model = PhoneModel()
     @AppStorage(AppLanguage.storageKey) private var language = AppLanguage.system
+    @State private var launching = true
     @State private var tab = Page.messages
     @State private var unreadMissedCalls = 0
     @State private var importedPhotos: [URL] = []
@@ -29,7 +30,9 @@ struct ExtensionApp: App {
                 isActive: scenePhase == .active
             )
             Group {
-                if model.signedIn {
+                if launching {
+                    StartupView()
+                } else if model.signedIn {
                     Dashboard(model: model, tab: $tab, language: $language, unreadMissedCalls: unreadMissedCalls)
                         .id(language)
                 } else {
@@ -48,6 +51,7 @@ struct ExtensionApp: App {
                 if scenePhase == .active {
                     model.publishPhotoShareSession()
                     await model.restoreLogin()
+                    launching = false
                     await model.publishVoIPDevice()
                     await model.registerMessageNotifications()
                     model.reloadSharedHistory()
@@ -83,7 +87,9 @@ struct ExtensionApp: App {
                 }
             }
             .onReceive(model.voice.$unreadMissedCalls) { unreadMissedCalls = $0 }
-            .task(id: badge) { await badge.apply() }
+            .task(id: launching ? nil : badge) {
+                if !launching { await badge.apply() }
+            }
             .onChange(of: badge) { _, update in
                 if update.isActive { Task { await model.publishMessageDevice() } }
             }
@@ -98,6 +104,23 @@ struct ExtensionApp: App {
               let photos = try? ShareInbox.pending(), !photos.isEmpty else { return }
         importedPhotos = photos
         showingImportedPhotos = true
+    }
+}
+
+private struct StartupView: View {
+    var body: some View {
+        ZStack {
+            Color("LaunchBackground")
+            Image("LoginIcon")
+                .resizable()
+                .scaledToFit()
+                .frame(width: 256.0 / 3, height: 256.0 / 3)
+                .accessibilityHidden(true)
+            ProgressView()
+                .accessibilityLabel(AppLanguage.text("正在登录…"))
+                .offset(y: 68)
+        }
+        .ignoresSafeArea()
     }
 }
 
