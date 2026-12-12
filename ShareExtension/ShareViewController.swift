@@ -183,7 +183,7 @@ private struct MediaShareForm: View {
                 close()
                 return
             }
-            let staging = try ShareInbox.stageJob()
+            let staging = try ShareInbox.stageJob(accountKey: snapshot.key)
             defer { try? FileManager.default.removeItem(at: staging) }
             var names: [String] = []
             var sharedText: [String] = []

@@ -87,7 +87,6 @@ struct AttachmentService {
 
     let account: SIPAccount
     let session: AccountSession
-    var outgoingRoot: URL? = nil
 
     func upload(_ data: Data, name: String, kind: MediaKind, recipient: String,
                 retainLocalCopy: Bool = true) async throws -> ChatAttachment {
@@ -222,35 +221,18 @@ struct AttachmentService {
     }
 
     func localFile(_ attachment: ChatAttachment, outgoing: Bool) throws -> URL {
-        let local = try localFile(attachment, outgoing: outgoing, legacy: false)
-        if outgoing, outgoingRoot == nil, !FileManager.default.fileExists(atPath: local.path),
-           let sharedRoot = try? ShareInbox.sentFolder(account) {
-            let shared = AttachmentService(account: account, session: session, outgoingRoot: sharedRoot)
-            let sharedFile = try shared.localFile(attachment, outgoing: true, legacy: false)
-            if FileManager.default.fileExists(atPath: sharedFile.path) { return sharedFile }
-        }
-        return local
-    }
-
-    private func localFile(_ attachment: ChatAttachment, outgoing: Bool, legacy: Bool) throws -> URL {
         let id = attachment.url.lastPathComponent
         guard ChatAttachment.validID(id) else { throw AttachmentError.download }
-        let identity = "\(account.user)@\(account.host.lowercased()):\(account.port)"
-        let accountKey = SHA256.hash(data: Data(identity.utf8)).map { String(format: "%02x", $0) }.joined()
-        let root = try (outgoing ? outgoingRoot : nil)
-            ?? FileManager.default.url(for: legacy ? .cachesDirectory : .applicationSupportDirectory,
-                                       in: .userDomainMask, appropriateFor: nil, create: true)
-        let folder = root.appendingPathComponent(outgoing || legacy ? "SIPAttachments" : "SIPReceivedAttachments").appendingPathComponent(accountKey)
-            .appendingPathComponent(id)
+        let root = try outgoing ? ShareInbox.sentFolder(account) : ShareInbox.accountDirectory(account.storageKey)
+        let folder = root.appendingPathComponent(outgoing ? "SIPAttachments" : "SIPReceivedAttachments", isDirectory: true)
+            .appendingPathComponent(id, isDirectory: true)
         let name = (attachment.name as NSString).lastPathComponent
         let safeName = name.isEmpty || name == "." || name == ".." || name.utf8.count > 240 ? "attachment" : name
         return folder.appendingPathComponent(safeName)
     }
 
     func localCopyLocations(_ attachment: ChatAttachment, outgoing: Bool) -> [URL] {
-        let current = try? localFile(attachment, outgoing: outgoing)
-        let legacy = outgoing ? nil : try? localFile(attachment, outgoing: false, legacy: true)
-        return [current, legacy].compactMap { $0 }
+        (try? localFile(attachment, outgoing: outgoing)).map { [$0] } ?? []
     }
 
     func file(_ attachment: ChatAttachment, outgoing: Bool) async throws -> URL {
@@ -262,18 +244,11 @@ struct AttachmentService {
         }
 
         if !manager.fileExists(atPath: destination.path) {
-            let legacy = try localFile(attachment, outgoing: false, legacy: true)
-            if manager.fileExists(atPath: legacy.path) {
-                try manager.createDirectory(at: destination.deletingLastPathComponent(),
-                                            withIntermediateDirectories: true)
-                try manager.moveItem(at: legacy, to: destination)
-            } else {
-                do {
-                    try await download(attachment, destination: destination)
-                } catch {
-                    // Another visible view may have saved the same attachment.
-                    guard manager.fileExists(atPath: destination.path) else { throw error }
-                }
+            do {
+                try await download(attachment, destination: destination)
+            } catch {
+                // Another visible view may have saved the same attachment.
+                guard manager.fileExists(atPath: destination.path) else { throw error }
             }
         }
         return destination

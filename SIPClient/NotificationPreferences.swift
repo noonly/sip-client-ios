@@ -78,7 +78,7 @@ enum NotificationPreferences {
     }
 
     static func conversationMutedKey(account: SIPAccount, recipient: String) -> String {
-        "conversation-muted.\(account.user)@\(account.host.lowercased()):\(account.port)/\(recipient)"
+        "account-v2.conversation-muted.\(account.storageKey)/\(recipient)"
     }
 
     static func mutedSenders(account: SIPAccount) -> String {

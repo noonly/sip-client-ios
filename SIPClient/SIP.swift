@@ -8,6 +8,7 @@ struct SIPAccount {
     var user: String
     var password: String
 
+    var storageKey: String { ShareInbox.accountKey(user: user, host: host) }
     var identity: String { "sip:\(user)@\(host)" }
     var registrar: String { "sip:\(host):\(port)" }
 

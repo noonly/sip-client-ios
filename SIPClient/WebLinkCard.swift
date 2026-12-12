@@ -6,6 +6,7 @@ import UIKit
 
 struct WebLinkCard: View {
     let url: URL
+    let accountKey: String?
     let message: String
     @State private var metadata: WebLinkMetadata?
 
@@ -21,7 +22,7 @@ struct WebLinkCard: View {
     }
 
     var body: some View {
-        let preview = metadata ?? WebLinkMetadata.cached(for: url)
+        let preview = metadata ?? WebLinkMetadata.cached(for: url, accountKey: accountKey)
         let isVideo = preview?.isVideo == true || WebLinkMetadata.isVideoLink(url)
         VStack(alignment: .leading, spacing: 4) {
             let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -73,7 +74,7 @@ struct WebLinkCard: View {
         .background(Color(uiColor: .secondarySystemBackground))
         .clipShape(.rect(cornerRadius: 12))
         .task(id: url) {
-            let preview = await WebLinkMetadata.preview(for: url)
+            let preview = await WebLinkMetadata.preview(for: url, accountKey: accountKey)
             if !Task.isCancelled { metadata = preview }
         }
     }
@@ -81,14 +82,15 @@ struct WebLinkCard: View {
 
 struct WebLinkSummary: View {
     let url: URL
+    let accountKey: String?
     @State private var resolvedURL: URL?
     @State private var resolvedTitle: String?
 
     var body: some View {
-        let title = resolvedURL == url ? resolvedTitle : WebLinkMetadata.cached(for: url)?.title
+        let title = resolvedURL == url ? resolvedTitle : WebLinkMetadata.cached(for: url, accountKey: accountKey)?.title
         Text("[\(AppLanguage.text("链接"))] " + (title ?? url.host ?? url.absoluteString))
             .task(id: url) {
-                let preview = await WebLinkMetadata.preview(for: url)
+                let preview = await WebLinkMetadata.preview(for: url, accountKey: accountKey)
                 guard !Task.isCancelled else { return }
                 resolvedTitle = preview?.title
                 resolvedURL = url
@@ -114,11 +116,10 @@ private final class WebLinkMetadata {
         let expiresAt: Date?
     }
 
-    private static let directory = URL.cachesDirectory.appendingPathComponent("WebLinkPreviews", isDirectory: true)
-    private static var inFlight: [URL: Task<WebLinkMetadata, Never>] = [:]
+    private static var inFlight: [String: Task<WebLinkMetadata, Never>] = [:]
 
-    private static let cache: NSCache<NSURL, WebLinkMetadata> = {
-        let cache = NSCache<NSURL, WebLinkMetadata>()
+    private static let cache: NSCache<NSString, WebLinkMetadata> = {
+        let cache = NSCache<NSString, WebLinkMetadata>()
         cache.countLimit = 80
         cache.totalCostLimit = 20 * 1024 * 1024
         return cache
@@ -187,58 +188,65 @@ private final class WebLinkMetadata {
         }
     }
 
-    static func cached(for url: URL) -> WebLinkMetadata? {
-        guard WebPreviewRedirects.allows(url) else { return nil }
-        let key = url as NSURL
+    static func cached(for url: URL, accountKey: String?) -> WebLinkMetadata? {
+        guard let accountKey, WebPreviewRedirects.allows(url) else { return nil }
+        let key = memoryKey(for: url, accountKey: accountKey) as NSString
         if let metadata = cache.object(forKey: key), metadata.isCurrent { return metadata }
-        guard let data = try? Data(contentsOf: cacheFile(for: url)),
+        guard let data = try? Data(contentsOf: cacheFile(for: url, accountKey: accountKey)),
               let entry = try? JSONDecoder().decode(Stored.self, from: data) else { return nil }
         let metadata = WebLinkMetadata(title: entry.title, description: entry.description,
                                        image: entry.thumbnail.flatMap { UIImage(data: $0) },
                                        isVideo: entry.isVideo, details: entry.details, expiresAt: entry.expiresAt)
         guard metadata.isCurrent else { return nil }
-        remember(metadata, for: url)
+        remember(metadata, for: url, accountKey: accountKey)
         return metadata
     }
 
-    static func preview(for url: URL) async -> WebLinkMetadata? {
-        guard WebPreviewRedirects.allows(url) else { return nil }
-        if let cached = cached(for: url) { return cached }
-        if let pending = inFlight[url] { return await pending.value }
+    static func preview(for url: URL, accountKey: String?) async -> WebLinkMetadata? {
+        guard let accountKey, WebPreviewRedirects.allows(url) else { return nil }
+        if let cached = cached(for: url, accountKey: accountKey) { return cached }
+        let key = memoryKey(for: url, accountKey: accountKey)
+        if let pending = inFlight[key] { return await pending.value }
         let task = Task {
             let metadata = await fetchPreview(for: url) ?? .init(
                 title: nil, image: nil, isVideo: isVideoLink(url), expiresAt: .now.addingTimeInterval(3600)
             )
-            remember(metadata, for: url)
-            save(metadata, for: url)
-            inFlight[url] = nil
+            remember(metadata, for: url, accountKey: accountKey)
+            save(metadata, for: url, accountKey: accountKey)
+            inFlight[key] = nil
             return metadata
         }
-        inFlight[url] = task
+        inFlight[key] = task
         return await task.value
     }
 
-    private static func cacheFile(for url: URL) -> URL {
+    private static func memoryKey(for url: URL, accountKey: String) -> String {
+        accountKey + "\n" + url.absoluteString
+    }
+
+    private static func cacheFile(for url: URL, accountKey: String) throws -> URL {
+        let directory = try ShareInbox.accountDirectory(accountKey).appendingPathComponent("WebLinkPreviews", isDirectory: true)
         let key = "rich-link-v3:" + url.absoluteString
         let digest = SHA256.hash(data: Data(key.utf8))
         let name = digest.map { String(format: "%02x", $0) }.joined()
         return directory.appendingPathComponent(name).appendingPathExtension("json")
     }
 
-    private static func remember(_ metadata: WebLinkMetadata, for url: URL) {
+    private static func remember(_ metadata: WebLinkMetadata, for url: URL, accountKey: String) {
         let frame = metadata.image?.cgImage
-        cache.setObject(metadata, forKey: url as NSURL, cost: (frame?.bytesPerRow ?? 0) * (frame?.height ?? 0))
+        cache.setObject(metadata, forKey: memoryKey(for: url, accountKey: accountKey) as NSString, cost: (frame?.bytesPerRow ?? 0) * (frame?.height ?? 0))
     }
 
-    private static func save(_ metadata: WebLinkMetadata, for url: URL) {
+    private static func save(_ metadata: WebLinkMetadata, for url: URL, accountKey: String) {
         let stored = Stored(title: metadata.title, description: metadata.description,
                             details: metadata.details, thumbnail: metadata.image?.jpegData(compressionQuality: 0.8),
                             isVideo: metadata.isVideo, expiresAt: metadata.expiresAt)
         let manager = FileManager.default
         do {
-            try manager.createDirectory(at: directory, withIntermediateDirectories: true)
-            try JSONEncoder().encode(stored).write(to: cacheFile(for: url), options: [.atomic, .completeFileProtection])
-            let files = try manager.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.contentModificationDateKey])
+            let file = try cacheFile(for: url, accountKey: accountKey)
+            try manager.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try JSONEncoder().encode(stored).write(to: file, options: [.atomic, .completeFileProtection])
+            let files = try manager.contentsOfDirectory(at: file.deletingLastPathComponent(), includingPropertiesForKeys: [.contentModificationDateKey])
             guard files.count > 200 else { return }
             let oldest = files.map { file in
                 (file, (try? file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast)

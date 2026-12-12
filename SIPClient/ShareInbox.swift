@@ -12,6 +12,16 @@ enum ShareInbox {
     static let textExtension = "sharetext"
     static let maxTextBytes = 1000
 
+    static func accountKey(user: String, host: String) -> String {
+        user + "@" + host.lowercased()
+    }
+
+    static func accountDirectory(_ key: String) throws -> URL {
+        let digest = SHA256.hash(data: Data(key.utf8)).map { String(format: "%02x", $0) }.joined()
+        return try container().appendingPathComponent("Accounts", isDirectory: true)
+            .appendingPathComponent(digest, isDirectory: true)
+    }
+
     static func messageText(_ value: String) throws -> String {
         let text = value.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { throw AttachmentError.download }
@@ -45,11 +55,12 @@ enum ShareInbox {
         let user: String
         let recipients: [Recipient]
 
-        var key: String { "photo-share:" + user + "@" + host.lowercased() + ":" + String(port) }
-        var historyKey: String { "messages.\(user)@\(host):\(port)" }
+        var key: String { ShareInbox.accountKey(user: user, host: host) }
+        var historyKey: String { key }
+        fileprivate var legacyCredentialKey: String { "photo-share:" + key + ":" + String(port) }
 
         func recipientsByRecentShare() -> [Recipient] {
-            guard let recent = try? ChatHistoryStore.shared().recentlySharedRecipients(account: historyKey),
+            guard let recent = try? ChatHistoryStore.shared(accountKey: key).recentlySharedRecipients(account: historyKey),
                   !recent.isEmpty else { return recipients }
             let byNumber = Dictionary(recipients.map { ($0.number, $0) }, uniquingKeysWith: { first, _ in first })
             let recentNumbers = Set(recent)
@@ -72,12 +83,12 @@ enum ShareInbox {
         var sharedPhotos: [String: ChatAttachment]? = nil
     }
 
-    private static func queueFolder() throws -> URL {
-        try folder().deletingLastPathComponent().appendingPathComponent("ShareSendQueue", isDirectory: true)
+    private static func queueFolder(accountKey: String) throws -> URL {
+        try accountDirectory(accountKey).appendingPathComponent("ShareSendQueue", isDirectory: true)
     }
 
-    static func stageJob() throws -> URL {
-        let staging = try queueFolder().appendingPathComponent("." + UUID().uuidString, isDirectory: true)
+    static func stageJob(accountKey: String) throws -> URL {
+        let staging = try queueFolder(accountKey: accountKey).appendingPathComponent("." + UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true)
         return staging
     }
@@ -102,7 +113,7 @@ enum ShareInbox {
     }
 
     static func jobs(for accountKey: String) -> [(URL, SendJob)] {
-        guard let root = try? queueFolder(),
+        guard let root = try? queueFolder(accountKey: accountKey),
               let folders = try? FileManager.default.contentsOfDirectory(
                 at: root, includingPropertiesForKeys: nil, options: .skipsHiddenFiles
               ) else { return [] }
@@ -122,8 +133,8 @@ enum ShareInbox {
         return job
     }
 
-    static func sharedThumbnail(for id: String) throws -> URL {
-        try folder().deletingLastPathComponent().appendingPathComponent("ChatThumbnails", isDirectory: true)
+    static func sharedThumbnail(for id: String, accountKey: String) throws -> URL {
+        try accountDirectory(accountKey).appendingPathComponent("ChatThumbnails", isDirectory: true)
             .appendingPathComponent(id).appendingPathExtension("jpg")
     }
 
@@ -149,9 +160,8 @@ enum ShareInbox {
         }
         var job = queued
         let account = SIPAccount(host: snapshot.host, port: snapshot.port, user: snapshot.user, password: "")
-        let outbox = try sentFolder(account)
-        let service = AttachmentService(account: account, session: session, outgoingRoot: outbox)
-        let history = try ChatHistoryStore.shared()
+        let service = AttachmentService(account: account, session: session)
+        let history = try ChatHistoryStore.shared(accountKey: snapshot.key)
         let historyKey = snapshot.historyKey
         let manager = FileManager.default
 
@@ -203,7 +213,7 @@ enum ShareInbox {
                     }
                     let thumbnail = stagedThumbnail(for: file)
                     if attachment.kind == .image, manager.fileExists(atPath: thumbnail.path) {
-                        let target = try sharedThumbnail(for: attachment.url.lastPathComponent)
+                        let target = try sharedThumbnail(for: attachment.url.lastPathComponent, accountKey: snapshot.key)
                         if !manager.fileExists(atPath: target.path) {
                             try manager.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
                             do { try manager.linkItem(at: thumbnail, to: target) }
@@ -246,7 +256,7 @@ enum ShareInbox {
     }
 
     private static func sessionURL() throws -> URL {
-        try folder().deletingLastPathComponent().appendingPathComponent("PhotoShareSession.json")
+        try container().appendingPathComponent("PhotoShareSession.json")
     }
 
     static func currentSession() -> Session? {
@@ -258,7 +268,7 @@ enum ShareInbox {
         guard let url = try? sessionURL() else { return }
         let snapshot = Session(host: account.host, port: account.port, user: account.user, recipients: recipients)
         if let previous = currentSession(), previous.key != snapshot.key { clearSession() }
-        if let group = keychainGroup { SavedSIPPassword.remove(for: snapshot.key, accessGroup: group) }
+        if let group = keychainGroup { SavedSIPPassword.remove(for: snapshot.legacyCredentialKey, accessGroup: group) }
         if let data = try? JSONEncoder().encode(snapshot) {
             try? data.write(to: url, options: [.atomic, .completeFileProtection])
         }
@@ -266,7 +276,7 @@ enum ShareInbox {
 
     static func clearSession() {
         if let previous = currentSession(), let group = keychainGroup {
-            SavedSIPPassword.remove(for: previous.key, accessGroup: group)
+            SavedSIPPassword.remove(for: previous.legacyCredentialKey, accessGroup: group)
             SavedSIPPassword.remove(for: "share-attachment-session:" + previous.user + "@" + previous.host.lowercased(),
                                     accessGroup: group)
         }
@@ -274,10 +284,7 @@ enum ShareInbox {
     }
 
     static func sentFolder(_ account: SIPAccount) throws -> URL {
-        let root = try folder().deletingLastPathComponent().appendingPathComponent("ShareOutbox", isDirectory: true)
-        let key = "\(account.user)@\(account.host.lowercased()):\(account.port)"
-        let name = SHA256.hash(data: Data(key.utf8)).map { String(format: "%02x", $0) }.joined()
-        return root.appendingPathComponent(name, isDirectory: true)
+        try accountDirectory(account.storageKey).appendingPathComponent("ShareOutbox", isDirectory: true)
     }
 
     static func record(_ photo: SentPhoto, in folder: URL) throws {
@@ -296,15 +303,15 @@ enum ShareInbox {
         }.sorted { $0.1.sentAt < $1.1.sentAt }
     }
 
-    static func folder() throws -> URL {
+    static func container() throws -> URL {
         guard let container = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group) else {
             throw CocoaError(.fileNoSuchFile)
         }
-        return container.appendingPathComponent("SharedPhotos", isDirectory: true)
+        return container
     }
 
-    static func pending() throws -> [URL] {
-        let root = try folder()
+    static func pending(accountKey: String) throws -> [URL] {
+        let root = try accountDirectory(accountKey).appendingPathComponent("SharedPhotos", isDirectory: true)
         guard FileManager.default.fileExists(atPath: root.path) else { return [] }
         let batches = try FileManager.default.contentsOfDirectory(
             at: root, includingPropertiesForKeys: [.isDirectoryKey], options: .skipsHiddenFiles

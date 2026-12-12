@@ -15,18 +15,33 @@ struct SIPContact: Codable, Identifiable, Hashable {
     var notes = ""
     var avatar: Data?
 
-    static let storageKey = "localSIPContacts"
-
     var displayName: String { name.isEmpty ? address : name }
 
     func displayName(fallback: String) -> String { name.isEmpty ? fallback : name }
 
     @MainActor
-    static func initializeIfNeeded(in defaults: UserDefaults = .standard) {
-        guard defaults.object(forKey: storageKey) == nil else { return }
-        let support = Self(name: "Support", address: "1006", email: "support@amazonberry.win",
-                           avatar: UIImage(named: "LoginIcon")?.pngData())
-        if let data = try? JSONEncoder().encode([support]) { defaults.set(data, forKey: storageKey) }
+    static func loadOrInitialize(accountKey: String) throws -> Data {
+        let file = try fileURL(accountKey: accountKey)
+        do {
+            return try Data(contentsOf: file)
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+            let support = Self(name: "Support", address: "1006", email: "support@amazonberry.win",
+                               avatar: UIImage(named: "LoginIcon")?.pngData())
+            let data = try JSONEncoder().encode([support])
+            try store(data, accountKey: accountKey)
+            return data
+        }
+    }
+
+    static func store(_ data: Data, accountKey: String) throws {
+        let file = try fileURL(accountKey: accountKey)
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try data.write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+    }
+
+    private static func fileURL(accountKey: String) throws -> URL {
+        try ShareInbox.accountDirectory(accountKey).appendingPathComponent("Contacts", isDirectory: true)
+            .appendingPathComponent("contacts.json")
     }
 
     static func load(_ data: Data) -> [Self] {
@@ -100,17 +115,16 @@ private struct ContactAddress {
 }
 
 struct ContactsPage: View {
-    let account: SIPAccount?
+    @ObservedObject var model: PhoneModel
+    private var account: SIPAccount? { model.account }
     let dial: (String) -> Void
     let openMessages: (String) -> Void
-    @AppStorage("localExtensions") private var legacyExtensions = ""
-    @AppStorage(SIPContact.storageKey) private var savedContacts = Data()
     @State private var editing: SIPContact?
     @State private var selectedContact: UUID?
     @State private var contactToDelete: SIPContact?
 
     private var contacts: [SIPContact] {
-        SIPContact.load(savedContacts)
+        SIPContact.load(model.contactsData)
     }
 
     var body: some View {
@@ -172,40 +186,24 @@ struct ContactsPage: View {
             set: { if !$0 { contactToDelete = nil } }
         ), presenting: contactToDelete) { contact in
             Button(AppLanguage.text("删除好友"), role: .destructive) {
-                if let data = SIPContact.deleting(contact.id, in: savedContacts) { savedContacts = data }
+                if let data = SIPContact.deleting(contact.id, in: model.contactsData) { _ = model.saveContacts(data) }
             }
             Button(AppLanguage.text("取消"), role: .cancel) {}
         } message: { contact in
             Text(contact.displayName)
         }
         .navigationDestination(item: $selectedContact) { id in
-            ContactDetails(id: id, account: account, dial: dial, openMessages: openMessages)
+            ContactDetails(id: id, model: model, dial: dial, openMessages: openMessages)
         }
         .navigationDestination(item: $editing) { contact in
             let existing = contacts.contains { $0.id == contact.id }
             ContactEditor(draft: contact, existing: existing, save: save)
         }
-        .task { migrateExtensions() }
     }
 
     private func save(_ contact: SIPContact) -> Bool {
-        guard let data = SIPContact.saving(contact, in: savedContacts) else { return false }
-        savedContacts = data
-        return true
-    }
-
-    private func migrateExtensions() {
-        guard !legacyExtensions.isEmpty else { return }
-        var updated = contacts
-        for value in legacyExtensions.split(separator: ",").map(String.init) where SIPAccount.validUser(value) {
-            if !updated.contains(where: { $0.address == value }) {
-                updated.append(SIPContact(address: value))
-            }
-        }
-        if let data = try? JSONEncoder().encode(updated) {
-            savedContacts = data
-            legacyExtensions = ""
-        }
+        guard let data = SIPContact.saving(contact, in: model.contactsData) else { return false }
+        return model.saveContacts(data)
     }
 }
 
@@ -235,16 +233,16 @@ struct ContactAvatar: View {
 struct ContactDetails: View {
     let id: UUID?
     var fallbackRecipient: String? = nil
-    let account: SIPAccount?
+    @ObservedObject var model: PhoneModel
+    private var account: SIPAccount? { model.account }
     let dial: (String) -> Void
     let openMessages: (String) -> Void
 
-    @AppStorage(SIPContact.storageKey) private var savedContacts = Data()
     @State private var editing = false
 
     private var contact: SIPContact? {
         guard let id else { return nil }
-        return SIPContact.load(savedContacts).first { $0.id == id }
+        return SIPContact.load(model.contactsData).first { $0.id == id }
     }
 
     var body: some View {
@@ -306,9 +304,8 @@ struct ContactDetails: View {
         .navigationDestination(isPresented: $editing) {
             if let contact {
                 ContactEditor(draft: contact, existing: true) { updated in
-                    guard let data = SIPContact.saving(updated, in: savedContacts) else { return false }
-                    savedContacts = data
-                    return true
+                    guard let data = SIPContact.saving(updated, in: model.contactsData) else { return false }
+                    return model.saveContacts(data)
                 }
             }
         }

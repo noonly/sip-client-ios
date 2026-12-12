@@ -1,5 +1,9 @@
 # 更新日志
 
+## 1.1.072 · 2026-12-12
+
+- Isolate contacts, chat history, Linphone databases, attachments, thumbnails, logs, and share jobs by SIP extension and domain. Start with fresh account folders and preserve the saved login credentials.
+
 ## 1.1.071 · 2026-12-12
 
 - Seed newly initialized contacts with Support, extension 1006, and add long-press deletion to the contacts list.

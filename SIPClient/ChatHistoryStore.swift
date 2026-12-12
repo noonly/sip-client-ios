@@ -90,8 +90,8 @@ struct ChatHistoryStore {
         self.databaseURL = databaseURL
     }
 
-    static func shared() throws -> Self {
-        let folder = try ShareInbox.folder().deletingLastPathComponent()
+    static func shared(accountKey: String) throws -> Self {
+        let folder = try ShareInbox.accountDirectory(accountKey)
             .appendingPathComponent("ChatHistory", isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true,
                                                 attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication])
@@ -225,34 +225,24 @@ struct ChatHistoryStore {
         }
     }
 
-    static func sdkDirectory() throws -> URL {
-        try ShareInbox.folder().deletingLastPathComponent().appendingPathComponent("LinphoneData", isDirectory: true)
+    static func sdkDirectory(accountKey: String) throws -> URL {
+        try ShareInbox.accountDirectory(accountKey).appendingPathComponent("LinphoneData", isDirectory: true)
     }
 
-    static func prepareSDKDirectory() throws -> URL {
-        let target = try sdkDirectory()
-        let files = FileManager.default
-        guard !files.fileExists(atPath: target.path) else { return target }
-        let legacy = URL.applicationSupportDirectory.appendingPathComponent("linphone", isDirectory: true)
-        let staging = target.deletingLastPathComponent().appendingPathComponent("Linphone-" + UUID().uuidString)
-        defer { try? files.removeItem(at: staging) }
-        if files.fileExists(atPath: legacy.path) {
-            try files.copyItem(at: legacy, to: staging)
-        } else {
-            try files.createDirectory(at: staging, withIntermediateDirectories: false)
-        }
-        try files.moveItem(at: staging, to: target)
+    static func prepareSDKDirectory(accountKey: String) throws -> URL {
+        let target = try sdkDirectory(accountKey: accountKey)
+        try FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
         return target
     }
 
-    static func sdkRoomRevision() -> Data? {
-        guard let directory = try? sdkDirectory() else { return nil }
+    static func sdkRoomRevision(accountKey: String) -> Data? {
+        guard let directory = try? sdkDirectory(accountKey: accountKey) else { return nil }
         return try? Data(contentsOf: directory.appendingPathComponent("share-room-revision"))
     }
 
     // These tables and enum values are from the Linphone 5.5 SQLite schema.
     static func recordSDKShare(_ id: UUID, account: SIPAccount, recipient: String, body: String, sentAt: Date) throws {
-        let store = Self(databaseURL: try sdkDirectory().appendingPathComponent("linphone.db"))
+        let store = Self(databaseURL: try sdkDirectory(accountKey: account.storageKey).appendingPathComponent("linphone.db"))
         let timestamp = sentAt.formatted(.iso8601).replacingOccurrences(of: "T", with: " ").replacingOccurrences(of: "Z", with: "")
         try store.withDatabase(initializeHistory: false) { db in
             try store.execute(db, "PRAGMA foreign_keys=ON")
@@ -268,7 +258,7 @@ struct ChatHistoryStore {
                 VALUES (?, ?, ?, ?, 33)
                 """, [peerID, localID, timestamp, timestamp])
             if sqlite3_changes(db) > 0 {
-                let marker = try sdkDirectory().appendingPathComponent("share-room-revision")
+                let marker = try sdkDirectory(accountKey: account.storageKey).appendingPathComponent("share-room-revision")
                 try Data(UUID().uuidString.utf8).write(to: marker, options: .atomic)
             }
             let roomID = try store.integer(db, "SELECT id FROM chat_room WHERE peer_sip_address_id = ? AND local_sip_address_id = ?", [peerID, localID])

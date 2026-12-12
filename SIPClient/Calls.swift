@@ -28,12 +28,10 @@ final class SIPActivityLog: @unchecked Sendable {
     private let directory: URL
     private var lastPrunedDay: String?
 
-    init(user: String, host: String, port: UInt16) {
-        let account = "\(user)@\(host.lowercased()):\(port)"
-        let name = SHA256.hash(data: Data(account.utf8)).map { String(format: "%02x", $0) }.joined()
-        let root = URL.applicationSupportDirectory.appendingPathComponent("SIPActivityLogs", isDirectory: true)
-        legacyURL = root.appendingPathComponent(name + ".log")
-        directory = root.appendingPathComponent(name, isDirectory: true)
+    init(accountKey: String) throws {
+        let root = try ShareInbox.accountDirectory(accountKey)
+        legacyURL = root.appendingPathComponent("activity.log")
+        directory = root.appendingPathComponent("Logs", isDirectory: true)
         Self.queue.async { try? self.pruneIfNeeded(now: .now) }
     }
 
@@ -343,7 +341,7 @@ final class VoiceCall: NSObject, ObservableObject {
     private var missedCallsBadgeKey: String?
     private var hasLoadedRecentCalls = false
     private var hangUpStorageKey: String? {
-        configuration.map { "callHangUps.\($0.user)@\($0.host.lowercased()):\($0.port)" }
+        configuration.map { "account-v2.callHangUps.\($0.storageKey)" }
     }
     private var audioActive = false
     private var rooms = [String: ChatRoom]()
@@ -351,7 +349,7 @@ final class VoiceCall: NSObject, ObservableObject {
     private var pending = [UUID: CheckedContinuation<Int, Error>]()
 
     func prepareActivityLog(user: String, host: String, port: UInt16) {
-        activityLog = SIPActivityLog(user: user, host: host, port: port)
+        activityLog = try? SIPActivityLog(accountKey: ShareInbox.accountKey(user: user, host: host))
     }
 
     func logActivity(_ event: String) {
@@ -361,8 +359,17 @@ final class VoiceCall: NSObject, ObservableObject {
     func start(account: SIPAccount) async throws {
         prepareActivityLog(user: account.user, host: account.host, port: account.port)
         let factory = Factory.Instance
-        factory.dataDir = try ChatHistoryStore.prepareSDKDirectory().path + "/"
-        sharedRoomRevision = ChatHistoryStore.sdkRoomRevision()
+        let dataDirectory = try ChatHistoryStore.prepareSDKDirectory(accountKey: account.storageKey)
+        let cacheDirectory = dataDirectory.appendingPathComponent("Cache", isDirectory: true)
+        let downloadDirectory = dataDirectory.appendingPathComponent("Downloads", isDirectory: true)
+        for directory in [cacheDirectory, downloadDirectory] {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        }
+        factory.dataDir = dataDirectory.path + "/"
+        factory.configDir = dataDirectory.path + "/"
+        factory.cacheDir = cacheDirectory.path + "/"
+        factory.downloadDir = downloadDirectory.path + "/"
+        sharedRoomRevision = ChatHistoryStore.sdkRoomRevision(accountKey: account.storageKey)
         let core = try factory.createCore(configPath: nil, factoryConfigPath: nil, systemContext: nil)
         self.core = core
         configuration = account
@@ -502,7 +509,7 @@ final class VoiceCall: NSObject, ObservableObject {
     }
 
     func restoreMissedCallBadge(user: String, host: String, port: UInt16) {
-        let key = "missedCallsBadge.\(user)@\(host.lowercased()):\(port)"
+        let key = "account-v2.missedCallsBadge.\(ShareInbox.accountKey(user: user, host: host))"
         missedCallsBadgeKey = key
         let defaults = UserDefaults.standard
         seenMissedCallIDs = Set(defaults.stringArray(forKey: key + ".seen") ?? [])
@@ -604,7 +611,7 @@ final class VoiceCall: NSObject, ObservableObject {
 
     func refreshSharedRoomsAndRegistration() {
         if !registrationPaused, !phase.active, let account = configuration,
-           sharedRoomRevision != ChatHistoryStore.sdkRoomRevision(), !reloadingSharedRooms {
+           sharedRoomRevision != ChatHistoryStore.sdkRoomRevision(accountKey: account.storageKey), !reloadingSharedRooms {
             reloadingSharedRooms = true
             let previousRevision = sharedRoomRevision
             Task { @MainActor [weak self] in

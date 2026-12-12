@@ -33,16 +33,7 @@ private enum AppStorageFiles {
         .isRegularFileKey, .isSymbolicLinkKey, .totalFileAllocatedSizeKey, .fileSizeKey
     ]
 
-    private static var attachmentRoots: [URL] {
-        [
-            URL.applicationSupportDirectory.appendingPathComponent("SIPAttachments", isDirectory: true),
-            URL.applicationSupportDirectory.appendingPathComponent("SIPReceivedAttachments", isDirectory: true),
-            URL.cachesDirectory.appendingPathComponent("SIPAttachments", isDirectory: true)
-        ] + ((try? ShareInbox.folder().deletingLastPathComponent()
-            .appendingPathComponent("ShareOutbox", isDirectory: true)).map { [$0] } ?? [])
-    }
-
-    static func snapshot(home: URL, bundle: URL, group: URL?) -> StorageSnapshot {
+    static func snapshot(home: URL, bundle: URL, group: URL?, accountKey: String?) -> StorageSnapshot {
         let disk = try? FileManager.default.attributesOfFileSystem(forPath: home.path)
         let capacity = (disk?[.systemSize] as? NSNumber)?.int64Value ?? 0
         let free = (disk?[.systemFreeSize] as? NSNumber)?.int64Value ?? 0
@@ -52,7 +43,7 @@ private enum AppStorageFiles {
         var videos: Int64 = 0
         var images: Int64 = 0
         var files: Int64 = 0
-        for item in attachments() {
+        for item in attachments(accountKey: accountKey) {
             switch category(of: item.url) {
             case .videos: videos += item.size
             case .images: images += item.size
@@ -62,14 +53,14 @@ private enum AppStorageFiles {
         return StorageSnapshot(capacity: capacity, available: free, app: appSize, videos: videos, images: images, files: files)
     }
 
-    static func clear(_ category: StorageCategory) throws {
+    static func clear(_ category: StorageCategory, accountKey: String) throws {
         guard category != .messages else { return }
         let manager = FileManager.default
         var firstError: Error?
-        for item in attachments() where Self.category(of: item.url) == category {
+        for item in attachments(accountKey: accountKey) where Self.category(of: item.url) == category {
             do {
                 if category == .images {
-                    try ChatImageThumbnails.preserve(from: item.url)
+                    try ChatImageThumbnails.preserve(from: item.url, accountKey: accountKey)
                 }
                 try manager.removeItem(at: item.url)
                 let folder = item.url.deletingLastPathComponent()
@@ -94,9 +85,11 @@ private enum AppStorageFiles {
         return .files
     }
 
-    private static func attachments() -> [(url: URL, size: Int64)] {
-        // The attachment layout is account hash / attachment ID / filename.
-        attachmentRoots.flatMap { regularFiles(in: $0, includeHidden: false, depth: 3) }
+    private static func attachments(accountKey: String?) -> [(url: URL, size: Int64)] {
+        guard let accountKey, let root = try? ShareInbox.accountDirectory(accountKey) else { return [] }
+        let sent = root.appendingPathComponent("ShareOutbox/SIPAttachments", isDirectory: true)
+        let received = root.appendingPathComponent("SIPReceivedAttachments", isDirectory: true)
+        return [sent, received].flatMap { regularFiles(in: $0, includeHidden: false, depth: 2) }
     }
 
     private static func regularFiles(in root: URL, includeHidden: Bool,
@@ -208,21 +201,23 @@ struct StorageManagementPage: View {
     private func refresh() async {
         let home = URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
         let bundle = Bundle.main.bundleURL
-        let group = try? ShareInbox.folder().deletingLastPathComponent()
+        let group = try? ShareInbox.container()
+        let accountKey = model.storageAccountKey
         let value = await Task.detached(priority: .utility) {
-            AppStorageFiles.snapshot(home: home, bundle: bundle, group: group)
+            AppStorageFiles.snapshot(home: home, bundle: bundle, group: group, accountKey: accountKey)
         }.value
         if !Task.isCancelled { snapshot = value }
     }
 
     private func clean(_ category: StorageCategory) async {
         defer { cleaning = false }
-        guard !model.sending else { return }
+        guard !model.sending, let accountKey = model.storageAccountKey else { return }
         do {
-            try await Task.detached(priority: .utility) { try AppStorageFiles.clear(category) }.value
+            try await Task.detached(priority: .utility) { try AppStorageFiles.clear(category, accountKey: accountKey) }.value
         } catch {
             failure = error.localizedDescription
         }
+        guard model.storageAccountKey == accountKey else { return }
         model.attachmentCacheDidClear()
         await refresh()
     }
@@ -230,7 +225,6 @@ struct StorageManagementPage: View {
 
 private struct ChatHistoryStoragePage: View {
     @ObservedObject var model: PhoneModel
-    @AppStorage(SIPContact.storageKey) private var savedContacts = Data()
     @State private var selected: Set<String> = []
     @State private var pending: Set<String> = []
 
@@ -242,7 +236,7 @@ private struct ChatHistoryStoragePage: View {
     }
 
     private var rows: [Row] {
-        let contacts = SIPContact.byRecipient(savedContacts, account: model.account)
+        let contacts = SIPContact.byRecipient(model.contactsData, account: model.account)
         return Dictionary(grouping: model.history, by: \.recipient).map { entry in
             let (recipient, messages) = entry
             let contact = contacts[recipient]

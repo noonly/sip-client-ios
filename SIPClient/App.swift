@@ -71,6 +71,8 @@ struct ExtensionApp: App {
                 model.messagePushDestination = destination
             }
             .onChange(of: model.account?.identity) { _, _ in
+                importedPhotos = []
+                showingImportedPhotos = false
                 model.publishPhotoShareSession()
                 showSharedPhotos()
                 if scenePhase == .active { Task { await model.processSharedPhotoQueue() } }
@@ -101,7 +103,7 @@ struct ExtensionApp: App {
 
     private func showSharedPhotos() {
         guard scenePhase == .active, model.account != nil, !showingImportedPhotos,
-              let photos = try? ShareInbox.pending(), !photos.isEmpty else { return }
+              let key = model.account?.storageKey, let photos = try? ShareInbox.pending(accountKey: key), !photos.isEmpty else { return }
         importedPhotos = photos
         showingImportedPhotos = true
     }
@@ -260,39 +262,51 @@ final class PhoneModel: ObservableObject {
     var signedIn: Bool { account != nil || rememberedLogin != nil }
 
     init() {
-        SIPContact.initializeIfNeeded()
         if let rememberedLogin {
             history = loadHistory(key: rememberedLogin.historyKey)
+            loadContacts(for: rememberedLogin.historyKey)
             voice.prepareActivityLog(user: rememberedLogin.user, host: rememberedLogin.host, port: rememberedLogin.port)
             voice.restoreMissedCallBadge(user: rememberedLogin.user, host: rememberedLogin.host, port: rememberedLogin.port)
         }
         voipPush = VoIPPushRegistry(model: self)
     }
 
-    private func historyKey(_ account: SIPAccount) -> String {
-        RememberedSIPLogin(host: account.host, port: account.port, user: account.user).historyKey
-    }
+    private func historyKey(_ account: SIPAccount) -> String { account.storageKey }
 
     private var persistedHistoryKey: String?
     private var persistedHistory: [UUID: OutgoingMessage] = [:]
 
-    private func loadHistory(key: String) -> [OutgoingMessage] {
-        let defaults = UserDefaults.standard
-        let data = defaults.data(forKey: key)
-        var legacy = data.flatMap { try? JSONDecoder().decode([OutgoingMessage].self, from: $0) } ?? []
-        for index in legacy.indices where legacy[index].incoming == true && legacy[index].attachment == nil {
-            legacy[index].attachment = ChatAttachment.decode(legacy[index].text)
-        }
+    @Published private(set) var contactsData = Data()
+
+    var storageAccountKey: String? { account?.storageKey ?? rememberedLogin?.historyKey }
+
+    private func loadContacts(for key: String) {
+        do { contactsData = try SIPContact.loadOrInitialize(accountKey: key) }
+        catch { contactsData = Data(); self.error = error.localizedDescription }
+    }
+
+    func saveContacts(_ data: Data) -> Bool {
+        guard let key = storageAccountKey, !loggingOut else { return false }
         do {
-            let stored = try ChatHistoryStore.shared().load(account: key, migrating: legacy)
+            try SIPContact.store(data, accountKey: key)
+            contactsData = data
+            publishPhotoShareSession()
+            return true
+        } catch {
+            self.error = error.localizedDescription
+            return false
+        }
+    }
+
+    private func loadHistory(key: String) -> [OutgoingMessage] {
+        do {
+            let stored = try ChatHistoryStore.shared(accountKey: key).load(account: key, migrating: [])
             persistedHistoryKey = key
             persistedHistory = Dictionary(stored.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-            if data != nil, !legacy.isEmpty { defaults.removeObject(forKey: key) }
             return stored
         } catch {
             self.error = error.localizedDescription
-            if persistedHistoryKey == key { return history }
-            return legacy
+            return persistedHistoryKey == key ? history : []
         }
     }
 
@@ -393,7 +407,7 @@ final class PhoneModel: ObservableObject {
     }
 
     func restoreLogin() async {
-        guard account == nil, !connecting,
+        guard account == nil, !connecting, !loggingOut,
               let saved = rememberedLogin,
               let password = SavedSIPPassword.load(for: saved.credentialKey) else { return }
         _ = await login(host: saved.host, port: saved.port, user: saved.user,
@@ -402,7 +416,7 @@ final class PhoneModel: ObservableObject {
 
     func login(host: String, port: UInt16, user: String, password: String,
                remember: Bool = true) async -> Bool {
-        guard account == nil, !connecting else { return false }
+        guard account == nil, !connecting, !loggingOut else { return false }
         connecting = true
         error = nil
         restoreError = nil
@@ -436,6 +450,7 @@ final class PhoneModel: ObservableObject {
             }
             account = candidate
             history = loadHistory(key: historyKey(candidate))
+            loadContacts(for: candidate.storageKey)
             client = transport
             transport.onMessage = { [weak self] sender, body, id, type, protocolID, date, reference in
                 self?.receive(from: sender, body: body, contentType: type, localID: id,
@@ -533,7 +548,7 @@ final class PhoneModel: ObservableObject {
             voice.logActivity("MESSAGE Sent id=\(id) status=\(status) from=\(account.user) to=\(recipient)")
             if let attachment, attachment.kind == .image, let sharedThumbnail,
                let thumbnail = UIImage(contentsOfFile: sharedThumbnail.path) {
-                try? ChatImageThumbnails.save(thumbnail, for: attachment.url.lastPathComponent)
+                try? ChatImageThumbnails.save(thumbnail, for: attachment.url.lastPathComponent, accountKey: account.storageKey)
             }
             save(OutgoingMessage(id: id, recipient: recipient, text: text, sentAt: sentAt, status: status,
                                  attachment: attachment, delivery: inFlight?.state, cpimID: protocolID,
@@ -600,7 +615,7 @@ final class PhoneModel: ObservableObject {
             let key = attachment.url.lastPathComponent
             do {
                 let image: UIImage
-                if let stored = ChatImageThumbnails.image(for: key) {
+                if let stored = ChatImageThumbnails.image(for: key, accountKey: account.storageKey) {
                     image = stored
                 } else {
                     let file = try await service.file(attachment, outgoing: false)
@@ -611,7 +626,7 @@ final class PhoneModel: ObservableObject {
                 }
                 guard self.account?.identity == account.identity,
                       history.contains(where: { $0.id == message.id }) else { return }
-                try? ChatImageThumbnails.save(image, for: key)
+                try? ChatImageThumbnails.save(image, for: key, accountKey: account.storageKey)
                 MessageBubble.storeThumbnail(image, for: message.id, account: account)
             } catch {
                 if self.account?.identity == account.identity,
@@ -742,6 +757,7 @@ final class PhoneModel: ObservableObject {
     }
 
     func publishPhotoShareSession() {
+        guard !loggingOut else { return }
         let remembered = rememberedLogin.map {
             SIPAccount(host: $0.host, port: $0.port, user: $0.user, password: "")
         }
@@ -749,8 +765,7 @@ final class PhoneModel: ObservableObject {
             ShareInbox.clearSession()
             return
         }
-        let contacts = SIPContact.byRecipient(UserDefaults.standard.data(forKey: SIPContact.storageKey) ?? Data(),
-                                              account: account)
+        let contacts = SIPContact.byRecipient(contactsData, account: account)
         let recipients = shareRecipients(account: account, contacts: contacts)
         ShareInbox.publish(account, recipients: recipients)
         if let current = self.account, let photoShareSession {
@@ -776,7 +791,7 @@ final class PhoneModel: ObservableObject {
     }
 
     func processSharedPhotoQueue() async {
-        guard let account, AccountSession.supports(account), !processingSharedPhotos else { return }
+        guard let account, AccountSession.supports(account), !processingSharedPhotos, !loggingOut else { return }
         let identity = account.identity
         let snapshot = ShareInbox.Session(host: account.host, port: account.port, user: account.user, recipients: [])
         let key = snapshot.key
@@ -790,6 +805,7 @@ final class PhoneModel: ObservableObject {
                         do {
                             try await ShareInbox.sendHTTPSJob(in: folder, snapshot: snapshot,
                                                               session: photoShareSession, skipIfBusy: true)
+                            guard self.account?.identity == identity, !loggingOut else { return }
                             reloadSharedHistory()
                             voice.refreshSharedRoomsAndRegistration()
                             restoreReceiptListeners()
@@ -852,7 +868,7 @@ final class PhoneModel: ObservableObject {
     func importSharedSends() {
         guard let account, let service = attachmentService,
               let folder = try? ShareInbox.sentFolder(account) else { return }
-        let shared = AttachmentService(account: account, session: accountSession, outgoingRoot: folder)
+        let shared = AttachmentService(account: account, session: accountSession)
         let manager = FileManager.default
         for (record, photo) in ShareInbox.sentPhotos(in: folder) {
             do {
@@ -895,7 +911,7 @@ final class PhoneModel: ObservableObject {
     private func persistHistory(key: String) {
         let current = Dictionary(history.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         do {
-            let store = try ChatHistoryStore.shared()
+            let store = try ChatHistoryStore.shared(accountKey: key)
             if persistedHistoryKey != key {
                 let previous = try store.load(account: key, migrating: [])
                 persistedHistoryKey = key
@@ -949,7 +965,7 @@ final class PhoneModel: ObservableObject {
                 originals.formUnion(service.localCopyLocations(attachment, outgoing: message.incoming != true))
             }
         }
-        let thumbnails = imageIDs.reduce(Int64(0)) { $0 + ChatImageThumbnails.size(for: $1) }
+        let thumbnails = imageIDs.reduce(Int64(0)) { $0 + ChatImageThumbnails.size(for: $1, accountKey: storageAccount?.storageKey) }
         return originals.reduce(thumbnails) { total, file in
             guard let values = try? file.resourceValues(forKeys: [.isRegularFileKey, .totalFileAllocatedSizeKey, .fileSizeKey]),
                   values.isRegularFile == true else { return total }
@@ -964,7 +980,7 @@ final class PhoneModel: ObservableObject {
         for message in messages {
             guard let attachment = message.attachment, attachment.kind == .image else { continue }
             let id = attachment.url.lastPathComponent
-            if !retained.contains(id) { ChatImageThumbnails.remove(id) }
+            if !retained.contains(id) { ChatImageThumbnails.remove(id, accountKey: storageAccountKey) }
         }
     }
 
@@ -1008,6 +1024,12 @@ final class PhoneModel: ObservableObject {
         let previousAccount = account
         account = nil
         history = []
+        contactsData = Data()
+        persistedHistoryKey = nil
+        persistedHistory.removeAll()
+        preparingIncomingPhotos.removeAll()
+        failedIncomingPhotos.removeAll()
+        MessageBubble.clearThumbnailCache()
         await accountSession.end(previousAccount)
         sending = false
     }
@@ -1021,7 +1043,7 @@ fileprivate struct RememberedSIPLogin: Codable {
     let user: String
 
     var credentialKey: String { "\(user)@\(host.lowercased()):\(port)" }
-    var historyKey: String { "messages.\(user)@\(host):\(port)" }
+    var historyKey: String { ShareInbox.accountKey(user: user, host: host) }
 
     static func load() -> Self? {
         guard let data = UserDefaults.standard.data(forKey: storageKey) else { return nil }
@@ -1267,7 +1289,6 @@ private struct Dashboard: View {
     @Binding var language: AppLanguage
     let unreadMissedCalls: Int
     @Environment(\.scenePhase) private var scenePhase
-    @AppStorage(SIPContact.storageKey) private var savedContacts = Data()
     @State private var conversations: [String] = []
     @State private var dismissedChatReminders = Set<UUID>()
     @State private var composing = false
@@ -1290,10 +1311,10 @@ private struct Dashboard: View {
 
     var body: some View {
         let unread = model.unreadByConversation
-        let contacts = SIPContact.byRecipient(savedContacts, account: model.account)
+        let contacts = SIPContact.byRecipient(model.contactsData, account: model.account)
         return TabView(selection: $tab) {
             NavigationStack {
-                ContactsPage(account: model.account, dial: dialContact, openMessages: openConversation)
+                ContactsPage(model: model, dial: dialContact, openMessages: openConversation)
             }.tabItem { Label(AppLanguage.text("通讯录"), systemImage: "person.crop.rectangle") }.tag(Page.contacts)
 
             NavigationStack {
@@ -1324,7 +1345,7 @@ private struct Dashboard: View {
                                 HStack(spacing: 8) {
                                     Group {
                                         if message.attachment == nil, let url = WebLinkCard.firstURL(in: message.text) {
-                                            WebLinkSummary(url: url)
+                                            WebLinkSummary(url: url, accountKey: model.storageAccountKey)
                                         } else {
                                             Text(message.summary)
                                         }
@@ -2271,7 +2292,6 @@ struct Conversation: View {
     let dial: (String) -> Void
     let openMessages: (String) -> Void
     @Binding var dismissedChatReminders: Set<UUID>
-    @AppStorage(SIPContact.storageKey) private var savedContacts = Data()
     @State private var showingContactDetails = false
     @State private var showingConversationSettings = false
     @Environment(\.scenePhase) private var scenePhase
@@ -2334,7 +2354,7 @@ struct Conversation: View {
             return (id, message)
         }, uniquingKeysWith: { first, _ in first })
         let localContacts = quoteReferences.isEmpty && unreadSenders.isEmpty
-            ? [:] : SIPContact.byRecipient(savedContacts, account: model.account)
+            ? [:] : SIPContact.byRecipient(model.contactsData, account: model.account)
         let rows = messages.filter { !model.preparingIncomingPhotos.contains($0.id) }.map { message in
             let quoteSource = message.quote?.sourceID.flatMap { quoteSources[$0] }
             return ConversationRow(message: message, quoteSource: quoteSource,
@@ -2667,7 +2687,7 @@ struct Conversation: View {
             ConversationSettingsPage(model: model, recipient: recipient)
         }
         .navigationDestination(isPresented: $showingContactDetails) {
-            ContactDetails(id: contact?.id, fallbackRecipient: recipient, account: model.account, dial: dial) { number in
+            ContactDetails(id: contact?.id, fallbackRecipient: recipient, model: model, dial: dial) { number in
                 showingContactDetails = false
                 if number != recipient { openMessages(number) }
             }
@@ -2853,7 +2873,7 @@ struct Conversation: View {
     private func imageSize(for message: OutgoingMessage) -> CGSize? {
         guard let attachment = message.attachment, attachment.kind == .image else { return nil }
         let cachedSize = MessageBubble.cachedThumbnail(for: message.id, account: model.account)?.size
-            ?? ChatImageThumbnails.dimensions(for: attachment.url.lastPathComponent)
+            ?? ChatImageThumbnails.dimensions(for: attachment.url.lastPathComponent, accountKey: model.storageAccountKey)
         let localFile = try? model.attachmentService?.localFile(attachment, outgoing: message.incoming != true)
         return (cachedSize ?? localFile.flatMap(ChatImageThumbnails.dimensions(at:)))
             .flatMap(ChatImageThumbnails.displaySize(for:))
@@ -2904,12 +2924,11 @@ struct Conversation: View {
 private struct ConversationSettingsPage: View {
     @ObservedObject var model: PhoneModel
     let recipient: String
-    @AppStorage(SIPContact.storageKey) private var savedContacts = Data()
     @State private var editing: SIPContact?
     @State private var confirmingRemoval = false
 
     private var contact: SIPContact? {
-        SIPContact.byRecipient(savedContacts, account: model.account)[recipient]
+        SIPContact.byRecipient(model.contactsData, account: model.account)[recipient]
     }
 
     private var media: [OutgoingMessage] {
@@ -2929,7 +2948,7 @@ private struct ConversationSettingsPage: View {
                     .confirmationDialog(AppLanguage.text("删除好友"), isPresented: $confirmingRemoval,
                                         titleVisibility: .visible) {
                         Button(AppLanguage.text("删除好友"), role: .destructive) {
-                            if let data = SIPContact.deleting(contact.id, in: savedContacts) { savedContacts = data }
+                            if let data = SIPContact.deleting(contact.id, in: model.contactsData) { _ = model.saveContacts(data) }
                         }
                     }
                 } else if let account = model.account {
@@ -2972,9 +2991,8 @@ private struct ConversationSettingsPage: View {
         .navigationBarTitleDisplayMode(.inline)
         .navigationDestination(item: $editing) { draft in
             ContactEditor(draft: draft, existing: false) { updated in
-                guard let data = SIPContact.saving(updated, in: savedContacts) else { return false }
-                savedContacts = data
-                return true
+                guard let data = SIPContact.saving(updated, in: model.contactsData) else { return false }
+                return model.saveContacts(data)
             }
         }
     }
@@ -3085,7 +3103,7 @@ private struct ConversationMediaThumbnail: View {
             .task(id: message.id) {
                 guard MessageBubble.cachedThumbnail(for: message.id, account: model.account) == nil,
                       let attachment = message.attachment else { return }
-                if !video, let cached = ChatImageThumbnails.image(for: attachment.url.lastPathComponent) {
+                if !video, let cached = ChatImageThumbnails.image(for: attachment.url.lastPathComponent, accountKey: model.storageAccountKey) {
                     image = cached
                     return
                 }
@@ -4013,18 +4031,13 @@ private struct DeliveryStatusIcon: View {
 }
 
 enum ChatImageThumbnails {
-    private static let directory = URL.applicationSupportDirectory
-        .appendingPathComponent("ChatImageThumbnails", isDirectory: true)
-
-    private static func file(for id: String) -> URL? {
-        guard id.range(of: #"^[a-f0-9]{48}$"#, options: .regularExpression) != nil else { return nil }
-        if let shared = try? ShareInbox.sharedThumbnail(for: id),
-           FileManager.default.fileExists(atPath: shared.path) { return shared }
-        return directory.appendingPathComponent(id).appendingPathExtension("jpg")
+    private static func file(for id: String, accountKey: String?) -> URL? {
+        guard let accountKey, id.range(of: #"^[a-f0-9]{48}$"#, options: .regularExpression) != nil else { return nil }
+        return try? ShareInbox.sharedThumbnail(for: id, accountKey: accountKey)
     }
 
-    static func image(for id: String) -> UIImage? {
-        file(for: id).flatMap { UIImage(contentsOfFile: $0.path) }
+    static func image(for id: String, accountKey: String?) -> UIImage? {
+        file(for: id, accountKey: accountKey).flatMap { UIImage(contentsOfFile: $0.path) }
     }
 
     static func displaySize(for size: CGSize) -> CGSize? {
@@ -4033,8 +4046,8 @@ enum ChatImageThumbnails {
         return CGSize(width: size.width * scale, height: size.height * scale)
     }
 
-    static func dimensions(for id: String) -> CGSize? {
-        file(for: id).flatMap(dimensions(at:))
+    static func dimensions(for id: String, accountKey: String?) -> CGSize? {
+        file(for: id, accountKey: accountKey).flatMap(dimensions(at:))
     }
 
     static func dimensions(at url: URL) -> CGSize? {
@@ -4046,29 +4059,29 @@ enum ChatImageThumbnails {
         return (5...8).contains(orientation) ? CGSize(width: height, height: width) : CGSize(width: width, height: height)
     }
 
-    static func size(for id: String) -> Int64 {
-        guard let file = file(for: id),
+    static func size(for id: String, accountKey: String?) -> Int64 {
+        guard let file = file(for: id, accountKey: accountKey),
               let size = try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize else { return 0 }
         return Int64(size)
     }
 
-    static func remove(_ id: String) {
-        if let file = file(for: id) { try? FileManager.default.removeItem(at: file) }
+    static func remove(_ id: String, accountKey: String?) {
+        if let file = file(for: id, accountKey: accountKey) { try? FileManager.default.removeItem(at: file) }
     }
 
-    static func save(_ image: UIImage, for id: String) throws {
-        guard let file = file(for: id), let data = image.jpegData(compressionQuality: 0.84) else {
+    static func save(_ image: UIImage, for id: String, accountKey: String?) throws {
+        guard let file = file(for: id, accountKey: accountKey), let data = image.jpegData(compressionQuality: 0.84) else {
             throw AttachmentError.download
         }
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
         try data.write(to: file, options: [.atomic, .completeFileProtection])
     }
 
-    static func preserve(from original: URL) throws {
+    static func preserve(from original: URL, accountKey: String) throws {
         let id = original.deletingLastPathComponent().lastPathComponent
-        if image(for: id) != nil { return }
+        if image(for: id, accountKey: accountKey) != nil { return }
         guard let thumbnail = chatPhotoImage(original, maxPixels: 660) else { throw AttachmentError.download }
-        try save(thumbnail, for: id)
+        try save(thumbnail, for: id, accountKey: accountKey)
     }
 }
 
@@ -4249,7 +4262,7 @@ private struct ChatImageGallery: View {
         for item in nearby {
             guard let attachment = item.attachment, attachment.kind == .image,
                   let image = storedThumbnails[item.id]
-                    ?? ChatImageThumbnails.image(for: attachment.url.lastPathComponent) else { continue }
+                    ?? ChatImageThumbnails.image(for: attachment.url.lastPathComponent, accountKey: model.storageAccountKey) else { continue }
             thumbnails[item.id] = image
         }
         storedThumbnails = thumbnails
@@ -4765,7 +4778,6 @@ private struct ChatPhotoForwardSheet: View {
     var sentFile: (URL) -> Void = { _ in }
     let sent: () -> Void
     @Environment(\.dismiss) private var dismiss
-    @AppStorage(SIPContact.storageKey) private var savedContacts = Data()
     @State private var recipient = ""
     @State private var forwarding = false
     @State private var failure: String?
@@ -4777,7 +4789,7 @@ private struct ChatPhotoForwardSheet: View {
     private var number: String { recipient.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     private var contacts: [String: SIPContact] {
-        SIPContact.byRecipient(savedContacts, account: model.account)
+        SIPContact.byRecipient(model.contactsData, account: model.account)
     }
 
     private var recipients: [String] {
@@ -4956,8 +4968,9 @@ private struct ChatQuoteLabel: View {
             guard let photo, let attachment = photo.attachment else { return }
             let local = try? service?.localFile(attachment, outgoing: photo.incoming != true)
             let key = attachment.url.lastPathComponent
+            let accountKey = service?.account.storageKey
             let image = await Task.detached(priority: .utility) {
-                ChatImageThumbnails.image(for: key) ?? local.flatMap { chatPhotoImage($0, maxPixels: 100) }
+                ChatImageThumbnails.image(for: key, accountKey: accountKey) ?? local.flatMap { chatPhotoImage($0, maxPixels: 100) }
             }.value
             if !Task.isCancelled { thumbnail = image }
         }
@@ -5049,7 +5062,7 @@ private struct MessageBubble: View {
             if let attachment = message.attachment, attachment.kind == .image {
                 imageAttachment(attachment)
             } else if message.attachment == nil, let url = WebLinkCard.firstURL(in: message.text) {
-                withMessageMenu(WebLinkCard(url: url, message: message.text))
+                withMessageMenu(WebLinkCard(url: url, accountKey: model.storageAccountKey, message: message.text))
             } else {
                 withMessageMenu(
                     otherContent
@@ -5283,11 +5296,12 @@ private struct MessageBubble: View {
         guard thumbnail == nil, !Task.isCancelled else { return }
         let key = thumbnailKey
         let attachmentID = attachment.url.lastPathComponent
+        let accountKey = model.storageAccountKey
         if let cached = Self.thumbnailCache.object(forKey: key) {
             thumbnail = cached
             return
         }
-        if attachment.kind == .image, let stored = ChatImageThumbnails.image(for: attachmentID) {
+        if attachment.kind == .image, let stored = ChatImageThumbnails.image(for: attachmentID, accountKey: accountKey) {
             thumbnail = stored
             return
         }
@@ -5319,7 +5333,7 @@ private struct MessageBubble: View {
             }
             try Task.checkCancellation()
             guard let image else { throw AttachmentError.download }
-            if attachment.kind == .image { try? ChatImageThumbnails.save(image, for: attachmentID) }
+            if attachment.kind == .image { try? ChatImageThumbnails.save(image, for: attachmentID, accountKey: accountKey) }
             if let pixels = image.cgImage {
                 Self.thumbnailCache.setObject(image, forKey: key, cost: pixels.bytesPerRow * pixels.height)
             }
