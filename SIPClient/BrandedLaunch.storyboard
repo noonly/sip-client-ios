@@ -14,7 +14,7 @@
                         <rect key="frame" x="0.0" y="0.0" width="393" height="852"/>
                         <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
                         <subviews>
-                            <imageView userInteractionEnabled="NO" contentMode="scaleAspectFit" image="LoginIcon" translatesAutoresizingMaskIntoConstraints="NO" id="ZsN-Io-LjA">
+                            <imageView userInteractionEnabled="NO" contentMode="scaleAspectFit" image="LaunchGlyph" translatesAutoresizingMaskIntoConstraints="NO" id="ZsN-Io-LjA">
                                 <rect key="frame" x="153.833333" y="383.333333" width="85.333333" height="85.333333"/>
                                 <constraints>
                                     <constraint firstAttribute="width" constant="85.333333" id="T5B-LN-PR4"/>
@@ -22,7 +22,7 @@
                                 </constraints>
                             </imageView>
                         </subviews>
-                        <color key="backgroundColor" red="0.035294" green="0.031373" blue="0.266667" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
+                        <color key="backgroundColor" red="0.031373" green="0.031373" blue="0.266667" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
                         <constraints>
                             <constraint firstItem="ZsN-Io-LjA" firstAttribute="centerX" secondItem="wqu-6i-ETR" secondAttribute="centerX" id="hMO-m2-MDx"/>
                             <constraint firstItem="ZsN-Io-LjA" firstAttribute="centerY" secondItem="wqu-6i-ETR" secondAttribute="centerY" id="sUA-Aq-O1K"/>
@@ -34,6 +34,6 @@
         </scene>
     </scenes>
     <resources>
-        <image name="LoginIcon" width="85.333333" height="85.333333"/>
+        <image name="LaunchGlyph" width="85.333333" height="85.333333"/>
     </resources>
 </document>

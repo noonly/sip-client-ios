@@ -1,5 +1,9 @@
 # 更新日志
 
+## 1.1.050 · 2026-12-12
+
+- Use a transparent e mark over a single solid background on both startup screens.
+
 ## 1.1.049 · 2026-12-12
 
 - Embed the blue background directly in the launch storyboard so the system can render it without resolving a named color.

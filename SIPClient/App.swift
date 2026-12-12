@@ -111,7 +111,7 @@ private struct StartupView: View {
     var body: some View {
         ZStack {
             Color("LaunchBackground")
-            Image("LoginIcon")
+            Image("LaunchGlyph")
                 .resizable()
                 .scaledToFit()
                 .frame(width: 256.0 / 3, height: 256.0 / 3)
