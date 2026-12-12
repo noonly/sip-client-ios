@@ -1,5 +1,9 @@
 # 更新日志
 
+## 1.1.047 · 2026-12-12
+
+- Match the startup background to the dark blue used in the app logo.
+
 ## 1.1.046 · 2026-12-12
 
 - Show the Crocodile Call icon from the iOS launch screen through login restoration.

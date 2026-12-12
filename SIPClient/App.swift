@@ -117,6 +117,7 @@ private struct StartupView: View {
                 .frame(width: 256.0 / 3, height: 256.0 / 3)
                 .accessibilityHidden(true)
             ProgressView()
+                .tint(.white)
                 .accessibilityLabel(AppLanguage.text("正在登录…"))
                 .offset(y: 68)
         }
