@@ -1,5 +1,9 @@
 # 更新日志
 
+## 1.1.060 · 2026-12-12
+
+- Restore the 1.1.058 send flow after the keyboard editing confirmation introduced in 1.1.059 prevented sending.
+
 ## 1.1.059 · 2026-12-12
 
 - Wait for UIKit to confirm both ends of the keyboard focus handoff and for the transcript to settle before sending. Retry the handoff once without dismissing the keyboard.

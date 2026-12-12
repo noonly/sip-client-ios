@@ -2274,11 +2274,6 @@ struct Conversation: View {
     }
     @FocusState private var composerFocus: ComposerFocus?
     @State private var pendingKeyboardSend: UUID?
-    @State private var activeTextInput: ObjectIdentifier?
-    @State private var keyboardHandoffSource: ObjectIdentifier?
-    @State private var keyboardHandoffBegan = false
-    @State private var keyboardHandoffEnded = false
-    @State private var lastKeyboardUpdate = ContinuousClock.now
     @State private var scrollRequest: ConversationScrollRequest?
     @State private var showingEmoji = false
     @State private var importingFile = false
@@ -2396,33 +2391,17 @@ struct Conversation: View {
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidShowNotification)) { _ in
             if composerFocus == .draft { returnToLatestMessage() }
         }
-        .onReceive(NotificationCenter.default.publisher(for: UITextView.textDidBeginEditingNotification)
-            .merge(with: NotificationCenter.default.publisher(for: UITextField.textDidBeginEditingNotification))) { event in
-            guard let input = event.object as? UIView else { return }
-            let id = ObjectIdentifier(input)
-            activeTextInput = id
-            if pendingKeyboardSend != nil, composerFocus == .keyboardHandoff, id != keyboardHandoffSource {
-                keyboardHandoffBegan = true
-                lastKeyboardUpdate = .now
-            }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: UITextView.textDidEndEditingNotification)
-            .merge(with: NotificationCenter.default.publisher(for: UITextField.textDidEndEditingNotification))) { event in
-            guard let input = event.object as? UIView else { return }
-            let id = ObjectIdentifier(input)
-            if activeTextInput == id { activeTextInput = nil }
-            if pendingKeyboardSend != nil, composerFocus == .keyboardHandoff,
-               keyboardHandoffSource == nil || keyboardHandoffSource == id {
-                keyboardHandoffEnded = true
-                lastKeyboardUpdate = .now
-            }
-        }
-        .onChange(of: draft) { _, _ in
-            if pendingKeyboardSend != nil { lastKeyboardUpdate = .now }
-        }
         .task(id: pendingKeyboardSend) {
             guard let request = pendingKeyboardSend else { return }
-            await waitForKeyboardHandoff(request)
+            let deadline = ContinuousClock.now + .milliseconds(750)
+            var previousDraft = draft
+            repeat {
+                try? await Task.sleep(for: .milliseconds(150))
+                guard !Task.isCancelled else { return }
+                if draft == previousDraft { break }
+                previousDraft = draft
+            } while ContinuousClock.now < deadline
+            finishKeyboardSend(request)
         }
         .quickLookPreview($attachmentPreview)
         .fullScreenCover(item: $gallery) { selection in
@@ -2832,46 +2811,16 @@ struct Conversation: View {
         if composerFocus == .draft {
             // Hand off to another text input so UIKit can end editing without leaving the keyboard.
             pendingKeyboardSend = UUID()
-            startKeyboardHandoff()
+            composerFocus = .keyboardHandoff
         } else {
             sendCurrentDraft()
         }
     }
 
-    private func startKeyboardHandoff() {
-        keyboardHandoffSource = activeTextInput
-        keyboardHandoffBegan = false
-        keyboardHandoffEnded = false
-        lastKeyboardUpdate = .now
-        composerFocus = .keyboardHandoff
-    }
-
-    private func waitForKeyboardHandoff(_ request: UUID) async {
-        let start = ContinuousClock.now
-        var retried = false
-        while ContinuousClock.now - start < .seconds(2) {
-            try? await Task.sleep(for: .milliseconds(50))
-            guard !Task.isCancelled, pendingKeyboardSend == request else { return }
-            if keyboardHandoffEnded && keyboardHandoffBegan {
-                if ContinuousClock.now - lastKeyboardUpdate >= .milliseconds(350) {
-                    finishKeyboardSend(request, confirmed: true)
-                    return
-                }
-            } else if !retried, ContinuousClock.now - start >= .milliseconds(650) {
-                retried = true
-                composerFocus = .draft
-                try? await Task.sleep(for: .milliseconds(100))
-                guard !Task.isCancelled, pendingKeyboardSend == request else { return }
-                startKeyboardHandoff()
-            }
-        }
-        finishKeyboardSend(request, confirmed: false)
-    }
-
-    private func finishKeyboardSend(_ request: UUID, confirmed: Bool) {
+    private func finishKeyboardSend(_ request: UUID) {
         guard pendingKeyboardSend == request else { return }
         pendingKeyboardSend = nil
-        if confirmed { sendCurrentDraft() }
+        sendCurrentDraft()
         if scenePhase == .active && composerFocus == .keyboardHandoff { composerFocus = .draft }
     }
 
