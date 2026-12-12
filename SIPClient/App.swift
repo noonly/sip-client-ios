@@ -2166,6 +2166,7 @@ struct Conversation: View {
     @State private var showingEmoji = false
     @State private var importingFile = false
     @State private var choosingPhoto = false
+    @State private var pickedMedia: [LibraryMediaSelection] = []
     @State private var showingCamera = false
     @State private var openingCamera = false
     @State private var pendingMedia: DraftMedia?
@@ -2506,10 +2507,14 @@ struct Conversation: View {
         } message: { _ in
             Text(AppLanguage.text("这条消息只会从这台设备删除。"))
         }
-        .sheet(isPresented: $choosingPhoto) {
+        .sheet(isPresented: $choosingPhoto, onDismiss: {
+            let items = pickedMedia
+            pickedMedia = []
+            if !items.isEmpty { sendLibraryMedia(items) }
+        }) {
             ChatPhotoPicker(canConfigureVideoAudio: { !model.voice.phase.active }) { items in
+                pickedMedia = items
                 choosingPhoto = false
-                sendLibraryMedia(items)
             }
         }
         .fileImporter(isPresented: $importingFile, allowedContentTypes: [.item]) { result in
@@ -3255,7 +3260,10 @@ private struct ChatPhotoPicker: View {
             loadLibrary()
         }
         .onChange(of: albumID) { _, _ in loadAlbum() }
-        .fullScreenCover(item: $preview, onDismiss: { previewID = nil }) { initial in
+        .fullScreenCover(item: $preview, onDismiss: {
+            previewID = nil
+            if sendingSelection { send(selection.map { .asset($0) }) }
+        }) { initial in
             photoReview(currentID: previewID ?? initial.id, initial: initial)
                 .presentationBackground(.black)
         }
@@ -3506,8 +3514,11 @@ private struct ChatPhotoPicker: View {
     private func sendSelection() {
         guard !selection.isEmpty, !sendingSelection else { return }
         sendingSelection = true
-        preview = nil
-        send(selection.map { .asset($0) })
+        if preview != nil {
+            preview = nil
+        } else {
+            send(selection.map { .asset($0) })
+        }
     }
 
     private func loadLibrary() {
@@ -3576,8 +3587,8 @@ private struct ChatPhotoPicker: View {
             return try DraftMedia.read(file, kind: .file, name: AppLanguage.text("视频") + "." + suffix)
         }
 
-        guard let data = await imageData(for: asset),
-              !data.isEmpty, data.count <= AttachmentService.maxSize else { throw AttachmentError.size }
+        guard let data = await imageData(for: asset) else { throw AttachmentError.download }
+        guard !data.isEmpty, data.count <= AttachmentService.maxSize else { throw AttachmentError.size }
         let source = CGImageSourceCreateWithData(data as CFData, nil)
         let detectedType = source.flatMap { CGImageSourceGetType($0) }.map { $0 as String }
         let suffix = detectedType.flatMap { UTType($0)?.preferredFilenameExtension } ?? "jpg"
@@ -3585,15 +3596,30 @@ private struct ChatPhotoPicker: View {
     }
 
     private static func imageData(for asset: PHAsset) async -> Data? {
-        await withCheckedContinuation { continuation in
+        let stream = AsyncStream<Data> { continuation in
+            let manager = PHImageManager.default()
             let options = PHImageRequestOptions()
             options.deliveryMode = .highQualityFormat
             options.isNetworkAccessAllowed = true
-            PHImageManager.default().requestImageDataAndOrientation(for: asset, options: options) { data, _, _, info in
-                guard (info?[PHImageResultIsDegradedKey] as? Bool) != true else { return }
-                continuation.resume(returning: data)
+            let request = manager.requestImageDataAndOrientation(for: asset, options: options) { data, _, _, info in
+                if (info?[PHImageCancelledKey] as? Bool) == true || info?[PHImageErrorKey] != nil {
+                    continuation.finish()
+                } else if (info?[PHImageResultIsDegradedKey] as? Bool) != true {
+                    if let data { continuation.yield(data) }
+                    continuation.finish()
+                }
+            }
+            let timeout = Task {
+                try? await Task.sleep(for: .seconds(25))
+                if !Task.isCancelled { continuation.finish() }
+            }
+            continuation.onTermination = { _ in
+                timeout.cancel()
+                manager.cancelImageRequest(request)
             }
         }
+        var iterator = stream.makeAsyncIterator()
+        return await iterator.next()
     }
 }
 

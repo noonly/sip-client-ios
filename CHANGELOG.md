@@ -1,5 +1,9 @@
 # 更新日志
 
+## 1.1.038 · 2026-12-12
+
+- Dismiss the photo preview and picker in order before sending, and time out photo reads that never complete.
+
 ## 1.1.037 · 2026-12-12
 
 - Register regular APNs notifications for new messages and open the sender’s conversation when a notification is tapped.
