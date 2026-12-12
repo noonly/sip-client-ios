@@ -668,17 +668,18 @@ final class PhoneModel: ObservableObject {
     func showConversation(_ recipient: String) {
         visibleConversation = recipient
         client?.markRead(recipient)
-        guard let account else { return }
+        guard let key = account.map(historyKey) ?? rememberedLogin?.historyKey,
+              let user = account?.user ?? rememberedLogin?.user else { return }
         let unread = history.indices.filter {
             history[$0].incoming == true && history[$0].recipient == recipient && history[$0].delivery != .read
         }
         for index in unread {
             let message = history[index]
             let id = message.cpimID ?? message.remoteID?.uuidString ?? message.transportID ?? message.id.uuidString
-            voice.logActivity("MESSAGE Read id=\(id) from=\(recipient) to=\(account.user)")
+            voice.logActivity("MESSAGE Read id=\(id) from=\(recipient) to=\(user)")
             history[index].delivery = .read
         }
-        if !unread.isEmpty { persist(for: account) }
+        if !unread.isEmpty { persistHistory(key: key) }
         flushReceipts()
     }
 
@@ -1264,6 +1265,7 @@ private struct Dashboard: View {
     @Binding var tab: Page
     @Binding var language: AppLanguage
     let unreadMissedCalls: Int
+    @Environment(\.scenePhase) private var scenePhase
     @AppStorage(SIPContact.storageKey) private var savedContacts = Data()
     @State private var conversations: [String] = []
     @State private var dismissedChatReminders = Set<UUID>()
@@ -1303,7 +1305,7 @@ private struct Dashboard: View {
             NavigationStack(path: $conversations) {
                 List(recentConversations) { message in
                     Button {
-                        conversations.append(message.recipient)
+                        openConversation(message.recipient)
                     } label: {
                         let unreadCount = unread[message.recipient, default: 0]
                         let contact = contacts[message.recipient]
@@ -1390,6 +1392,7 @@ private struct Dashboard: View {
                     Conversation(model: model, recipient: destination, contact: contacts[destination],
                                  dial: dialContact, openMessages: openConversation,
                                  dismissedChatReminders: $dismissedChatReminders)
+                        .id(destination)
                 }
                 .sheet(isPresented: $composing) {
                     NavigationStack {
@@ -1538,6 +1541,7 @@ private struct Dashboard: View {
     private func openConversation(_ number: String) {
         conversations = [number]
         tab = .messages
+        if scenePhase == .active { model.showConversation(number) }
     }
 }
 

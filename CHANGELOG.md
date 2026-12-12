@@ -1,5 +1,9 @@
 # 更新日志
 
+## 1.1.070 · 2026-12-12
+
+- Mark the target conversation as read when opening it from an avatar or notification shortcut, including before SIP registration completes.
+
 ## 1.1.069 · 2026-12-12
 
 - Limit unread sender avatars to the available navigation bar space after reserving room for the title and call controls.
