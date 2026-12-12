@@ -1,5 +1,9 @@
 # 更新日志
 
+## 1.1.040 · 2026-12-12
+
+- Review and adjust which items to send after selection in the system photo picker.
+
 ## 1.1.039 · 2026-12-12
 
 - Send after confirming the system photo picker and bound the time spent reading its selected files.
