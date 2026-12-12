@@ -1,5 +1,9 @@
 # 更新日志
 
+## 1.1.069 · 2026-12-12
+
+- Limit unread sender avatars to the available navigation bar space after reserving room for the title and call controls.
+
 ## 1.1.068 · 2026-12-12
 
 - Show up to two unread senders as tappable avatars in the chat toolbar, with a dismiss button that hides existing reminders until new messages arrive.

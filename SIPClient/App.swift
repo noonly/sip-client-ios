@@ -2271,6 +2271,7 @@ struct Conversation: View {
     @State private var showingConversationSettings = false
     @Environment(\.scenePhase) private var scenePhase
     @State private var draft = ""
+    @State private var conversationWidth: CGFloat = 0
     private enum ComposerFocus: Hashable {
         case draft, keyboardHandoff
     }
@@ -2307,11 +2308,15 @@ struct Conversation: View {
     private let emoji = ["😀", "😂", "😊", "😍", "🤔", "😢", "😅", "👍", "👏", "🙏", "❤️", "🎉", "👋", "👌", "🔥", "✅"]
 
     var body: some View {
+        let conversationName = contact?.displayName(fallback: recipient) ?? recipient
         let otherUnread = model.history.lazy.filter { $0.recipient != recipient && $0.isUnread }
+        let avatarLimit = reminderAvatarLimit(for: conversationName)
         var unreadSenders: [String] = []
-        for message in otherUnread where !dismissedChatReminders.contains(message.id) {
-            if !unreadSenders.contains(message.recipient) { unreadSenders.append(message.recipient) }
-            if unreadSenders.count == 2 { break }
+        if avatarLimit > 0 {
+            for message in otherUnread where !dismissedChatReminders.contains(message.id) {
+                if !unreadSenders.contains(message.recipient) { unreadSenders.append(message.recipient) }
+                if unreadSenders.count == avatarLimit { break }
+            }
         }
         let newest = model.history.lazy.filter { $0.recipient == recipient }
         // Give rows stable positions in one lazy stack. Older message views enter as needed.
@@ -2583,7 +2588,8 @@ struct Conversation: View {
             }
             .background(.bar)
         }
-        .navigationTitle(contact?.displayName(fallback: recipient) ?? recipient)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { conversationWidth = $0 }
+        .navigationTitle(conversationName)
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(.bar, for: .navigationBar)
         .toolbarBackground(.visible, for: .navigationBar)
@@ -2632,7 +2638,7 @@ struct Conversation: View {
                 } label: {
                     HStack(spacing: 6) {
                         ContactAvatar(data: contact?.avatar, size: 26)
-                        Text(contact?.displayName(fallback: recipient) ?? recipient).font(.headline).lineLimit(1)
+                        Text(conversationName).font(.headline).lineLimit(1)
                     }
                     .frame(minHeight: 44)
                     .contentShape(Rectangle())
@@ -2729,6 +2735,21 @@ struct Conversation: View {
             recordingTask?.cancel()
             if let recording = recorder.stop() { try? FileManager.default.removeItem(at: recording) }
         }
+    }
+
+    private func reminderAvatarLimit(for title: String) -> Int {
+        let nameWidth = (title as NSString).size(withAttributes: [
+            .font: UIFont.preferredFont(forTextStyle: .headline)
+        ]).width
+        let titleWidth = ceil(nameWidth) + 32
+        let spaceOnEachSide = (conversationWidth - titleWidth) / 2
+        // Leave room for the centered title, both trailing actions, and the system back control.
+        guard spaceOnEachSide >= 106 else { return 0 }
+        let reminderWidth = spaceOnEachSide - 64
+        let closeWidth: CGFloat = 24
+        let avatarAndSpacing: CGFloat = 34
+        if reminderWidth >= closeWidth + 2 * avatarAndSpacing { return 2 }
+        return reminderWidth >= closeWidth + avatarAndSpacing ? 1 : 0
     }
 
     private func setGallery(_ selection: ChatImageGallery.Selection?) {
