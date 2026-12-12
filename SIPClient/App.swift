@@ -2270,7 +2270,6 @@ struct Conversation: View {
     @Environment(\.dismiss) private var dismiss
     @State private var draft = ""
     @FocusState private var composerFocused: Bool
-    @State private var pendingKeyboardSend: UUID?
     @State private var scrollRequest: ConversationScrollRequest?
     @State private var showingEmoji = false
     @State private var importingFile = false
@@ -2387,20 +2386,6 @@ struct Conversation: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidShowNotification)) { _ in
             if composerFocused { returnToLatestMessage() }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidHideNotification)) { _ in
-            guard let request = pendingKeyboardSend else { return }
-            Task { @MainActor in
-                await Task.yield()
-                finishKeyboardSend(request)
-            }
-        }
-        .task(id: pendingKeyboardSend) {
-            guard let request = pendingKeyboardSend else { return }
-            // A hardware keyboard or floating input can finish without hiding the software keyboard.
-            try? await Task.sleep(for: .milliseconds(800))
-            guard !Task.isCancelled else { return }
-            finishKeyboardSend(request)
         }
         .quickLookPreview($attachmentPreview)
         .fullScreenCover(item: $gallery) { selection in
@@ -2555,9 +2540,8 @@ struct Conversation: View {
                                 .frame(width: 44, height: 44)
                         }
                         .accessibilityLabel(AppLanguage.text("发送"))
-                        .disabled(model.sending || loadingMedia || startingRecorder || pendingKeyboardSend != nil ||
-                                  (!composerFocused && pendingMedia == nil &&
-                                   draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
+                        .disabled(model.sending || loadingMedia || startingRecorder ||
+                                  (pendingMedia == nil && draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
                     }
                 }
                 .padding(.horizontal, 10)
@@ -2567,18 +2551,26 @@ struct Conversation: View {
         }
         .navigationTitle(contact?.displayName(fallback: recipient) ?? recipient)
         .navigationBarTitleDisplayMode(.inline)
+        .navigationBarBackButtonHidden(otherUnread > 0)
         .toolbarBackground(.bar, for: .navigationBar)
         .toolbarBackground(.visible, for: .navigationBar)
         .toolbar {
             if otherUnread > 0 {
                 ToolbarItem(placement: .topBarLeading) {
                     Button { dismiss() } label: {
-                        Text(otherUnread.formatted())
-                            .font(.caption.weight(.semibold).monospacedDigit())
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 7)
-                            .frame(minWidth: 20, minHeight: 20)
-                            .background(.red, in: Capsule())
+                        HStack(spacing: 5) {
+                            Image(systemName: "chevron.backward")
+                                .font(.body.weight(.semibold))
+                            Text(otherUnread.formatted())
+                                .font(.caption.weight(.semibold).monospacedDigit())
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 7)
+                                .frame(minWidth: 20, minHeight: 20)
+                                .background(.red, in: Capsule())
+                        }
+                        .padding(.horizontal, 2)
+                        .frame(minHeight: 36)
+                        .contentShape(Rectangle())
                     }
                     .accessibilityLabel(AppLanguage.text("返回"))
                     .accessibilityValue(AppLanguage.text("\(otherUnread) 条未读消息"))
@@ -2796,22 +2788,6 @@ struct Conversation: View {
     }
 
     private func send() {
-        guard pendingKeyboardSend == nil else { return }
-        if composerFocused {
-            pendingKeyboardSend = UUID()
-            composerFocused = false
-        } else {
-            sendCurrentDraft()
-        }
-    }
-
-    private func finishKeyboardSend(_ request: UUID) {
-        guard pendingKeyboardSend == request else { return }
-        pendingKeyboardSend = nil
-        sendCurrentDraft()
-    }
-
-    private func sendCurrentDraft() {
         let original = draft
         let body = original.trimmingCharacters(in: .whitespacesAndNewlines)
         let media = pendingMedia

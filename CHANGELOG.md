@@ -1,5 +1,10 @@
 # 更新日志
 
+## 1.1.054 · 2026-12-12
+
+- Combine the unread count and back arrow into a single conversation button.
+- Keep the keyboard focused when sending from the chat composer.
+
 ## 1.1.053 · 2026-12-12
 
 - Turn in-app message sounds off by default and show the total unread messages from other chats beside the conversation back button.
