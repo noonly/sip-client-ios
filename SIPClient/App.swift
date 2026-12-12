@@ -2269,10 +2269,7 @@ struct Conversation: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.dismiss) private var dismiss
     @State private var draft = ""
-    private enum ComposerFocus: Hashable {
-        case draft, history
-    }
-    @FocusState private var composerFocus: ComposerFocus?
+    @FocusState private var composerFocused: Bool
     @State private var pendingKeyboardSend: UUID?
     @State private var scrollRequest: ConversationScrollRequest?
     @State private var showingEmoji = false
@@ -2348,7 +2345,7 @@ struct Conversation: View {
                                       imageDisplaySize: size, preview: $attachmentPreview, quoteMessage: {
                             guard model.account != nil, let id = row.message.cpimID else { return }
                             draftQuote = ChatQuote(summary: row.message.summary, sourceID: id)
-                            composerFocus = .draft
+                            composerFocused = true
                         }, jumpToQuote: {
                             jumpToOriginal(of: row.message)
                         }, forward: {
@@ -2366,8 +2363,6 @@ struct Conversation: View {
                 }
             }
         }
-        .focusable(interactions: .edit)
-        .focused($composerFocus, equals: .history)
         .overlay(alignment: .bottomTrailing) {
             if showLatestShortcut {
                 Button(action: returnToLatestMessage) {
@@ -2387,14 +2382,19 @@ struct Conversation: View {
             guard !Task.isCancelled else { return }
             quoteHighlight = nil
         }
-        .onChange(of: composerFocus) { old, focus in
-            if focus == .draft && old != .history { returnToLatestMessage() }
+        .onChange(of: composerFocused) { _, focused in
+            if focused && pendingKeyboardSend == nil { returnToLatestMessage() }
         }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidShowNotification)) { _ in
-            if composerFocus == .draft { returnToLatestMessage() }
+            if composerFocused && pendingKeyboardSend == nil { returnToLatestMessage() }
         }
         .task(id: pendingKeyboardSend) {
             guard let request = pendingKeyboardSend else { return }
+            // Give SwiftUI a frame to end editing before requesting the same keyboard again.
+            try? await Task.sleep(for: .milliseconds(30))
+            guard !Task.isCancelled, pendingKeyboardSend == request else { return }
+            if scenePhase == .active { composerFocused = true }
+
             let deadline = ContinuousClock.now + .milliseconds(900)
             var previousDraft = draft
             repeat {
@@ -2527,7 +2527,7 @@ struct Conversation: View {
 
                         HStack(alignment: .bottom, spacing: 0) {
                             TextField(AppLanguage.text("输入消息"), text: $draft, axis: .vertical)
-                                .focused($composerFocus, equals: .draft)
+                                .focused($composerFocused)
                                 .lineLimit(1...5)
                                 .textFieldStyle(.plain)
                                 .padding(.leading, 14)
@@ -2560,7 +2560,7 @@ struct Conversation: View {
                         }
                         .accessibilityLabel(AppLanguage.text("发送"))
                         .disabled(model.sending || loadingMedia || startingRecorder || pendingKeyboardSend != nil ||
-                                  (composerFocus != .draft && pendingMedia == nil &&
+                                  (!composerFocused && pendingMedia == nil &&
                                    draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
                     }
                 }
@@ -2706,7 +2706,7 @@ struct Conversation: View {
             return
         }
         openingCamera = true
-        composerFocus = nil
+        composerFocused = false
         Task {
             defer { openingCamera = false }
             let status = AVCaptureDevice.authorizationStatus(for: .video)
@@ -2743,7 +2743,7 @@ struct Conversation: View {
 
     private func beginRecording() {
         voicePlayback.stop()
-        composerFocus = nil
+        composerFocused = false
         showingEmoji = false
         startingRecorder = true
         recordingTask = Task {
@@ -2802,10 +2802,10 @@ struct Conversation: View {
 
     private func send() {
         guard pendingKeyboardSend == nil else { return }
-        if composerFocus == .draft {
+        if composerFocused {
             // Move focus out of text input so iOS can end dictation before sending.
             pendingKeyboardSend = UUID()
-            composerFocus = .history
+            composerFocused = false
         } else {
             sendCurrentDraft()
         }
@@ -2815,7 +2815,6 @@ struct Conversation: View {
         guard pendingKeyboardSend == request else { return }
         pendingKeyboardSend = nil
         sendCurrentDraft()
-        if scenePhase == .active { composerFocus = .draft }
     }
 
     private func sendCurrentDraft() {

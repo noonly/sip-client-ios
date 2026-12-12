@@ -1,5 +1,9 @@
 # 更新日志
 
+## 1.1.064 · 2026-12-12
+
+- Restore composer focus immediately after ending editing, before waiting for the dictated text and sending.
+
 ## 1.1.063 · 2026-12-12
 
 - Move focus to chat history before sending so system dictation can finish, then restore composer focus.
