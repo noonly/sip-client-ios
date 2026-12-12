@@ -1,5 +1,9 @@
 # 更新日志
 
+## 1.1.058 · 2026-12-12
+
+- Transfer text input focus when sending to give system dictation time to commit without explicitly dismissing the keyboard.
+
 ## 1.1.057 · 2026-12-12
 
 - End keyboard editing before sending so iOS can commit dictation, then restore composer focus.
