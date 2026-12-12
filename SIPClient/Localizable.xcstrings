@@ -1,6 +1,53 @@
 {
   "sourceLanguage" : "zh-Hans",
   "strings" : {
+    "正在加载更早的消息…" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Loading earlier messages…"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "以前のメッセージを読み込み中…"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在載入較早的訊息…"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "이전 메시지를 불러오는 중…"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Đang tải tin nhắn cũ hơn…"
+          }
+        },
+        "my" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ယခင် မက်ဆေ့ချ်များကို ဖွင့်နေသည်…"
+          }
+        },
+        "ne" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "पुराना सन्देशहरू लोड हुँदै छन्…"
+          }
+        }
+      }
+    },
     "服务器配置" : {
       "extractionState" : "manual",
       "localizations" : {

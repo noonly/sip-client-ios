@@ -120,6 +120,26 @@ final class ConversationListController: UIViewController, UICollectionViewDataSo
     private var prefetchTask: Task<Void, Never>?
     private var prefetchIDs: [UUID] = []
     private var wantsOlderPage = false
+    private let olderIndicator = UIActivityIndicatorView(style: .medium)
+    private let olderLabel = UILabel()
+    private lazy var olderStatus: UIStackView = {
+        let status = UIStackView(arrangedSubviews: [olderIndicator, olderLabel])
+        status.alignment = .center
+        status.spacing = 8
+        status.isLayoutMarginsRelativeArrangement = true
+        status.directionalLayoutMargins = .init(top: 6, leading: 10, bottom: 6, trailing: 10)
+        status.backgroundColor = .secondarySystemBackground
+        status.layer.cornerRadius = 12
+        status.isUserInteractionEnabled = false
+        status.isAccessibilityElement = true
+        status.isHidden = true
+        status.translatesAutoresizingMaskIntoConstraints = false
+        olderLabel.font = .preferredFont(forTextStyle: .caption1)
+        olderLabel.adjustsFontForContentSizeCategory = true
+        olderLabel.textColor = .secondaryLabel
+        olderLabel.numberOfLines = 0
+        return status
+    }()
     private var imageSizes: [UUID: CGSize] = [:]
     private var measuredWidth: CGFloat = 0
     private var viewportHeight: CGFloat = 0
@@ -150,6 +170,13 @@ final class ConversationListController: UIViewController, UICollectionViewDataSo
         list.dataSource = self
         list.delegate = self
         list.register(UICollectionViewCell.self, forCellWithReuseIdentifier: "message")
+        list.addSubview(olderStatus)
+        NSLayoutConstraint.activate([
+            olderStatus.topAnchor.constraint(equalTo: list.frameLayoutGuide.topAnchor, constant: 8),
+            olderStatus.centerXAnchor.constraint(equalTo: list.frameLayoutGuide.centerXAnchor),
+            olderStatus.leadingAnchor.constraint(greaterThanOrEqualTo: list.frameLayoutGuide.leadingAnchor, constant: 12),
+            olderStatus.trailingAnchor.constraint(lessThanOrEqualTo: list.frameLayoutGuide.trailingAnchor, constant: -12)
+        ])
         addChild(sizing)
         sizing.didMove(toParent: self)
     }
@@ -297,20 +324,44 @@ final class ConversationListController: UIViewController, UICollectionViewDataSo
         measuredRows[row.id] = row
     }
 
+    private var isNearOlderPage: Bool {
+        let threshold = min(260, max(120, list.bounds.height * 0.4))
+        return list.contentOffset.y <= threshold
+    }
+
+    private func showOlderStatus(_ visible: Bool) {
+        guard visible == olderStatus.isHidden else { return }
+        olderStatus.isHidden = !visible
+        if visible {
+            let title = AppLanguage.text("正在加载更早的消息…")
+            olderLabel.text = title
+            olderStatus.accessibilityLabel = title
+            list.bringSubviewToFront(olderStatus)
+            olderIndicator.startAnimating()
+        } else {
+            olderIndicator.stopAnimating()
+        }
+    }
+
     private func premeasureOlderPage() {
         guard measuredWidth > 0, let first = displayed.first,
-              let index = source.firstIndex(where: { $0.id == first.id }), index > 0 else { return }
+              let index = source.firstIndex(where: { $0.id == first.id }), index > 0 else {
+            wantsOlderPage = false
+            showOlderStatus(false)
+            return
+        }
         let next = source[max(0, index - Self.pageSize)..<index]
         let missing = next.filter { !hasMeasurement(for: $0) }
 
-        if missing.isEmpty {
-            if wantsOlderPage && !isScrolling && list.contentOffset.y <= 80 {
-                wantsOlderPage = false
-                reconcile(loadOlder: true)
-            }
+        if missing.isEmpty, wantsOlderPage, !isScrolling, isNearOlderPage {
+            wantsOlderPage = false
+            showOlderStatus(false)
+            reconcile(loadOlder: true)
             return
         }
 
+        showOlderStatus(wantsOlderPage && isNearOlderPage)
+        guard !missing.isEmpty else { return }
         let ids = next.map(\.id)
         guard ids != prefetchIDs else { return }
         prefetchTask?.cancel()
@@ -318,7 +369,10 @@ final class ConversationListController: UIViewController, UICollectionViewDataSo
         let width = measuredWidth
         prefetchTask = Task { @MainActor [weak self] in
             for (index, row) in missing.reversed().enumerated() {
-                if index.isMultiple(of: 2) { try? await Task.sleep(for: .milliseconds(12)) }
+                if index.isMultiple(of: 2) {
+                    let urgent = self.map { $0.wantsOlderPage && !$0.isScrolling } ?? false
+                    try? await Task.sleep(for: .milliseconds(urgent ? 1 : 12))
+                }
                 guard !Task.isCancelled, let self, self.measuredWidth == width else { return }
                 if !self.hasMeasurement(for: row) { self.measure(row) }
             }
@@ -366,6 +420,13 @@ final class ConversationListController: UIViewController, UICollectionViewDataSo
         followingLatest = false
     }
 
+    func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        guard !updating, isScrolling else { return }
+        let hasOlderRows = !displayed.isEmpty && displayed.count < source.count
+        wantsOlderPage = hasOlderRows && isNearOlderPage
+        showOlderStatus(wantsOlderPage)
+    }
+
     func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
         if !decelerate { scheduleSettledScroll() }
     }
@@ -386,7 +447,7 @@ final class ConversationListController: UIViewController, UICollectionViewDataSo
         if followingLatest {
             DispatchQueue.main.async { [weak self] in self?.reachedLatest?() }
         }
-        wantsOlderPage = list.contentOffset.y <= 80
+        wantsOlderPage = !followingLatest && isNearOlderPage
         reconcile()
     }
 }

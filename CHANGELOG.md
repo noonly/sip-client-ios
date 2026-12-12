@@ -1,5 +1,9 @@
 # 更新日志
 
+## 1.1.067 · 2026-12-12
+
+- Request older chat messages sooner and show a loading indicator while their layout is being prepared.
+
 ## 1.1.066 · 2026-12-12
 
 - Restore the 1.1.062 SwiftUI keyboard handoff after the native input experiment dismissed the keyboard on iPhone.
