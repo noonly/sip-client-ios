@@ -53,7 +53,8 @@ struct ChatAttachment: Codable, Equatable {
         let id = url.lastPathComponent
         guard Self.validID(id) else { return nil }
         let expected = base.appendingPathComponent("files").appendingPathComponent(id)
-        return url.absoluteString == expected.absoluteString ? expected : nil
+        let previous = AttachmentService.previousBase.appendingPathComponent("files").appendingPathComponent(id)
+        return url == expected || url == previous ? expected : nil
     }
 
     fileprivate static func validID(_ id: String) -> Bool {
@@ -78,7 +79,8 @@ struct ChatAttachment: Codable, Equatable {
 @MainActor
 struct AttachmentService {
     nonisolated static let maxSize = ShareInbox.maxBytes
-    nonisolated static let base = URL(string: "https://sip-client-attachments.joey32083.workers.dev/")!
+    nonisolated static let base = URL(string: "https://attach.amazonberry.win/")!
+    nonisolated fileprivate static let previousBase = URL(string: "https://sip-client-attachments.joey32083.workers.dev/")!
 
     let account: SIPAccount
     let session: AccountSession

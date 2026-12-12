@@ -1,5 +1,9 @@
 # 更新日志
 
+## 1.1.036 · 2026-12-12
+
+- Use attach.amazonberry.win for attachments in the app and share extension, including links saved with the previous domain.
+
 ## 1.1.035 · 2026-12-12
 
 - Register VoIP push credentials and let CallKit handle incoming calls while the app reconnects to SIP.
