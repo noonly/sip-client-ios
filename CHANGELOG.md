@@ -1,5 +1,9 @@
 # 更新日志
 
+## 1.1.059 · 2026-12-12
+
+- Wait for UIKit to confirm both ends of the keyboard focus handoff and for the transcript to settle before sending. Retry the handoff once without dismissing the keyboard.
+
 ## 1.1.058 · 2026-12-12
 
 - Transfer text input focus when sending to give system dictation time to commit without explicitly dismissing the keyboard.
