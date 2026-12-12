@@ -1,5 +1,6 @@
 import AVFoundation
 import AVKit
+import Darwin
 import ImageIO
 import Photos
 import PhotosUI
@@ -2298,10 +2299,24 @@ struct Conversation: View {
     @State private var startingRecorder = false
     @StateObject private var recorder = VoiceRecorder()
 
+    private static let stacksBackButton = {
+        #if targetEnvironment(simulator)
+        let model = ProcessInfo.processInfo.environment["SIMULATOR_MODEL_IDENTIFIER"]
+        #else
+        var system = utsname()
+        guard uname(&system) == 0 else { return false }
+        let model = withUnsafeBytes(of: &system.machine) {
+            String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self)
+        }
+        #endif
+        return model == "iPhone19,4"
+    }()
+
     private let emoji = ["😀", "😂", "😊", "😍", "🤔", "😢", "😅", "👍", "👏", "🙏", "❤️", "🎉", "👋", "👌", "🔥", "✅"]
 
     var body: some View {
         let otherUnread = model.history.count(where: { $0.recipient != recipient && $0.isUnread })
+        let backLayout = Self.stacksBackButton ? AnyLayout(VStackLayout(spacing: 2)) : AnyLayout(HStackLayout(spacing: 5))
         let newest = model.history.lazy.filter { $0.recipient == recipient }
         // Give rows stable positions in one lazy stack. Older message views enter as needed.
         let messages = Array(newest.reversed())
@@ -2558,7 +2573,7 @@ struct Conversation: View {
             if otherUnread > 0 {
                 ToolbarItem(placement: .topBarLeading) {
                     Button { dismiss() } label: {
-                        HStack(spacing: 5) {
+                        backLayout {
                             Image(systemName: "chevron.backward")
                                 .font(.body.weight(.semibold))
                             Text(otherUnread.formatted())

@@ -1,5 +1,9 @@
 # 更新日志
 
+## 1.1.055 · 2026-12-12
+
+- Stack the conversation back arrow and unread count vertically on iPhone Duo.
+
 ## 1.1.054 · 2026-12-12
 
 - Combine the unread count and back arrow into a single conversation button.
