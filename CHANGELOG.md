@@ -1,5 +1,9 @@
 # 更新日志
 
+## 1.1.056 · 2026-12-12
+
+- Show the unread count as a separate toolbar button alongside the standard back button.
+
 ## 1.1.055 · 2026-12-12
 
 - Stack the conversation back arrow and unread count vertically on iPhone Duo.

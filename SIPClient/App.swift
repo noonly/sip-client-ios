@@ -1,6 +1,5 @@
 import AVFoundation
 import AVKit
-import Darwin
 import ImageIO
 import Photos
 import PhotosUI
@@ -2299,24 +2298,10 @@ struct Conversation: View {
     @State private var startingRecorder = false
     @StateObject private var recorder = VoiceRecorder()
 
-    private static let stacksBackButton = {
-        #if targetEnvironment(simulator)
-        let model = ProcessInfo.processInfo.environment["SIMULATOR_MODEL_IDENTIFIER"]
-        #else
-        var system = utsname()
-        guard uname(&system) == 0 else { return false }
-        let model = withUnsafeBytes(of: &system.machine) {
-            String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self)
-        }
-        #endif
-        return model == "iPhone19,4"
-    }()
-
     private let emoji = ["😀", "😂", "😊", "😍", "🤔", "😢", "😅", "👍", "👏", "🙏", "❤️", "🎉", "👋", "👌", "🔥", "✅"]
 
     var body: some View {
         let otherUnread = model.history.count(where: { $0.recipient != recipient && $0.isUnread })
-        let backLayout = Self.stacksBackButton ? AnyLayout(VStackLayout(spacing: 2)) : AnyLayout(HStackLayout(spacing: 5))
         let newest = model.history.lazy.filter { $0.recipient == recipient }
         // Give rows stable positions in one lazy stack. Older message views enter as needed.
         let messages = Array(newest.reversed())
@@ -2566,26 +2551,18 @@ struct Conversation: View {
         }
         .navigationTitle(contact?.displayName(fallback: recipient) ?? recipient)
         .navigationBarTitleDisplayMode(.inline)
-        .navigationBarBackButtonHidden(otherUnread > 0)
         .toolbarBackground(.bar, for: .navigationBar)
         .toolbarBackground(.visible, for: .navigationBar)
         .toolbar {
             if otherUnread > 0 {
                 ToolbarItem(placement: .topBarLeading) {
                     Button { dismiss() } label: {
-                        backLayout {
-                            Image(systemName: "chevron.backward")
-                                .font(.body.weight(.semibold))
-                            Text(otherUnread.formatted())
-                                .font(.caption.weight(.semibold).monospacedDigit())
-                                .foregroundStyle(.white)
-                                .padding(.horizontal, 7)
-                                .frame(minWidth: 20, minHeight: 20)
-                                .background(.red, in: Capsule())
-                        }
-                        .padding(.horizontal, 2)
-                        .frame(minHeight: 36)
-                        .contentShape(Rectangle())
+                        Text(otherUnread.formatted())
+                            .font(.caption.weight(.semibold).monospacedDigit())
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 7)
+                            .frame(minWidth: 20, minHeight: 20)
+                            .background(.red, in: Capsule())
                     }
                     .accessibilityLabel(AppLanguage.text("返回"))
                     .accessibilityValue(AppLanguage.text("\(otherUnread) 条未读消息"))
