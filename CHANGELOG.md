@@ -1,5 +1,9 @@
 # 更新日志
 
+## 1.1.057 · 2026-12-12
+
+- End keyboard editing before sending so iOS can commit dictation, then restore composer focus.
+
 ## 1.1.056 · 2026-12-12
 
 - Show the unread count as a separate toolbar button alongside the standard back button.
