@@ -1,5 +1,9 @@
 # 更新日志
 
+## 1.1.049 · 2026-12-12
+
+- Embed the blue background directly in the launch storyboard so the system can render it without resolving a named color.
+
 ## 1.1.048 · 2026-12-12
 
 - Use a dedicated iOS launch storyboard with the same blue background and icon as the in-app loading screen.
