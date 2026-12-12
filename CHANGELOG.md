@@ -1,5 +1,9 @@
 # 更新日志
 
+## 1.1.066 · 2026-12-12
+
+- Restore the 1.1.062 SwiftUI keyboard handoff after the native input experiment dismissed the keyboard on iPhone.
+
 ## 1.1.065 · 2026-12-12
 
 - Transfer first responder directly to an invisible UIKit text view during a send so the keyboard has a continuous input target.
