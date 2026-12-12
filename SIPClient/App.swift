@@ -2163,6 +2163,7 @@ struct Conversation: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var draft = ""
     @FocusState private var composerFocused: Bool
+    @State private var pendingKeyboardSend: UUID?
     @State private var scrollRequest: ConversationScrollRequest?
     @State private var showingEmoji = false
     @State private var importingFile = false
@@ -2278,6 +2279,20 @@ struct Conversation: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidShowNotification)) { _ in
             if composerFocused { returnToLatestMessage() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidHideNotification)) { _ in
+            guard let request = pendingKeyboardSend else { return }
+            Task { @MainActor in
+                await Task.yield()
+                finishKeyboardSend(request)
+            }
+        }
+        .task(id: pendingKeyboardSend) {
+            guard let request = pendingKeyboardSend else { return }
+            // A hardware keyboard or floating input can finish without hiding the software keyboard.
+            try? await Task.sleep(for: .milliseconds(800))
+            guard !Task.isCancelled else { return }
+            finishKeyboardSend(request)
         }
         .quickLookPreview($attachmentPreview)
         .fullScreenCover(item: $gallery) { selection in
@@ -2432,8 +2447,9 @@ struct Conversation: View {
                                 .frame(width: 44, height: 44)
                         }
                         .accessibilityLabel(AppLanguage.text("发送"))
-                        .disabled(model.sending || loadingMedia || startingRecorder ||
-                                  (pendingMedia == nil && draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
+                        .disabled(model.sending || loadingMedia || startingRecorder || pendingKeyboardSend != nil ||
+                                  (!composerFocused && pendingMedia == nil &&
+                                   draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
                     }
                 }
                 .padding(.horizontal, 10)
@@ -2658,10 +2674,27 @@ struct Conversation: View {
     }
 
     private func send() {
+        guard pendingKeyboardSend == nil else { return }
+        if composerFocused {
+            pendingKeyboardSend = UUID()
+            composerFocused = false
+        } else {
+            sendCurrentDraft()
+        }
+    }
+
+    private func finishKeyboardSend(_ request: UUID) {
+        guard pendingKeyboardSend == request else { return }
+        pendingKeyboardSend = nil
+        sendCurrentDraft()
+    }
+
+    private func sendCurrentDraft() {
         let original = draft
         let body = original.trimmingCharacters(in: .whitespacesAndNewlines)
         let media = pendingMedia
         let quote = draftQuote
+        guard media != nil || !body.isEmpty else { return }
         Task {
             if await model.send(to: recipient, text: body, media: media, quote: quote) {
                 if media != nil { pendingMedia = nil }

@@ -1,5 +1,9 @@
 # 更新日志
 
+## 1.1.042 · 2026-12-12
+
+- End keyboard editing before sending a chat draft so system dictation can commit its final text.
+
 ## 1.1.041 · 2026-12-12
 
 - Request photo library access when opening the attachment picker and keep the system picker available if access is denied.
