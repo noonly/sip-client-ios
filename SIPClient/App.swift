@@ -239,6 +239,8 @@ final class PhoneModel: ObservableObject {
     private var publishedMessageDevice: (account: String, token: String, muted: String, sound: String, badge: Int, date: Date)?
     private var updatingMessageDevice = false
     private var retryMessageDevice = false
+    private var attemptedMessageNotificationAuthorization = false
+    private var lastMessageNotificationSettings: String?
     private var loggingOut = false
 
     private var publishedVoIPDevice: (account: String, token: String, date: Date)?
@@ -297,17 +299,20 @@ final class PhoneModel: ObservableObject {
         #if !targetEnvironment(simulator)
         guard let account, AccountSession.supports(account), !loggingOut else { return }
         let center = UNUserNotificationCenter.current()
-        let authorization = await center.notificationSettings().authorizationStatus
-        let enabled: Bool
-        switch authorization {
-        case .notDetermined:
-            enabled = (try? await center.requestAuthorization(options: [.alert, .badge, .sound])) == true
-        case .authorized, .provisional, .ephemeral:
-            enabled = true
-        default:
-            enabled = false
+        var settings = await center.notificationSettings()
+        if NotificationPreferences.needsNotificationAuthorization(settings),
+           !attemptedMessageNotificationAuthorization {
+            attemptedMessageNotificationAuthorization = true
+            _ = try? await center.requestAuthorization(options: [.alert, .badge, .sound])
+            settings = await center.notificationSettings()
         }
-        guard self.account?.identity == account.identity else { return }
+        guard self.account?.identity == account.identity, !loggingOut else { return }
+        let state = "PUSH permissions alert=\(NotificationPreferences.settingName(settings.alertSetting)) sound=\(NotificationPreferences.settingName(settings.soundSetting)) lockScreen=\(NotificationPreferences.settingName(settings.lockScreenSetting))"
+        if state != lastMessageNotificationSettings {
+            lastMessageNotificationSettings = state
+            voice.logActivity(state)
+        }
+        let enabled = [.authorized, .provisional, .ephemeral].contains(settings.authorizationStatus)
         if enabled { UIApplication.shared.registerForRemoteNotifications() }
         await publishMessageDevice(remove: !enabled)
         #endif

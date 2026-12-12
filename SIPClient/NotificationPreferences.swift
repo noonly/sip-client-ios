@@ -40,6 +40,21 @@ enum NotificationPreferences {
     static var ringtone: NotificationTone { tone(ringtoneKey) }
     static var remoteMessageSound: String { tone(messageToneKey).filename ?? "default" }
 
+    static func needsNotificationAuthorization(_ settings: UNNotificationSettings) -> Bool {
+        settings.authorizationStatus == .notDetermined ||
+        (settings.authorizationStatus == .authorized && settings.soundSetting == .notSupported) ||
+        settings.authorizationStatus == .provisional
+    }
+
+    static func settingName(_ setting: UNNotificationSetting) -> String {
+        switch setting {
+        case .enabled: "enabled"
+        case .disabled: "disabled"
+        case .notSupported: "notSupported"
+        @unknown default: "unknown"
+        }
+    }
+
     private static func enabled(_ key: String, fallback: Bool) -> Bool {
         UserDefaults.standard.object(forKey: key) as? Bool ?? fallback
     }
@@ -147,9 +162,11 @@ struct NotificationSettingsPage: View {
         Task {
             let center = UNUserNotificationCenter.current()
             let settings = await center.notificationSettings()
-            if settings.authorizationStatus == .notDetermined {
+            if NotificationPreferences.needsNotificationAuthorization(settings) {
                 _ = try? await center.requestAuthorization(options: [.alert, .sound, .badge])
-            } else if let url = URL(string: UIApplication.openNotificationSettingsURLString) {
+                if settings.authorizationStatus == .notDetermined { return }
+            }
+            if let url = URL(string: UIApplication.openNotificationSettingsURLString) {
                 await UIApplication.shared.open(url)
             }
         }

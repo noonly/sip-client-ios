@@ -1,5 +1,9 @@
 # 更新日志
 
+## 1.1.052 · 2026-12-12
+
+- Request complete notification authorization for installations that are missing sound support and log the system settings used for lock-screen alerts.
+
 ## 1.1.051 · 2026-12-12
 
 - Enable foreground message sound and vibration by default while keeping saved choices.
