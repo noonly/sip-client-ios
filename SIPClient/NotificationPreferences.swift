@@ -37,6 +37,7 @@ enum NotificationPreferences {
 
     static var rings: Bool { enabled(ringKey, fallback: true) }
     static var ringtone: NotificationTone { tone(ringtoneKey) }
+    static var remoteMessageSound: String { tone(messageToneKey).filename ?? "default" }
 
     private static func enabled(_ key: String, fallback: Bool) -> Bool {
         UserDefaults.standard.object(forKey: key) as? Bool ?? fallback
@@ -61,6 +62,15 @@ enum NotificationPreferences {
 
     static func conversationMutedKey(account: SIPAccount, recipient: String) -> String {
         "conversation-muted.\(account.user)@\(account.host.lowercased()):\(account.port)/\(recipient)"
+    }
+
+    static func mutedSenders(account: SIPAccount) -> String {
+        let prefix = conversationMutedKey(account: account, recipient: "")
+        return UserDefaults.standard.dictionaryRepresentation().compactMap { key, value -> String? in
+            guard key.hasPrefix(prefix), value as? Bool == true else { return nil }
+            let recipient = String(key.dropFirst(prefix.count))
+            return SIPAccount.validUser(recipient) ? recipient : nil
+        }.sorted().joined(separator: ",")
     }
 
     static func conversationIsMuted(account: SIPAccount, recipient: String) -> Bool {
@@ -93,6 +103,7 @@ enum NotificationPreferences {
 }
 
 struct NotificationSettingsPage: View {
+    let messageToneChanged: () -> Void
     @AppStorage(NotificationPreferences.ringKey) private var rings = true
     @AppStorage(NotificationPreferences.ringtoneKey) private var ringtone = NotificationTone.system
     @AppStorage(NotificationPreferences.messageToneKey) private var messageTone = NotificationTone.system
@@ -119,7 +130,10 @@ struct NotificationSettingsPage: View {
         .onChange(of: ringtone) { _, tone in
             if rings, tone != .system { NotificationPreferences.play(tone) }
         }
-        .onChange(of: messageTone) { _, tone in NotificationPreferences.play(tone) }
+        .onChange(of: messageTone) { _, tone in
+            NotificationPreferences.play(tone)
+            messageToneChanged()
+        }
     }
 
     private var tones: some View {

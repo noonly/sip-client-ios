@@ -1,5 +1,9 @@
 # 更新日志
 
+## 1.1.037 · 2026-12-12
+
+- Register regular APNs notifications for new messages and open the sender’s conversation when a notification is tapped.
+
 ## 1.1.036 · 2026-12-12
 
 - Use attach.amazonberry.win for attachments in the app and share extension, including links saved with the previous domain.

@@ -12,6 +12,7 @@ import UserNotifications
 
 @main
 struct ExtensionApp: App {
+    @UIApplicationDelegateAdaptor(MessagePushDelegate.self) private var messagePush
     @StateObject private var model = PhoneModel()
     @AppStorage(AppLanguage.storageKey) private var language = AppLanguage.system
     @State private var tab = Page.messages
@@ -47,6 +48,7 @@ struct ExtensionApp: App {
                     model.publishPhotoShareSession()
                     await model.restoreLogin()
                     await model.publishVoIPDevice()
+                    await model.registerMessageNotifications()
                     model.reloadSharedHistory()
                     model.importSharedSends()
                     model.restoreReceiptListeners()
@@ -55,6 +57,13 @@ struct ExtensionApp: App {
                 } else {
                     model.publishPhotoShareSession()
                 }
+            }
+            .onReceive(messagePush.$token) { token in
+                model.messagePushToken = token
+                if token != nil { Task { await model.publishMessageDevice() } }
+            }
+            .onReceive(messagePush.$destination.compactMap { $0 }) { destination in
+                model.messagePushDestination = destination
             }
             .onChange(of: model.account?.identity) { _, _ in
                 model.publishPhotoShareSession()
@@ -85,6 +94,43 @@ struct ExtensionApp: App {
               let photos = try? ShareInbox.pending(), !photos.isEmpty else { return }
         importedPhotos = photos
         showingImportedPhotos = true
+    }
+}
+
+private struct MessagePushDestination: Equatable {
+    let id = UUID()
+    let recipient: String
+    let sender: String
+}
+
+@MainActor
+private final class MessagePushDelegate: NSObject, UIApplicationDelegate, @preconcurrency UNUserNotificationCenterDelegate {
+    @Published private(set) var token: String?
+    @Published private(set) var destination: MessagePushDestination?
+
+    func application(_ application: UIApplication,
+                     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+        UNUserNotificationCenter.current().delegate = self
+        return true
+    }
+
+    func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
+        token = deviceToken.map { String(format: "%02x", $0) }.joined()
+    }
+
+    func userNotificationCenter(_ center: UNUserNotificationCenter,
+                                willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
+        // Foreground SIP delivery already handles in-app sound and vibration.
+        notification.request.trigger is UNPushNotificationTrigger ? [] : [.banner, .sound]
+    }
+
+    func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
+        guard response.actionIdentifier == UNNotificationDefaultActionIdentifier,
+              response.notification.request.trigger is UNPushNotificationTrigger,
+              let sender = response.notification.request.content.userInfo["sender"] as? String,
+              let recipient = response.notification.request.content.userInfo["recipient"] as? String,
+              SIPAccount.validUser(sender), SIPAccount.validUser(recipient) else { return }
+        destination = MessagePushDestination(recipient: recipient, sender: sender)
     }
 }
 
@@ -160,6 +206,13 @@ final class PhoneModel: ObservableObject {
     }
     @Published var error: String?
     private var voipPush: VoIPPushRegistry?
+    fileprivate var messagePushToken: String?
+    @Published fileprivate var messagePushDestination: MessagePushDestination?
+    private var publishedMessageDevice: (account: String, token: String, muted: String, sound: String, date: Date)?
+    private var updatingMessageDevice = false
+    private var retryMessageDevice = false
+    private var loggingOut = false
+
     private var publishedVoIPDevice: (account: String, token: String, date: Date)?
     let accountSession = AccountSession()
     private let photoShareSession = ShareInbox.attachmentSession()
@@ -209,6 +262,69 @@ final class PhoneModel: ObservableObject {
             self.error = error.localizedDescription
             if persistedHistoryKey == key { return history }
             return legacy
+        }
+    }
+
+    func registerMessageNotifications() async {
+        #if !targetEnvironment(simulator)
+        guard let account, AccountSession.supports(account), !loggingOut else { return }
+        let center = UNUserNotificationCenter.current()
+        let authorization = await center.notificationSettings().authorizationStatus
+        let enabled: Bool
+        switch authorization {
+        case .notDetermined:
+            enabled = (try? await center.requestAuthorization(options: [.alert, .badge, .sound])) == true
+        case .authorized, .provisional, .ephemeral:
+            enabled = true
+        default:
+            enabled = false
+        }
+        guard self.account?.identity == account.identity else { return }
+        if enabled { UIApplication.shared.registerForRemoteNotifications() }
+        await publishMessageDevice(remove: !enabled)
+        #endif
+    }
+
+    func publishMessageDevice(remove: Bool = false) async {
+        guard let account, AccountSession.supports(account), let token = messagePushToken,
+              let environment = Bundle.main.object(forInfoDictionaryKey: "VoIPPushEnvironment") as? String,
+              ["sandbox", "production"].contains(environment) else { return }
+        if remove {
+            while updatingMessageDevice && !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(50))
+            }
+            guard !Task.isCancelled, self.account?.identity == account.identity else { return }
+        } else if updatingMessageDevice {
+            retryMessageDevice = true
+            return
+        }
+        if !remove {
+            guard !loggingOut else { return }
+            let settings = await UNUserNotificationCenter.current().notificationSettings()
+            guard [.authorized, .provisional, .ephemeral].contains(settings.authorizationStatus),
+                  self.account?.identity == account.identity, !loggingOut else { return }
+            if updatingMessageDevice { retryMessageDevice = true; return }
+        }
+        let muted = NotificationPreferences.mutedSenders(account: account)
+        let sound = NotificationPreferences.remoteMessageSound
+        if !remove, let sent = publishedMessageDevice, sent.account == account.identity,
+           sent.token == token, sent.muted == muted, sent.sound == sound, Date.now.timeIntervalSince(sent.date) < 3600 { return }
+        updatingMessageDevice = true
+        defer {
+            updatingMessageDevice = false
+            if retryMessageDevice, !loggingOut {
+                retryMessageDevice = false
+                Task { await publishMessageDevice() }
+            }
+        }
+        do {
+            try await accountSession.updateVoIPDevice(account, token: token, environment: environment,
+                                                     remove: remove, mutedSenders: muted, sound: sound)
+            guard self.account?.identity == account.identity else { return }
+            publishedMessageDevice = remove ? nil : (account.identity, token, muted, sound, .now)
+            voice.logActivity("PUSH message device=\(remove ? "removed" : "registered")")
+        } catch {
+            voice.logActivity("PUSH message device update failed")
         }
     }
 
@@ -304,7 +420,10 @@ final class PhoneModel: ObservableObject {
             }
             restoreReceiptListeners()
             flushReceipts()
-            Task { await publishVoIPDevice() }
+            Task {
+                await publishVoIPDevice()
+                await registerMessageNotifications()
+            }
             return true
         } catch {
             transport.onMessage = nil
@@ -827,6 +946,11 @@ final class PhoneModel: ObservableObject {
 
     func logout() async {
         guard signedIn, !sending, !connecting else { return }
+        loggingOut = true
+        defer { loggingOut = false }
+        retryMessageDevice = false
+        await publishMessageDevice(remove: true)
+        messagePushDestination = nil
         if let token = voipPush?.token { await publishVoIPDevice(removing: token) }
         RememberedSIPLogin.clear()
         await photoShareSession?.end(account)
@@ -1207,7 +1331,7 @@ private struct Dashboard: View {
                     Section {
                         LanguagePicker(language: $language)
                         NavigationLink(AppLanguage.text("通知")) {
-                            NotificationSettingsPage()
+                            NotificationSettingsPage { Task { await model.publishMessageDevice() } }
                         }
                         NavigationLink(AppLanguage.text("自动回复")) {
                             AutoReplySettingsPage()
@@ -1270,6 +1394,12 @@ private struct Dashboard: View {
                 .navigationBarTitleDisplayMode(.inline)
             }
             .interactiveDismissDisabled()
+        }
+        .onChange(of: model.messagePushDestination, initial: true) { _, destination in
+            guard let destination,
+                  destination.recipient == (model.account?.user ?? model.rememberedLogin?.user) else { return }
+            openConversation(destination.sender)
+            model.messagePushDestination = nil
         }
         .sipError(model)
     }
@@ -2584,7 +2714,7 @@ private struct ConversationSettingsPage: View {
                 if let account = model.account {
                     ConversationReminderToggle(key: NotificationPreferences.conversationMutedKey(
                         account: account, recipient: recipient
-                    ))
+                    )) { Task { await model.publishMessageDevice() } }
                 }
             }
             Section {
@@ -2621,13 +2751,15 @@ private struct ConversationSettingsPage: View {
 
 private struct ConversationReminderToggle: View {
     @AppStorage private var muted: Bool
+    let changed: () -> Void
 
-    init(key: String) {
+    init(key: String, changed: @escaping () -> Void) {
         _muted = AppStorage(wrappedValue: false, key)
+        self.changed = changed
     }
 
     var body: some View {
-        Toggle(isOn: Binding(get: { !muted }, set: { muted = !$0 })) {
+        Toggle(isOn: Binding(get: { !muted }, set: { muted = !$0; changed() })) {
             Label(AppLanguage.text("消息提醒"), systemImage: "bell")
         }
     }
