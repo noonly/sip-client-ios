@@ -1,5 +1,9 @@
 # 更新日志
 
+## 1.1.065 · 2026-12-12
+
+- Transfer first responder directly to an invisible UIKit text view during a send so the keyboard has a continuous input target.
+
 ## 1.1.064 · 2026-12-12
 
 - Restore composer focus immediately after ending editing, before waiting for the dictated text and sending.

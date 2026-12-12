@@ -2270,6 +2270,7 @@ struct Conversation: View {
     @Environment(\.dismiss) private var dismiss
     @State private var draft = ""
     @FocusState private var composerFocused: Bool
+    @StateObject private var keyboardHandoff = ComposerKeyboardHandoff()
     @State private var pendingKeyboardSend: UUID?
     @State private var scrollRequest: ConversationScrollRequest?
     @State private var showingEmoji = false
@@ -2390,11 +2391,6 @@ struct Conversation: View {
         }
         .task(id: pendingKeyboardSend) {
             guard let request = pendingKeyboardSend else { return }
-            // Give SwiftUI a frame to end editing before requesting the same keyboard again.
-            try? await Task.sleep(for: .milliseconds(30))
-            guard !Task.isCancelled, pendingKeyboardSend == request else { return }
-            if scenePhase == .active { composerFocused = true }
-
             let deadline = ContinuousClock.now + .milliseconds(900)
             var previousDraft = draft
             repeat {
@@ -2533,7 +2529,14 @@ struct Conversation: View {
                                 .padding(.leading, 14)
                                 .padding(.vertical, 12)
                                 .frame(maxWidth: .infinity, minHeight: 48)
-
+                                .overlay(alignment: .leading) {
+                                    ComposerKeyboardTarget(handoff: keyboardHandoff, draft: $draft)
+                                        .frame(width: 1, height: 1)
+                                        .clipped()
+                                        .opacity(0.01)
+                                        .allowsHitTesting(false)
+                                        .accessibilityHidden(true)
+                                }
 
                             Button(action: beginRecording) {
                                 Image(systemName: "mic")
@@ -2803,7 +2806,8 @@ struct Conversation: View {
     private func send() {
         guard pendingKeyboardSend == nil else { return }
         if composerFocused {
-            // Move focus out of text input so iOS can end dictation before sending.
+            // Transfer first responder directly so there is always a keyboard input target.
+            guard keyboardHandoff.takeFocus(with: draft) else { return }
             pendingKeyboardSend = UUID()
             composerFocused = false
         } else {
@@ -2815,6 +2819,9 @@ struct Conversation: View {
         guard pendingKeyboardSend == request else { return }
         pendingKeyboardSend = nil
         sendCurrentDraft()
+        if scenePhase == .active && keyboardHandoff.input.isFirstResponder {
+            composerFocused = true
+        }
     }
 
     private func sendCurrentDraft() {
@@ -2833,6 +2840,40 @@ struct Conversation: View {
                 }
             }
         }
+    }
+}
+
+@MainActor
+private final class ComposerKeyboardHandoff: NSObject, ObservableObject, UITextViewDelegate {
+    lazy var input: UITextView = {
+        let view = UITextView()
+        view.delegate = self
+        view.isAccessibilityElement = false
+        view.backgroundColor = .clear
+        return view
+    }()
+    var draft: Binding<String>?
+
+    func takeFocus(with text: String) -> Bool {
+        guard input.window?.isKeyWindow == true else { return false }
+        input.text = text
+        input.selectedRange = NSRange(location: text.utf16.count, length: 0)
+        return input.becomeFirstResponder()
+    }
+
+    func textViewDidChange(_ textView: UITextView) {
+        if textView.isFirstResponder { draft?.wrappedValue = textView.text ?? "" }
+    }
+}
+
+private struct ComposerKeyboardTarget: UIViewRepresentable {
+    let handoff: ComposerKeyboardHandoff
+    @Binding var draft: String
+
+    func makeUIView(context: Context) -> UITextView { handoff.input }
+
+    func updateUIView(_ view: UITextView, context: Context) {
+        handoff.draft = $draft
     }
 }
 
