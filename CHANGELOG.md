@@ -1,5 +1,9 @@
 # 更新日志
 
+## 1.1.061 · 2026-12-12
+
+- Use a numeric input during the temporary focus handoff to interrupt keyboard dictation while keeping a keyboard visible.
+
 ## 1.1.060 · 2026-12-12
 
 - Restore the 1.1.058 send flow after the keyboard editing confirmation introduced in 1.1.059 prevented sending.

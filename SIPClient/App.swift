@@ -2393,10 +2393,10 @@ struct Conversation: View {
         }
         .task(id: pendingKeyboardSend) {
             guard let request = pendingKeyboardSend else { return }
-            let deadline = ContinuousClock.now + .milliseconds(750)
+            let deadline = ContinuousClock.now + .milliseconds(900)
             var previousDraft = draft
             repeat {
-                try? await Task.sleep(for: .milliseconds(150))
+                try? await Task.sleep(for: .milliseconds(250))
                 guard !Task.isCancelled else { return }
                 if draft == previousDraft { break }
                 previousDraft = draft
@@ -2532,7 +2532,9 @@ struct Conversation: View {
                                 .padding(.vertical, 12)
                                 .frame(maxWidth: .infinity, minHeight: 48)
                                 .overlay(alignment: .leading) {
+                                    // The numeric keyboard does not offer dictation while this field has focus.
                                     TextField("", text: $draft, axis: .vertical)
+                                        .keyboardType(.asciiCapableNumberPad)
                                         .focused($composerFocus, equals: .keyboardHandoff)
                                         .frame(width: 1, height: 1)
                                         .clipped()
