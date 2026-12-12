@@ -325,3 +325,49 @@ enum ShareInbox {
         if try manager.contentsOfDirectory(atPath: batch.path).isEmpty { try manager.removeItem(at: batch) }
     }
 }
+
+struct ServerConfiguration: Codable {
+    static let defaultSIPHost = "tt.amazonberry.win"
+    static let defaultSIPPort: UInt16 = 5060
+    static let defaultMediaURL = URL(string: "https://attach.amazonberry.win/")!
+    static let defaultLogsURL = URL(string: "https://logs.amazonberry.win/diagnostics")!
+
+    var sipHost = Self.defaultSIPHost
+    var sipPort = Self.defaultSIPPort
+    var imageURL = Self.defaultMediaURL
+    var attachmentURL = Self.defaultMediaURL
+    var logsURL = Self.defaultLogsURL
+
+    private static var defaults: UserDefaults { UserDefaults(suiteName: ShareInbox.group) ?? .standard }
+    private static let storageKey = "serverConfiguration"
+
+    static func load() -> Self? {
+        guard let data = defaults.data(forKey: storageKey) else { return nil }
+        return try? JSONDecoder().decode(Self.self, from: data)
+    }
+
+    func save() {
+        guard let data = try? JSONEncoder().encode(self) else { return }
+        Self.defaults.set(data, forKey: Self.storageKey)
+    }
+
+    static func validSIPHost(_ host: String) -> Bool {
+        host.range(of: #"^[A-Za-z0-9.-]{1,253}$"#, options: .regularExpression) != nil
+    }
+
+    static func httpsURL(_ input: String, logs: Bool = false) -> URL? {
+        let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard var components = URLComponents(string: text),
+              components.scheme?.lowercased() == "https",
+              let host = components.host, !host.isEmpty,
+              components.user == nil, components.password == nil,
+              components.query == nil, components.fragment == nil,
+              components.port.map({ (1...65535).contains($0) }) ?? true else { return nil }
+        components.scheme = "https"
+        components.host = host.lowercased()
+        if components.path.isEmpty || components.path == "/" {
+            components.path = logs ? "/diagnostics" : "/"
+        }
+        return components.url
+    }
+}

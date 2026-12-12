@@ -1,5 +1,10 @@
 # 更新日志
 
+## 1.1.044 · 2026-12-12
+
+- Leave the extension blank for new sign-ins and move SIP, image, attachment, and diagnostic endpoints to a server configuration sheet.
+- Share media endpoint preferences with the system share extension.
+
 ## 1.1.043 · 2026-12-12
 
 - Submit diagnostic logs through logs.amazonberry.win.

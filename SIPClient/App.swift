@@ -1018,8 +1018,8 @@ private struct LanguagePicker: View {
 struct Login: View {
     @ObservedObject var model: PhoneModel
     @Binding var language: AppLanguage
-    @State private var host: String
-    @State private var port: String
+    @State private var configuration: ServerConfiguration
+    @State private var configuring = false
     @State private var user: String
     @State private var password = ""
 
@@ -1027,20 +1027,22 @@ struct Login: View {
         self.model = model
         _language = language
         let saved = RememberedSIPLogin.load()
-        _host = State(initialValue: saved?.host ?? "tt.amazonberry.win")
-        _port = State(initialValue: saved.map { String($0.port) } ?? "5060")
-        _user = State(initialValue: saved?.user ?? "1006")
+        var configuration = ServerConfiguration()
+        if let saved {
+            configuration.sipHost = saved.host
+            configuration.sipPort = saved.port
+        }
+        _configuration = State(initialValue: ServerConfiguration.load() ?? configuration)
+        _user = State(initialValue: saved?.user ?? "")
     }
 
     private var credentialKey: String {
-        guard let port = UInt16(port) else { return "" }
-        return RememberedSIPLogin(host: host, port: port, user: user).credentialKey
+        guard SIPAccount.validUser(user) else { return "" }
+        return RememberedSIPLogin(host: configuration.sipHost, port: configuration.sipPort, user: user).credentialKey
     }
 
     private var valid: Bool {
-        SIPAccount.validUser(user) && !password.isEmpty &&
-        (UInt16(port) ?? 0) > 0 &&
-        host.range(of: #"^[A-Za-z0-9.-]{1,253}$"#, options: .regularExpression) != nil
+        !credentialKey.isEmpty && !password.isEmpty
     }
 
     var body: some View {
@@ -1076,20 +1078,6 @@ struct Login: View {
                             .textContentType(.password)
                     }
                 }
-                Section(AppLanguage.text("服务器")) {
-                    VStack(alignment: .leading, spacing: 5) {
-                        Text(AppLanguage.text("域名")).font(.subheadline).foregroundStyle(.secondary)
-                        TextField(AppLanguage.text("域名"), text: $host)
-                            .keyboardType(.URL)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                    }
-                    VStack(alignment: .leading, spacing: 5) {
-                        Text(AppLanguage.text("UDP 端口")).font(.subheadline).foregroundStyle(.secondary)
-                        TextField(AppLanguage.text("UDP 端口"), text: $port)
-                            .keyboardType(.numberPad)
-                    }
-                }
                 Section {
                     Button(action: signIn) {
                         HStack(spacing: 10) {
@@ -1106,6 +1094,12 @@ struct Login: View {
                     .listRowBackground(Color.clear)
                 }
                 Section {
+                    Button {
+                        configuring = true
+                    } label: {
+                        Label(AppLanguage.text("服务器配置"), systemImage: "gearshape")
+                    }
+                    .disabled(model.connecting)
                     LanguagePicker(language: $language)
                         .disabled(model.connecting)
                 }
@@ -1114,6 +1108,12 @@ struct Login: View {
             .frame(maxWidth: .infinity)
             .background(Color(uiColor: .systemGroupedBackground))
             .toolbar(.hidden, for: .navigationBar)
+            .sheet(isPresented: $configuring) {
+                ServerConfigurationView(configuration: configuration) { updated in
+                    configuration = updated
+                    updated.save()
+                }
+            }
             .task(id: credentialKey) {
                 #if DEBUG
                 if credentialKey == "1006@tt.amazonberry.win:5060",
@@ -1126,15 +1126,16 @@ struct Login: View {
                     }
                 }
                 #endif
-                password = SavedSIPPassword.load(for: credentialKey) ?? ""
+                password = credentialKey.isEmpty ? "" : SavedSIPPassword.load(for: credentialKey) ?? ""
             }
             .sipError(model)
         }
     }
 
     private func signIn() {
-        guard let serverPort = UInt16(port), valid else { return }
-        let credentials = SIPAccount(host: host, port: serverPort, user: user, password: password)
+        guard valid else { return }
+        let credentials = SIPAccount(host: configuration.sipHost, port: configuration.sipPort,
+                                     user: user, password: password)
         Task {
             if await model.login(host: credentials.host, port: credentials.port,
                                  user: credentials.user, password: credentials.password) {
@@ -1143,6 +1144,77 @@ struct Login: View {
         }
     }
 }
+
+private struct ServerConfigurationView: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var host: String
+    @State private var port: String
+    @State private var images: String
+    @State private var attachments: String
+    @State private var logs: String
+    let onSave: (ServerConfiguration) -> Void
+
+    init(configuration: ServerConfiguration, onSave: @escaping (ServerConfiguration) -> Void) {
+        _host = State(initialValue: configuration.sipHost)
+        _port = State(initialValue: String(configuration.sipPort))
+        _images = State(initialValue: configuration.imageURL.absoluteString)
+        _attachments = State(initialValue: configuration.attachmentURL.absoluteString)
+        _logs = State(initialValue: configuration.logsURL.absoluteString)
+        self.onSave = onSave
+    }
+
+    private var validated: ServerConfiguration? {
+        let host = host.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard ServerConfiguration.validSIPHost(host), let port = UInt16(port), port > 0,
+              let imageURL = ServerConfiguration.httpsURL(images),
+              let attachmentURL = ServerConfiguration.httpsURL(attachments),
+              let logsURL = ServerConfiguration.httpsURL(logs, logs: true) else { return nil }
+        return ServerConfiguration(sipHost: host, sipPort: port, imageURL: imageURL,
+                                   attachmentURL: attachmentURL, logsURL: logsURL)
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section(AppLanguage.text("SIP 服务器")) {
+                    field("域名", text: $host)
+                    field("UDP 端口", text: $port, keyboard: .numberPad)
+                }
+                Section {
+                    field("图片服务器地址", text: $images)
+                    field("附件服务器地址", text: $attachments)
+                    field("日志提交地址", text: $logs)
+                }
+            }
+            .navigationTitle(AppLanguage.text("服务器配置"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(AppLanguage.text("取消")) { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(AppLanguage.text("保存")) {
+                        guard let validated else { return }
+                        onSave(validated)
+                        dismiss()
+                    }
+                    .disabled(validated == nil)
+                }
+            }
+        }
+    }
+
+    private func field(_ title: String.LocalizationValue, text: Binding<String>, keyboard: UIKeyboardType = .URL) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text(AppLanguage.text(title)).font(.subheadline).foregroundStyle(.secondary)
+            TextField(AppLanguage.text(title), text: text)
+                .keyboardType(keyboard)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+        }
+    }
+}
+
 
 private enum Page: Hashable { case contacts, phone, messages, settings }
 

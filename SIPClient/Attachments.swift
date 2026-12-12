@@ -54,7 +54,7 @@ struct ChatAttachment: Codable, Equatable {
         guard Self.validID(id) else { return nil }
         let expected = base.appendingPathComponent("files").appendingPathComponent(id)
         let previous = AttachmentService.previousBase.appendingPathComponent("files").appendingPathComponent(id)
-        return url == expected || url == previous ? expected : nil
+        return url == expected || (base == ServerConfiguration.defaultMediaURL && url == previous) ? expected : nil
     }
 
     fileprivate static func validID(_ id: String) -> Bool {
@@ -66,7 +66,7 @@ struct ChatAttachment: Codable, Equatable {
               let data = Data(base64Encoded: String(text.dropFirst(prefix.count))) else { return nil }
         if let wire = try? JSONDecoder().decode(Wire.self, from: data), validID(wire.id) {
             return Self(kind: wire.kind, name: String(wire.name.prefix(55)),
-                        url: AttachmentService.base.appendingPathComponent("files").appendingPathComponent(wire.id),
+                        url: AttachmentService.base(for: wire.kind).appendingPathComponent("files").appendingPathComponent(wire.id),
                         duration: wire.duration.flatMap { $0.isFinite && $0 > 0 && $0 <= 86400 ? $0 : nil },
                         sentAtUnix: wire.sentAtUnix.flatMap {
                             $0.isFinite && $0 > 0 && $0 <= Date.now.timeIntervalSince1970 + 300 ? $0 : nil
@@ -79,7 +79,10 @@ struct ChatAttachment: Codable, Equatable {
 @MainActor
 struct AttachmentService {
     nonisolated static let maxSize = ShareInbox.maxBytes
-    nonisolated static let base = URL(string: "https://attach.amazonberry.win/")!
+    nonisolated static func base(for kind: MediaKind) -> URL {
+        let configuration = ServerConfiguration.load() ?? ServerConfiguration()
+        return kind == .image ? configuration.imageURL : configuration.attachmentURL
+    }
     nonisolated fileprivate static let previousBase = URL(string: "https://sip-client-attachments.joey32083.workers.dev/")!
 
     let account: SIPAccount
@@ -106,8 +109,9 @@ struct AttachmentService {
     private func upload(_ data: Data, name: String, kind: MediaKind, route: String,
                         header: (name: String, value: String), retainLocalCopy: Bool) async throws -> ChatAttachment {
         guard !data.isEmpty, data.count <= Self.maxSize else { throw AttachmentError.size }
+        let base = Self.base(for: kind)
         let (result, status) = try await session.authorized(account) { token in
-            var request = URLRequest(url: Self.base.appendingPathComponent(route), timeoutInterval: 45)
+            var request = URLRequest(url: base.appendingPathComponent(route), timeoutInterval: 45)
             request.httpMethod = "POST"
             request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
             request.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
@@ -122,9 +126,9 @@ struct AttachmentService {
         guard status == 201, let id = String(data: result, encoding: .utf8),
               ChatAttachment.validID(id) else { throw AttachmentError.upload }
         if !retainLocalCopy {
-            return ChatAttachment(kind: kind, name: name, url: Self.base.appendingPathComponent("files").appendingPathComponent(id))
+            return ChatAttachment(kind: kind, name: name, url: base.appendingPathComponent("files").appendingPathComponent(id))
         }
-        return try saveOutgoing(id: id, name: name, kind: kind, data: data)
+        return try saveOutgoing(id: id, name: name, kind: kind, base: base, data: data)
     }
 
     func uploadVideo(_ file: URL, name: String, recipient: String,
@@ -136,7 +140,8 @@ struct AttachmentService {
             return try await upload(Data(contentsOf: file), name: name, kind: .file, recipient: recipient, retainLocalCopy: retainLocalCopy)
         }
 
-        let root = Self.base.appendingPathComponent("upload").appendingPathComponent("video")
+        let base = Self.base(for: .file)
+        let root = base.appendingPathComponent("upload").appendingPathComponent("video")
         let fileHandle = try FileHandle(forReadingFrom: file)
         defer { try? fileHandle.close() }
         let id = try await videoRequest(root, method: "POST", headers: [
@@ -163,9 +168,9 @@ struct AttachmentService {
             throw error
         }
         if !retainLocalCopy {
-            return ChatAttachment(kind: .file, name: name, url: Self.base.appendingPathComponent("files").appendingPathComponent(id))
+            return ChatAttachment(kind: .file, name: name, url: base.appendingPathComponent("files").appendingPathComponent(id))
         }
-        return try saveOutgoing(id: id, name: name, kind: .file, file: file)
+        return try saveOutgoing(id: id, name: name, kind: .file, base: base, file: file)
     }
 
     private func videoRequest(_ url: URL, method: String, headers: [String: String] = [:],
@@ -188,7 +193,7 @@ struct AttachmentService {
         return text
     }
 
-    private func saveOutgoing(id: String, name: String, kind: MediaKind,
+    private func saveOutgoing(id: String, name: String, kind: MediaKind, base: URL,
                               data: Data = Data(), file: URL? = nil) throws -> ChatAttachment {
         let filename = (name as NSString).lastPathComponent
         let safeName: String
@@ -201,7 +206,7 @@ struct AttachmentService {
         }
         let duration = kind == .voice ? try? AVAudioPlayer(data: data).duration : nil
         let attachment = ChatAttachment(kind: kind, name: safeName,
-                                        url: Self.base.appendingPathComponent("files").appendingPathComponent(id),
+                                        url: base.appendingPathComponent("files").appendingPathComponent(id),
                                         duration: duration)
         let destination = try localFile(attachment, outgoing: true)
         try FileManager.default.createDirectory(at: destination.deletingLastPathComponent(),
@@ -228,14 +233,15 @@ struct AttachmentService {
     }
 
     private func localFile(_ attachment: ChatAttachment, outgoing: Bool, legacy: Bool) throws -> URL {
-        guard let remote = attachment.fileAt(Self.base) else { throw AttachmentError.download }
+        let id = attachment.url.lastPathComponent
+        guard ChatAttachment.validID(id) else { throw AttachmentError.download }
         let identity = "\(account.user)@\(account.host.lowercased()):\(account.port)"
         let accountKey = SHA256.hash(data: Data(identity.utf8)).map { String(format: "%02x", $0) }.joined()
         let root = try (outgoing ? outgoingRoot : nil)
             ?? FileManager.default.url(for: legacy ? .cachesDirectory : .applicationSupportDirectory,
                                        in: .userDomainMask, appropriateFor: nil, create: true)
         let folder = root.appendingPathComponent(outgoing || legacy ? "SIPAttachments" : "SIPReceivedAttachments").appendingPathComponent(accountKey)
-            .appendingPathComponent(remote.lastPathComponent)
+            .appendingPathComponent(id)
         let name = (attachment.name as NSString).lastPathComponent
         let safeName = name.isEmpty || name == "." || name == ".." || name.utf8.count > 240 ? "attachment" : name
         return folder.appendingPathComponent(safeName)
@@ -274,7 +280,7 @@ struct AttachmentService {
     }
 
     private func download(_ attachment: ChatAttachment, destination: URL) async throws {
-        guard let url = attachment.fileAt(Self.base) else { throw AttachmentError.download }
+        guard let url = attachment.fileAt(Self.base(for: attachment.kind)) else { throw AttachmentError.download }
         let (source, status) = try await session.authorized(account) { token in
             var request = URLRequest(url: url, timeoutInterval: attachment.isVideo ? 120 : 30)
             request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")

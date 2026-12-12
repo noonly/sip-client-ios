@@ -165,9 +165,6 @@ final class AccountSession {
     }
 
     private static let auth = URL(string: "https://auth.amazonberry.win/auth/token/")!
-    #if !PHOTO_SHARE_EXTENSION
-    private static let upload = URL(string: "https://logs.amazonberry.win/diagnostics")!
-    #endif
     private var access: (key: String, token: String, expiry: Date)?
     private var generation = UUID()
     private var pendingToken: Task<String, Error>?
@@ -355,7 +352,8 @@ final class AccountSession {
 
     #if !PHOTO_SHARE_EXTENSION
     private func upload(_ report: DiagnosticReport, token: String) async throws -> (Data, Int) {
-        var request = URLRequest(url: Self.upload, timeoutInterval: 30)
+        let url = ServerConfiguration.load()?.logsURL ?? ServerConfiguration.defaultLogsURL
+        var request = URLRequest(url: url, timeoutInterval: 30)
         request.httpMethod = "POST"
         request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
         request.setValue("text/plain; charset=utf-8", forHTTPHeaderField: "Content-Type")
