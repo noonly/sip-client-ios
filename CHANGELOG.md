@@ -1,5 +1,9 @@
 # 更新日志
 
+## 1.1.045 · 2026-12-12
+
+- Sync the app icon badge with the message push server as local unread counts change.
+
 ## 1.1.044 · 2026-12-12
 
 - Leave the extension blank for new sign-ins and move SIP, image, attachment, and diagnostic endpoints to a server configuration sheet.

@@ -84,6 +84,9 @@ struct ExtensionApp: App {
             }
             .onReceive(model.voice.$unreadMissedCalls) { unreadMissedCalls = $0 }
             .task(id: badge) { await badge.apply() }
+            .onChange(of: badge) { _, update in
+                if update.isActive { Task { await model.publishMessageDevice() } }
+            }
             .onChange(of: model.signedIn) { _, signedIn in
                 if !signedIn { tab = .messages }
             }
@@ -209,7 +212,7 @@ final class PhoneModel: ObservableObject {
     private var voipPush: VoIPPushRegistry?
     fileprivate var messagePushToken: String?
     @Published fileprivate var messagePushDestination: MessagePushDestination?
-    private var publishedMessageDevice: (account: String, token: String, muted: String, sound: String, date: Date)?
+    private var publishedMessageDevice: (account: String, token: String, muted: String, sound: String, badge: Int, date: Date)?
     private var updatingMessageDevice = false
     private var retryMessageDevice = false
     private var loggingOut = false
@@ -308,8 +311,10 @@ final class PhoneModel: ObservableObject {
         }
         let muted = NotificationPreferences.mutedSenders(account: account)
         let sound = NotificationPreferences.remoteMessageSound
+        let badge = min(unreadMessageCount + voice.unreadMissedCalls, 9999)
         if !remove, let sent = publishedMessageDevice, sent.account == account.identity,
-           sent.token == token, sent.muted == muted, sent.sound == sound, Date.now.timeIntervalSince(sent.date) < 3600 { return }
+           sent.token == token, sent.muted == muted, sent.sound == sound, sent.badge == badge,
+           Date.now.timeIntervalSince(sent.date) < 3600 { return }
         updatingMessageDevice = true
         defer {
             updatingMessageDevice = false
@@ -320,9 +325,9 @@ final class PhoneModel: ObservableObject {
         }
         do {
             try await accountSession.updateVoIPDevice(account, token: token, environment: environment,
-                                                     remove: remove, mutedSenders: muted, sound: sound)
+                                                     remove: remove, mutedSenders: muted, sound: sound, badge: badge)
             guard self.account?.identity == account.identity else { return }
-            publishedMessageDevice = remove ? nil : (account.identity, token, muted, sound, .now)
+            publishedMessageDevice = remove ? nil : (account.identity, token, muted, sound, badge, .now)
             voice.logActivity("PUSH message device=\(remove ? "removed" : "registered")")
         } catch {
             voice.logActivity("PUSH message device update failed")

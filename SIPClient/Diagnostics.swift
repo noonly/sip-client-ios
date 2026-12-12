@@ -211,11 +211,12 @@ final class AccountSession {
     #endif
 
     func updateVoIPDevice(_ account: SIPAccount, token: String, environment: String, remove: Bool,
-                          mutedSenders: String? = nil, sound: String? = nil) async throws {
+                          mutedSenders: String? = nil, sound: String? = nil, badge: Int? = nil) async throws {
         var fields = ["token": token, "environment": environment, "operation": remove ? "remove" : "register"]
         if let mutedSenders {
             fields["muted"] = mutedSenders
             fields["sound"] = sound
+            fields["badge"] = badge.map { String($0) }
         }
         let stage = mutedSenders == nil ? "VOIP_DEVICE" : "MESSAGE_DEVICE"
         let path = mutedSenders == nil ? "voip-device" : "message-device"
