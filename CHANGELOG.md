@@ -1,5 +1,9 @@
 # 更新日志
 
+## 1.1.062 · 2026-12-12
+
+- Keep the same keyboard layout during the send focus handoff to avoid a visible flash.
+
 ## 1.1.061 · 2026-12-12
 
 - Use a numeric input during the temporary focus handoff to interrupt keyboard dictation while keeping a keyboard visible.

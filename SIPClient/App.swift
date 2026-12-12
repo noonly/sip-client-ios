@@ -2532,9 +2532,7 @@ struct Conversation: View {
                                 .padding(.vertical, 12)
                                 .frame(maxWidth: .infinity, minHeight: 48)
                                 .overlay(alignment: .leading) {
-                                    // The numeric keyboard does not offer dictation while this field has focus.
                                     TextField("", text: $draft, axis: .vertical)
-                                        .keyboardType(.asciiCapableNumberPad)
                                         .focused($composerFocus, equals: .keyboardHandoff)
                                         .frame(width: 1, height: 1)
                                         .clipped()
