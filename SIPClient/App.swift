@@ -2464,6 +2464,8 @@ struct Conversation: View {
                             jumpToOriginal(of: row.message)
                         }, forward: {
                             messageToForward = row.message
+                        }, resend: {
+                            resend(row.message)
                         }, delete: {
                             messageToDelete = row.message
                         }) { thumbnail in
@@ -2980,6 +2982,31 @@ struct Conversation: View {
     private func returnToLatestMessage() {
         showLatestShortcut = false
         scrollRequest = ConversationScrollRequest(destination: .latest)
+    }
+
+    private func resend(_ message: OutgoingMessage) {
+        guard message.didFailSending, !model.sending, let key = model.storageAccountKey else { return }
+        Task {
+            guard model.storageAccountKey == key, !model.sending else { return }
+            do {
+                var media: DraftMedia?
+                if let attachment = message.attachment {
+                    guard let service = model.attachmentService(for: attachment) else {
+                        throw AttachmentError.configuration
+                    }
+                    let file = try await service.file(attachment, outgoing: true)
+                    media = try DraftMedia.read(file, kind: attachment.kind, name: attachment.name, copyVideo: false)
+                } else if message.pendingAttachmentName != nil {
+                    throw AttachmentError.download
+                }
+                guard model.storageAccountKey == key, !model.sending else { return }
+                returnToLatestMessage()
+                await model.send(to: recipient, text: message.text, media: media, quote: message.quote)
+            } catch {
+                guard model.storageAccountKey == key else { return }
+                model.error = AppLanguage.text("发送失败") + "\n" + error.localizedDescription
+            }
+        }
     }
 
     private func send() {
@@ -5083,6 +5110,7 @@ private struct MessageBubble: View {
     let quoteMessage: () -> Void
     let jumpToQuote: () -> Void
     let forward: () -> Void
+    let resend: () -> Void
     let delete: () -> Void
     let openGallery: (UIImage?) -> Void
     @State private var downloading = false
@@ -5228,6 +5256,10 @@ private struct MessageBubble: View {
         content
             .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 8))
             .contextMenu {
+                if message.didFailSending {
+                    Button(AppLanguage.text("重新发送"), systemImage: "arrow.clockwise", action: resend)
+                        .disabled(model.sending)
+                }
                 if message.cpimID != nil {
                     Button(AppLanguage.text("引用"), systemImage: "quote.bubble", action: quoteMessage)
                         .disabled(model.account == nil || message.summary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)

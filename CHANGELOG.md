@@ -1,5 +1,9 @@
 # 更新日志
 
+## 1.1.078 · 2026-12-13
+
+- Allow resending a failed message from its context menu as a new chat entry while retaining the original.
+
 ## 1.1.077 · 2026-12-13
 
 - Show outgoing media from a local copy before uploading and preserve its preview when the upload fails.
