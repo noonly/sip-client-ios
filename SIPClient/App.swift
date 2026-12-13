@@ -2948,15 +2948,19 @@ struct Conversation: View {
         let body = original.trimmingCharacters(in: .whitespacesAndNewlines)
         let media = pendingMedia
         let quote = draftQuote
-        guard media != nil || !body.isEmpty else { return }
+        guard !model.sending, media != nil || !body.isEmpty else { return }
+        if media == nil {
+            draft = ""
+            draftQuote = nil
+        }
         Task {
             if await model.send(to: recipient, text: body, media: media, quote: quote) {
                 if media != nil { pendingMedia = nil }
-                else {
-                    if draft == original { draft = "" }
-                    if draftQuote == quote { draftQuote = nil }
-                    if quote != nil { returnToLatestMessage() }
-                }
+                else if quote != nil { returnToLatestMessage() }
+            } else if media == nil {
+                if draft.isEmpty { draft = original }
+                else if draft != original { draft = original + "\n" + draft }
+                if draftQuote == nil { draftQuote = quote }
             }
         }
     }

@@ -1,5 +1,9 @@
 # 更新日志
 
+## 1.1.074 · 2026-12-13
+
+- Clear submitted text from the composer immediately and restore it if sending fails, while preserving any newly typed text.
+
 ## 1.1.073 · 2026-12-13
 
 - Page earlier conversation rows using a SQLite timestamp and message ID cursor. Insert measured rows in small batches and compensate the scroll offset.
