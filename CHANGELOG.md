@@ -1,5 +1,9 @@
 # 更新日志
 
+## 1.1.079 · 2026-12-13
+
+- Require a choice before saving passwords on manual sign-in, and limit typing indicators to active SIP sessions.
+
 ## 1.1.078 · 2026-12-13
 
 - Allow resending a failed message from its context menu as a new chat entry while retaining the original.

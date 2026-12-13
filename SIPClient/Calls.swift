@@ -416,10 +416,13 @@ final class VoiceCall: NSObject, ObservableObject {
             onMessageReceived: { [weak self] _, room, message in
                 Task { @MainActor in self?.receive(room: room, message: message) }
             },
-            onIsComposingReceived: { [weak self] _, room in
+            onIsComposingReceived: { [weak self] callbackCore, room in
                 guard let user = room.peerAddress?.username else { return }
                 let composing = room.isRemoteComposing
-                Task { @MainActor in self?.onTyping?(user, composing) }
+                Task { @MainActor in
+                    guard let self, self.core === callbackCore, self.isRegistered, !self.registrationPaused else { return }
+                    self.onTyping?(user, composing)
+                }
             },
             onAccountRegistrationStateChanged: { [weak self] callbackCore, registeredAccount, state, _ in
                 let code = registeredAccount.errorInfo?.protocolCode ?? 0
@@ -837,7 +840,7 @@ final class VoiceCall: NSObject, ObservableObject {
     }
 
     func compose(to user: String) {
-        guard let core, let configuration,
+        guard isRegistered, !registrationPaused, let core, let configuration,
               let room = try? chatRoom(for: user, core: core, configuration: configuration) else { return }
         room.compose()
     }

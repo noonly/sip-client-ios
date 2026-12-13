@@ -426,16 +426,18 @@ final class PhoneModel: ObservableObject {
         Task { await restoreLogin() }
     }
 
+    enum LoginMode { case remember, once, restore }
+
     func restoreLogin() async {
         guard account == nil, !connecting, !loggingOut,
               let saved = rememberedLogin,
               let password = SavedSIPPassword.load(for: saved.credentialKey) else { return }
         _ = await login(host: saved.host, port: saved.port, user: saved.user,
-                        password: password, remember: false)
+                        password: password, mode: .restore)
     }
 
     func login(host: String, port: UInt16, user: String, password: String,
-               remember: Bool = true) async -> Bool {
+               mode: LoginMode) async -> Bool {
         guard account == nil, !connecting, !loggingOut else { return false }
         connecting = true
         error = nil
@@ -454,7 +456,7 @@ final class PhoneModel: ObservableObject {
         }
         do {
             try await transport.start(account: candidate)
-            if remember {
+            if mode == .remember {
                 let saved = RememberedSIPLogin(host: host, port: port, user: user)
                 if SavedSIPPassword.save(password, for: saved.credentialKey) {
                     saved.store()
@@ -465,8 +467,9 @@ final class PhoneModel: ObservableObject {
                     error = AppLanguage.text("已登录，但无法将密码保存到钥匙串。")
                 }
             }
-            if !remember, let saved = rememberedLogin {
-                _ = SavedSIPPassword.save(password, for: saved.credentialKey)
+            if mode == .once {
+                RememberedSIPLogin.clear()
+                rememberedLogin = nil
             }
             account = candidate
             history = loadHistory(key: historyKey(candidate))
@@ -499,10 +502,10 @@ final class PhoneModel: ObservableObject {
         } catch {
             transport.onMessage = nil
             transport.stop()
-            if remember {
-                self.error = error.localizedDescription
-            } else {
+            if mode == .restore {
                 restoreError = error.localizedDescription
+            } else {
+                self.error = error.localizedDescription
             }
             return false
         }
@@ -510,7 +513,8 @@ final class PhoneModel: ObservableObject {
 
     func setRegistrationPaused(_ paused: Bool) {
         voice.setRegistrationPaused(paused)
-        if !paused { flushReceipts() }
+        if paused { typingPeers.removeAll() }
+        else { flushReceipts() }
     }
 
     private func replyToUnansweredCall(from recipient: String, userDeclined: Bool, ringingDuration: Duration) {
@@ -1139,6 +1143,7 @@ struct Login: View {
     @State private var configuring = false
     @State private var user: String
     @State private var password = ""
+    @State private var askingToRemember = false
 
     init(model: PhoneModel, language: Binding<AppLanguage>) {
         self.model = model
@@ -1196,7 +1201,7 @@ struct Login: View {
                     }
                 }
                 Section {
-                    Button(action: signIn) {
+                    Button { askingToRemember = true } label: {
                         HStack(spacing: 10) {
                             if model.connecting { ProgressView().tint(.white) }
                             Text(AppLanguage.text(model.connecting ? "正在登录…" : "登录"))
@@ -1237,25 +1242,28 @@ struct Login: View {
                    let initialPassword = getenv("SIP_INITIAL_PASSWORD") {
                     let initial = String(cString: initialPassword)
                     unsetenv("SIP_INITIAL_PASSWORD")
-                    if SavedSIPPassword.save(initial, for: credentialKey) {
-                        password = initial
-                        return
-                    }
+                    password = initial
+                    return
                 }
                 #endif
                 password = credentialKey.isEmpty ? "" : SavedSIPPassword.load(for: credentialKey) ?? ""
+            }
+            .alert(AppLanguage.text("保存密码并自动登录？"), isPresented: $askingToRemember) {
+                Button(AppLanguage.text("保存并登录")) { signIn(mode: .remember) }
+                Button(AppLanguage.text("仅本次登录")) { signIn(mode: .once) }
+                Button(AppLanguage.text("取消"), role: .cancel) {}
             }
             .sipError(model)
         }
     }
 
-    private func signIn() {
+    private func signIn(mode: PhoneModel.LoginMode) {
         guard valid else { return }
         let credentials = SIPAccount(host: configuration.sipHost, port: configuration.sipPort,
                                      user: user, password: password)
         Task {
             if await model.login(host: credentials.host, port: credentials.port,
-                                 user: credentials.user, password: credentials.password) {
+                                 user: credentials.user, password: credentials.password, mode: mode) {
                 password = ""
             }
         }
