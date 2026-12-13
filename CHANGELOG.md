@@ -1,5 +1,9 @@
 # 更新日志
 
+## 1.1.089 · 2026-12-13
+
+- Restore keyboard focus handoff when sending chat messages and retain the shorter dictation wait.
+
 ## 1.1.088 · 2026-12-13
 
 - Restore the original chat input as first responder after sending and shorten the wait for final dictation text.
