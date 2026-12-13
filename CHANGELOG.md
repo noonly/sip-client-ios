@@ -1,5 +1,9 @@
 # 更新日志
 
+## 1.1.088 · 2026-12-13
+
+- Restore the original chat input as first responder after sending and shorten the wait for final dictation text.
+
 ## 1.1.087 · 2026-12-13
 
 - Open the contact editor from the chat header and prefill the SIP address for unsaved contacts.

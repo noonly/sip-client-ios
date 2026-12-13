@@ -2578,10 +2578,11 @@ struct Conversation: View {
     @State private var draft = ""
     @State private var conversationWidth: CGFloat = 0
     private enum ComposerFocus: Hashable {
-        case draft, keyboardHandoff
+        case draft
     }
     @FocusState private var composerFocus: ComposerFocus?
     @State private var pendingKeyboardSend: UUID?
+    @State private var composerResponder: UIResponder?
     @State private var scrollRequest: ConversationScrollRequest?
     @State private var historyBoundary: ChatHistoryStore.Cursor?
     @State private var historyPageRequest: ChatHistoryStore.Cursor?
@@ -2736,18 +2737,18 @@ struct Conversation: View {
             guard !Task.isCancelled else { return }
             quoteHighlight = nil
         }
-        .onChange(of: composerFocus) { old, focus in
-            if focus == .draft && old != .keyboardHandoff { returnToLatestMessage() }
+        .onChange(of: composerFocus) { _, focus in
+            if focus == .draft && pendingKeyboardSend == nil { returnToLatestMessage() }
         }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidShowNotification)) { _ in
             if composerFocus == .draft { returnToLatestMessage() }
         }
         .task(id: pendingKeyboardSend) {
             guard let request = pendingKeyboardSend else { return }
-            let deadline = ContinuousClock.now + .milliseconds(900)
+            let deadline = ContinuousClock.now + .milliseconds(320)
             var previousDraft = draft
             repeat {
-                try? await Task.sleep(for: .milliseconds(250))
+                try? await Task.sleep(for: .milliseconds(80))
                 guard !Task.isCancelled else { return }
                 if draft == previousDraft { break }
                 previousDraft = draft
@@ -2882,15 +2883,7 @@ struct Conversation: View {
                                 .padding(.leading, 14)
                                 .padding(.vertical, 12)
                                 .frame(maxWidth: .infinity, minHeight: 48)
-                                .overlay(alignment: .leading) {
-                                    TextField("", text: $draft, axis: .vertical)
-                                        .focused($composerFocus, equals: .keyboardHandoff)
-                                        .frame(width: 1, height: 1)
-                                        .clipped()
-                                        .opacity(0.01)
-                                        .allowsHitTesting(false)
-                                        .accessibilityHidden(true)
-                                }
+
 
                             Button(action: beginRecording) {
                                 Image(systemName: "mic")
@@ -3074,6 +3067,7 @@ struct Conversation: View {
         }
         .onDisappear {
             pendingKeyboardSend = nil
+            composerResponder = nil
             voicePlayback.stop()
             model.hideConversation(recipient)
             recordingTask?.cancel()
@@ -3237,20 +3231,36 @@ struct Conversation: View {
 
     private func send() {
         guard pendingKeyboardSend == nil else { return }
-        if composerFocus == .draft {
-            // Hand off to another text input so UIKit can end editing without leaving the keyboard.
-            pendingKeyboardSend = UUID()
-            composerFocus = .keyboardHandoff
-        } else {
+        guard composerFocus == .draft else {
             sendCurrentDraft()
+            return
         }
+
+        let window = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            .first { $0.activationState == .foregroundActive && $0.keyWindow != nil }?.keyWindow
+        let responder = window.flatMap { activeComposer(in: $0) }
+        composerResponder = responder
+        pendingKeyboardSend = UUID()
+        if responder?.resignFirstResponder() != true { composerFocus = nil }
+    }
+
+    private func activeComposer(in view: UIView) -> UIResponder? {
+        if view.isFirstResponder, view is UITextField || view is UITextView { return view }
+        for child in view.subviews {
+            if let responder = activeComposer(in: child) { return responder }
+        }
+        return nil
     }
 
     private func finishKeyboardSend(_ request: UUID) {
         guard pendingKeyboardSend == request else { return }
-        pendingKeyboardSend = nil
+        let responder = composerResponder
+        composerResponder = nil
         sendCurrentDraft()
-        if scenePhase == .active && composerFocus == .keyboardHandoff { composerFocus = .draft }
+        if scenePhase == .active, responder?.becomeFirstResponder() != true {
+            composerFocus = .draft
+        }
+        pendingKeyboardSend = nil
     }
 
     private func sendCurrentDraft() {
