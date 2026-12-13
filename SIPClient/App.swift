@@ -1095,7 +1095,15 @@ final class PhoneModel: ObservableObject {
         }
         managingAccounts = true
         defer { managingAccounts = false }
-        if signedIn { beginAccountSwitch() }
+        if signedIn {
+            do {
+                try await voice.unregisterForAccountSwitch()
+            } catch {
+                self.error = error.localizedDescription
+                return
+            }
+            beginAccountSwitch()
+        }
         history = loadHistory(key: target.historyKey)
         loadContacts(for: target.historyKey)
         voice.prepareActivityLog(user: target.user, host: target.host, port: target.port)

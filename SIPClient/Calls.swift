@@ -290,6 +290,8 @@ final class VoiceCall: NSObject, ObservableObject {
     private var typingTransport: SIPClient?
     private var registrationPaused = false
     private var unregisterTask: UIBackgroundTaskIdentifier = .invalid
+    private var unregisteringForSwitch = false
+    private var switchUnregistration: CheckedContinuation<Void, Error>?
     @Published private(set) var incoming = false
     @Published private(set) var number = ""
     @Published private(set) var muted = false
@@ -444,10 +446,18 @@ final class VoiceCall: NSObject, ObservableObject {
                     if state == .Ok || state == .Failed || state == .Cleared {
                         self.logActivity("REGISTER state=\(state) code=\(code) reason=\(String(describing: reason))")
                     }
-                    let registered = state == .Ok && (!self.registrationPaused || self.pushCallID != nil)
+                    let registered = state == .Ok && !self.unregisteringForSwitch &&
+                        (!self.registrationPaused || self.pushCallID != nil)
                     if self.isRegistered != registered { self.isRegistered = registered }
-                    if self.registrationPaused, state == .Cleared || state == .Failed {
+                    if state == .Cleared || state == .Failed {
                         self.endUnregisterTask()
+                        if self.unregisteringForSwitch, self.sdkAccount === registeredAccount {
+                            let result: Result<Void, Error>
+                            if state == .Cleared { result = .success(()) }
+                            else if code >= 300 { result = .failure(SIPError.response(code)) }
+                            else { result = .failure(SIPError.connection) }
+                            self.finishSwitchUnregistration(result)
+                        }
                     }
                     if state == .Ok {
                         self.finishRegistration(.success(()))
@@ -626,6 +636,7 @@ final class VoiceCall: NSObject, ObservableObject {
     }
 
     func refreshSharedRoomsAndRegistration() {
+        guard !unregisteringForSwitch else { return }
         if !registrationPaused, !phase.active, let account = configuration,
            sharedRoomRevision != ChatHistoryStore.sdkRoomRevision(accountKey: account.storageKey), !reloadingSharedRooms {
             reloadingSharedRooms = true
@@ -651,7 +662,7 @@ final class VoiceCall: NSObject, ObservableObject {
     }
 
     private func updateRegistrationAvailability() {
-        let pause = registrationPaused && pushCallID == nil
+        let pause = unregisteringForSwitch || (registrationPaused && pushCallID == nil)
         guard registration == nil, let sdkAccount, let params = sdkAccount.params,
               params.registerEnabled == pause, let updated = params.clone() else { return }
         if pause {
@@ -667,6 +678,34 @@ final class VoiceCall: NSObject, ObservableObject {
         sdkAccount.params = updated
     }
 
+    func unregisterForAccountSwitch() async throws {
+        guard let sdkAccount, sdkAccount.state != .Cleared else { return }
+        unregisteringForSwitch = true
+        closeTypingTransport()
+        let timeout = Task { @MainActor [weak self] in
+            do { try await Task.sleep(for: .seconds(10)) }
+            catch { return }
+            self?.finishSwitchUnregistration(.failure(SIPError.timeout))
+        }
+        defer { timeout.cancel() }
+        do {
+            try await withCheckedThrowingContinuation { continuation in
+                switchUnregistration = continuation
+                updateRegistrationAvailability()
+            }
+        } catch {
+            unregisteringForSwitch = false
+            updateRegistrationAvailability()
+            throw error
+        }
+    }
+
+    private func finishSwitchUnregistration(_ result: Result<Void, Error>) {
+        let continuation = switchUnregistration
+        switchUnregistration = nil
+        continuation?.resume(with: result)
+    }
+
     private func endUnregisterTask() {
         guard unregisterTask != .invalid else { return }
         UIApplication.shared.endBackgroundTask(unregisterTask)
@@ -674,6 +713,8 @@ final class VoiceCall: NSObject, ObservableObject {
     }
 
     func stop() {
+        finishSwitchUnregistration(.failure(SIPError.connection))
+        unregisteringForSwitch = false
         closeTypingTransport()
         resetVoIPPush()
         endUnregisterTask()

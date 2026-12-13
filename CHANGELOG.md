@@ -1,5 +1,9 @@
 # 更新日志
 
+## 1.1.084 · 2026-12-13
+
+- Wait for SIP deregistration before switching saved accounts and keep the current account if deregistration fails.
+
 ## 1.1.083 · 2026-12-13
 
 - Send delivery and read receipts as direct message/imdn+xml SIP messages using the original message ID.
