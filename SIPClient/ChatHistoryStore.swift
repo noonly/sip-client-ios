@@ -130,6 +130,45 @@ struct ChatHistoryStore {
         }
     }
 
+    struct Cursor: Equatable, Sendable {
+        let sentAt: Date
+        let id: String
+
+        init(_ message: OutgoingMessage) {
+            self.init(sentAt: message.sentAt, id: message.id.uuidString)
+        }
+
+        init(sentAt: Date, id: String) {
+            self.sentAt = sentAt
+            self.id = id
+        }
+    }
+
+    func olderCursor(account: String, recipient: String, before cursor: Cursor, limit: Int) throws -> Cursor? {
+        try withDatabase(readOnly: true) { db in
+            try statement(db, """
+                SELECT sent_at, id FROM messages
+                WHERE account = ? AND recipient = ? AND (sent_at, id) < (?, ?)
+                ORDER BY sent_at DESC, id DESC LIMIT ?
+                """) { query in
+                try bind(account, at: 1, in: query, db: db)
+                try bind(recipient, at: 2, in: query, db: db)
+                try check(sqlite3_bind_double(query, 3, cursor.sentAt.timeIntervalSince1970), db)
+                try bind(cursor.id, at: 4, in: query, db: db)
+                try check(sqlite3_bind_int(query, 5, Int32(limit)), db)
+                var last: Cursor?
+                var result = sqlite3_step(query)
+                while result == SQLITE_ROW {
+                    last = Cursor(sentAt: Date(timeIntervalSince1970: sqlite3_column_double(query, 0)),
+                                  id: String(cString: sqlite3_column_text(query, 1)))
+                    result = sqlite3_step(query)
+                }
+                try check(result, db, expected: SQLITE_DONE)
+                return last
+            }
+        }
+    }
+
     func recentlySharedRecipients(account: String) throws -> [String] {
         try withDatabase(readOnly: true) { db in
             try statement(db, """

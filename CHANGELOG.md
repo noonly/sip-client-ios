@@ -1,5 +1,9 @@
 # 更新日志
 
+## 1.1.073 · 2026-12-13
+
+- Page earlier conversation rows using a SQLite timestamp and message ID cursor. Insert measured rows in small batches and compensate the scroll offset.
+
 ## 1.1.072 · 2026-12-12
 
 - Isolate contacts, chat history, Linphone databases, attachments, thumbnails, logs, and share jobs by SIP extension and domain. Start with fresh account folders and preserve the saved login credentials.

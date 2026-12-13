@@ -893,7 +893,9 @@ final class PhoneModel: ObservableObject {
     }
 
     private func save(_ message: OutgoingMessage, for account: SIPAccount) {
-        let index = history.firstIndex { $0.sentAt <= message.sentAt } ?? history.endIndex
+        let index = history.firstIndex {
+            $0.sentAt < message.sentAt || ($0.sentAt == message.sentAt && $0.id.uuidString < message.id.uuidString)
+        } ?? history.endIndex
         history.insert(message, at: index)
         persist(for: account)
     }
@@ -2303,6 +2305,10 @@ struct Conversation: View {
     @FocusState private var composerFocus: ComposerFocus?
     @State private var pendingKeyboardSend: UUID?
     @State private var scrollRequest: ConversationScrollRequest?
+    @State private var historyBoundary: ChatHistoryStore.Cursor?
+    @State private var historyPageRequest: ChatHistoryStore.Cursor?
+    @State private var exhaustedHistoryBoundary: ChatHistoryStore.Cursor?
+    private static let historyPageSize = 30
     @State private var showingEmoji = false
     @State private var importingFile = false
     @State private var choosingPhoto = false
@@ -2344,8 +2350,16 @@ struct Conversation: View {
             }
         }
         let newest = model.history.lazy.filter { $0.recipient == recipient }
-        // Give rows stable positions in one lazy stack. Older message views enter as needed.
-        let messages = Array(newest.reversed())
+        let window = historyBoundary.map { boundary in
+            Array(newest.prefix(while: { message in
+                message.sentAt > boundary.sentAt ||
+                    (message.sentAt == boundary.sentAt && message.id.uuidString >= boundary.id)
+            }))
+        } ?? Array(newest.prefix(Self.historyPageSize))
+        let messages = Array(window.reversed())
+        let boundary = historyBoundary ?? window.last.map(ChatHistoryStore.Cursor.init)
+        let hasEarlier = boundary != nil && boundary != exhaustedHistoryBoundary &&
+            newest.prefix(window.count + 1).count > window.count
         let quoteReferences = Set((messages.compactMap { $0.quote?.sourceID } + [draftQuote?.sourceID].compactMap { $0 })
             .compactMap(ChatQuote.validReference))
         let quoteSources = quoteReferences.isEmpty ? [:] : Dictionary(newest.compactMap { message -> (String, OutgoingMessage)? in
@@ -2369,6 +2383,8 @@ struct Conversation: View {
                 ConversationList(rows: rows, request: scrollRequest, reduceMotion: reduceMotion,
                                  imageSize: { imageSize(for: $0) }, reachedLatest: {
                     showLatestShortcut = false
+                }, hasEarlierMessages: hasEarlier, loadEarlier: {
+                    if hasEarlier, historyPageRequest == nil { historyPageRequest = boundary }
                 }) { row, size in
                     if row.photoFailed {
                         Button {
@@ -2416,6 +2432,23 @@ struct Conversation: View {
                 .accessibilityLabel(AppLanguage.text("返回最新消息"))
                 .padding(12)
             }
+        }
+        .task(id: historyPageRequest) {
+            guard let cursor = historyPageRequest, let accountKey = model.storageAccountKey else { return }
+            let peer = recipient
+            let limit = Self.historyPageSize
+            let older = await Task.detached(priority: .userInitiated) {
+                try? ChatHistoryStore.shared(accountKey: accountKey)
+                    .olderCursor(account: accountKey, recipient: peer, before: cursor, limit: limit)
+            }.value
+            guard !Task.isCancelled, historyPageRequest == cursor, model.storageAccountKey == accountKey else { return }
+            let next = older ?? model.history.lazy.filter { message in
+                message.recipient == peer && (message.sentAt < cursor.sentAt ||
+                    (message.sentAt == cursor.sentAt && message.id.uuidString < cursor.id))
+            }.prefix(limit).last.map(ChatHistoryStore.Cursor.init)
+            if let next { historyBoundary = next }
+            else { exhaustedHistoryBoundary = cursor }
+            historyPageRequest = nil
         }
         .task(id: quoteHighlight?.id) {
             guard quoteHighlight != nil else { return }
@@ -2747,6 +2780,7 @@ struct Conversation: View {
             }
         }
         .onAppear {
+            if historyBoundary == nil { historyBoundary = boundary }
             if scenePhase == .active { model.showConversation(recipient) }
         }
         .onChange(of: scenePhase) { _, phase in
@@ -2864,6 +2898,13 @@ struct Conversation: View {
         }) else {
             quoteUnavailable = true
             return
+        }
+        let cursor = ChatHistoryStore.Cursor(original)
+        let oldest = historyBoundary ?? model.history.lazy.filter { $0.recipient == recipient }
+            .prefix(Self.historyPageSize).last.map(ChatHistoryStore.Cursor.init)
+        if let oldest, cursor.sentAt < oldest.sentAt || (cursor.sentAt == oldest.sentAt && cursor.id < oldest.id) {
+            historyPageRequest = nil
+            historyBoundary = cursor
         }
         quoteHighlight = QuoteHighlight(messageID: original.id)
         scrollRequest = ConversationScrollRequest(destination: .message(original.id))

@@ -32,6 +32,8 @@ struct ConversationList<Content: View>: UIViewControllerRepresentable {
     let reduceMotion: Bool
     let imageSize: (OutgoingMessage) -> CGSize?
     let reachedLatest: () -> Void
+    let hasEarlierMessages: Bool
+    let loadEarlier: () -> Void
     @ViewBuilder let content: (ConversationRow, CGSize?) -> Content
 
     func makeUIViewController(context: Context) -> ConversationListController {
@@ -44,7 +46,8 @@ struct ConversationList<Content: View>: UIViewControllerRepresentable {
         let direction = context.environment.layoutDirection
         controller.update(rows: rows, request: request, reduceMotion: reduceMotion,
                           locale: locale, typeSize: typeSize, direction: direction,
-                          imageSize: imageSize, reachedLatest: reachedLatest) { row, size in
+                          imageSize: imageSize, reachedLatest: reachedLatest,
+                          hasEarlierMessages: hasEarlierMessages, loadEarlier: loadEarlier) { row, size in
             AnyView(content(row, size)
                 .padding(.horizontal, 16)
                 .padding(.vertical, 5)
@@ -59,8 +62,13 @@ struct ConversationList<Content: View>: UIViewControllerRepresentable {
 }
 
 private final class ConversationListLayout: UICollectionViewLayout {
-    var heights: [CGFloat] = [] {
-        didSet { invalidateLayout() }
+    private(set) var heights: [CGFloat] = []
+
+    func setHeights(_ heights: [CGFloat], movingViewportBy delta: CGFloat = 0) {
+        self.heights = heights
+        let context = UICollectionViewLayoutInvalidationContext()
+        context.contentOffsetAdjustment = CGPoint(x: 0, y: delta)
+        invalidateLayout(with: context)
     }
     private var edges: [CGFloat] = [0]
 
@@ -109,6 +117,7 @@ private final class ConversationListLayout: UICollectionViewLayout {
 
 final class ConversationListController: UIViewController, UICollectionViewDataSource, UICollectionViewDelegate {
     private static let pageSize = 30
+    private static let insertionSize = 8
 
     private let layout = ConversationListLayout()
     private lazy var list = UICollectionView(frame: .zero, collectionViewLayout: layout)
@@ -150,6 +159,8 @@ final class ConversationListController: UIViewController, UICollectionViewDataSo
     private var makeRow: ((ConversationRow, CGSize?) -> AnyView)?
     private var imageSize: ((OutgoingMessage) -> CGSize?)?
     private var reachedLatest: (() -> Void)?
+    private var hasEarlierMessages = false
+    private var loadEarlier: (() -> Void)?
     private var reduceMotion = false
     private var followingLatest = true
     private var updating = false
@@ -195,12 +206,15 @@ final class ConversationListController: UIViewController, UICollectionViewDataSo
     func update(rows: [ConversationRow], request: ConversationScrollRequest?, reduceMotion: Bool,
                 locale: Locale, typeSize: DynamicTypeSize, direction: LayoutDirection,
                 imageSize: @escaping (OutgoingMessage) -> CGSize?, reachedLatest: @escaping () -> Void,
+                hasEarlierMessages: Bool, loadEarlier: @escaping () -> Void,
                 makeRow: @escaping (ConversationRow, CGSize?) -> AnyView) {
         source = rows
         self.request = request
         self.reduceMotion = reduceMotion
         self.imageSize = imageSize
         self.reachedLatest = reachedLatest
+        self.hasEarlierMessages = hasEarlierMessages
+        self.loadEarlier = loadEarlier
         self.makeRow = makeRow
         let environment = SizingEnvironment(locale: locale, typeSize: typeSize, direction: direction)
         if sizingEnvironment != environment {
@@ -208,7 +222,7 @@ final class ConversationListController: UIViewController, UICollectionViewDataSo
             measuredWidth = 0
         }
         guard isViewLoaded else { return }
-        reconcile()
+        if isScrolling { premeasureOlderPage() } else { reconcile() }
     }
 
     private var isScrolling: Bool {
@@ -230,7 +244,7 @@ final class ConversationListController: UIViewController, UICollectionViewDataSo
         return (displayed[index].id, frame.minY - list.contentOffset.y)
     }
 
-    private func reconcile(loadOlder: Bool = false) {
+    private func reconcile() {
         guard !updating, !isScrolling, makeRow != nil, list.bounds.width > 0, list.bounds.height > 0 else { return }
         updating = true
         defer {
@@ -243,7 +257,6 @@ final class ConversationListController: UIViewController, UICollectionViewDataSo
         let first = displayed.first.flatMap { row in source.firstIndex { $0.id == row.id } }
         let latestPageStart = max(0, source.count - Self.pageSize)
         var start = min(first ?? latestPageStart, latestPageStart)
-        if loadOlder { start = max(0, start - Self.pageSize) }
         if let request, case .message(let id) = request.destination,
            let index = source.firstIndex(where: { $0.id == id }) {
             start = min(start, max(0, index - 4))
@@ -274,7 +287,7 @@ final class ConversationListController: UIViewController, UICollectionViewDataSo
         displayed = newRows
         if structureChanged || layoutChanged {
             UIView.performWithoutAnimation {
-                if layoutChanged { layout.heights = newHeights }
+                if layoutChanged { layout.setHeights(newHeights) }
                 if structureChanged { list.reloadData() }
                 list.layoutIfNeeded()
                 if request == nil, followingLatest || (mostRecentChanged && newRows.last?.message.incoming != true) {
@@ -344,19 +357,20 @@ final class ConversationListController: UIViewController, UICollectionViewDataSo
     }
 
     private func premeasureOlderPage() {
-        guard measuredWidth > 0, let first = displayed.first,
-              let index = source.firstIndex(where: { $0.id == first.id }), index > 0 else {
-            wantsOlderPage = false
-            showOlderStatus(false)
+        guard !updating, measuredWidth > 0, let first = displayed.first,
+              let index = source.firstIndex(where: { $0.id == first.id }) else { return }
+        if hasEarlierMessages, index <= 8 {
+            DispatchQueue.main.async { [weak self] in self?.loadEarlier?() }
+        }
+        guard index > 0 else {
+            showOlderStatus(wantsOlderPage && hasEarlierMessages && isNearOlderPage)
             return
         }
-        let next = source[max(0, index - Self.pageSize)..<index]
-        let missing = next.filter { !hasMeasurement(for: $0) }
 
-        if missing.isEmpty, wantsOlderPage, !isScrolling, isNearOlderPage {
-            wantsOlderPage = false
-            showOlderStatus(false)
-            reconcile(loadOlder: true)
+        let next = source[max(0, index - Self.insertionSize)..<index]
+        let missing = next.filter { !hasMeasurement(for: $0) }
+        if missing.isEmpty, wantsOlderPage, isNearOlderPage {
+            prepend(next)
             return
         }
 
@@ -368,17 +382,38 @@ final class ConversationListController: UIViewController, UICollectionViewDataSo
         prefetchIDs = ids
         let width = measuredWidth
         prefetchTask = Task { @MainActor [weak self] in
-            for (index, row) in missing.reversed().enumerated() {
-                if index.isMultiple(of: 2) {
-                    let urgent = self.map { $0.wantsOlderPage && !$0.isScrolling } ?? false
-                    try? await Task.sleep(for: .milliseconds(urgent ? 1 : 12))
-                }
+            for row in missing.reversed() {
+                try? await Task.sleep(for: .milliseconds(4))
                 guard !Task.isCancelled, let self, self.measuredWidth == width else { return }
                 if !self.hasMeasurement(for: row) { self.measure(row) }
             }
             guard !Task.isCancelled, let self else { return }
             self.prefetchIDs = []
             self.premeasureOlderPage()
+        }
+    }
+
+    private func prepend(_ page: ArraySlice<ConversationRow>) {
+        let prefix = page.compactMap { heights[$0.id] }
+        guard prefix.count == page.count, !prefix.isEmpty else { return }
+        updating = true
+        showOlderStatus(false)
+        let addedHeight = prefix.reduce(0, +)
+        let leadingSpace = max(0, list.bounds.height - layout.heights.reduce(16, +))
+        let offset = max(0, addedHeight - leadingSpace)
+        let indexPaths = prefix.indices.map { IndexPath(item: $0, section: 0) }
+        UIView.performWithoutAnimation {
+            list.performBatchUpdates {
+                displayed.insert(contentsOf: page, at: 0)
+                layout.setHeights(prefix + layout.heights, movingViewportBy: offset)
+                list.insertItems(at: indexPaths)
+            } completion: { [weak self] _ in
+                guard let self else { return }
+                self.updating = false
+                self.wantsOlderPage = self.isNearOlderPage
+                if self.isScrolling { self.premeasureOlderPage() }
+                else { self.reconcile() }
+            }
         }
     }
 
@@ -422,9 +457,10 @@ final class ConversationListController: UIViewController, UICollectionViewDataSo
 
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
         guard !updating, isScrolling else { return }
-        let hasOlderRows = !displayed.isEmpty && displayed.count < source.count
+        let hasOlderRows = !displayed.isEmpty && (displayed.count < source.count || hasEarlierMessages)
         wantsOlderPage = hasOlderRows && isNearOlderPage
         showOlderStatus(wantsOlderPage)
+        if wantsOlderPage { DispatchQueue.main.async { [weak self] in self?.premeasureOlderPage() } }
     }
 
     func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
