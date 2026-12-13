@@ -1,5 +1,9 @@
 # 更新日志
 
+## 1.1.085 · 2026-12-13
+
+- Set the SIP User-Agent to AamzonBerry followed by the device model identifier.
+
 ## 1.1.084 · 2026-12-13
 
 - Wait for SIP deregistration before switching saved accounts and keep the current account if deregistration fails.

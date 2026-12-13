@@ -1,6 +1,27 @@
 import CryptoKit
+import Darwin
 import Foundation
 import Network
+
+enum SIPUserAgent {
+    static let value: String = {
+        let model: String
+        if let simulatedModel = ProcessInfo.processInfo.environment["SIMULATOR_MODEL_IDENTIFIER"],
+           !simulatedModel.isEmpty {
+            model = simulatedModel
+        } else {
+            var system = utsname()
+            if uname(&system) == 0 {
+                model = withUnsafeBytes(of: system.machine) { bytes in
+                    String(decoding: bytes.prefix { $0 != 0 }, as: UTF8.self)
+                }
+            } else {
+                model = "Unknown"
+            }
+        }
+        return "AamzonBerry-\(model)"
+    }()
+}
 
 struct SIPAccount {
     var host: String
@@ -149,7 +170,8 @@ final class SIPClient {
             var lines = [
                 "\(method) \(uri) SIP/2.0", "Via: \(via)", "Max-Forwards: 70",
                 "From: <\(account.identity)>;tag=\(tag)", "To: <\(target)>",
-                "Call-ID: \(id)", "CSeq: \(sequence) \(method)"
+                "Call-ID: \(id)", "CSeq: \(sequence) \(method)",
+                "User-Agent: \(SIPUserAgent.value)"
             ]
             if let expires {
                 lines += ["Contact: <sip:\(account.user)@\(localAddress);transport=udp>;methods=\"MESSAGE\"", "Expires: \(expires)"]

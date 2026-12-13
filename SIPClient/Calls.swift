@@ -380,6 +380,7 @@ final class VoiceCall: NSObject, ObservableObject {
         factory.downloadDir = downloadDirectory.path + "/"
         sharedRoomRevision = ChatHistoryStore.sdkRoomRevision(accountKey: account.storageKey)
         let core = try factory.createCore(configPath: nil, factoryConfigPath: nil, systemContext: nil)
+        core.setUserAgent(name: SIPUserAgent.value, version: nil)
         self.core = core
         configuration = account
         if let activityLog {
