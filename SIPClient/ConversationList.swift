@@ -12,6 +12,7 @@ struct ConversationRow: Equatable, Identifiable {
 
     func hasSameHeight(as other: Self) -> Bool {
         photoFailed == other.photoFailed && message.text == other.message.text && message.attachment == other.message.attachment
+            && message.pendingAttachmentName == other.message.pendingAttachmentName
             && message.quote == other.message.quote && quoteSource?.attachment == other.quoteSource?.attachment
             && quoteSource?.summary == other.quoteSource?.summary && quoteSender == other.quoteSender
     }

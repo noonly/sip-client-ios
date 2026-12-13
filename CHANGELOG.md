@@ -1,5 +1,9 @@
 # 更新日志
 
+## 1.1.075 · 2026-12-13
+
+- Show submitted messages immediately in local chat and retain failed sends with a red envelope and an error alert.
+
 ## 1.1.074 · 2026-12-13
 
 - Clear submitted text from the composer immediately and restore it if sending fails, while preserving any newly typed text.

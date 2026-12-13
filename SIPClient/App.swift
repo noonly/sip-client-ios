@@ -300,7 +300,16 @@ final class PhoneModel: ObservableObject {
 
     private func loadHistory(key: String) -> [OutgoingMessage] {
         do {
-            let stored = try ChatHistoryStore.shared(accountKey: key).load(account: key, migrating: [])
+            let store = try ChatHistoryStore.shared(accountKey: key)
+            var stored = try store.load(account: key, migrating: [])
+            if !sending {
+                var interrupted: [OutgoingMessage] = []
+                for index in stored.indices where stored[index].status == OutgoingMessage.sendingLocally {
+                    stored[index].status = OutgoingMessage.sendFailed
+                    interrupted.append(stored[index])
+                }
+                if !interrupted.isEmpty { try store.save(account: key, changed: interrupted, deleted: []) }
+            }
             persistedHistoryKey = key
             persistedHistory = Dictionary(stored.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
             return stored
@@ -514,51 +523,61 @@ final class PhoneModel: ObservableObject {
               messageID id: UUID = UUID(), sharedThumbnail: URL? = nil,
               uploadedAttachment: ChatAttachment? = nil, quote: ChatQuote? = nil,
               forwarded: Bool = false) async -> Bool {
-        guard let account, !sending else { return false }
-        guard let client, client.isRegistered else {
-            error = SIPError.connection.localizedDescription
-            return false
-        }
+        guard let key = storageAccountKey, !sending, !loggingOut else { return false }
         sending = true
-        defer { sending = false }
+        defer {
+            sending = false
+            inFlight = nil
+        }
+
+        let replyQuote = media == nil && uploadedAttachment == nil ? quote : nil
+        var record = OutgoingMessage(id: id, recipient: recipient, text: text, sentAt: .now,
+                                     status: OutgoingMessage.sendingLocally, attachment: uploadedAttachment,
+                                     quote: replyQuote, pendingAttachmentName: media?.name)
+        save(record, key: key)
+        var protocolID: String?
+        var sendError: Error?
         do {
-            var attachment = uploadedAttachment
-            if attachment == nil, let media {
+            guard let account, let client, client.isRegistered else { throw SIPError.connection }
+            if record.attachment == nil, let media {
                 guard let service = attachmentService else { throw AttachmentError.configuration }
                 if let file = media.videoFile {
-                    attachment = try await service.uploadVideo(file.url, name: media.name, recipient: recipient)
+                    record.attachment = try await service.uploadVideo(file.url, name: media.name, recipient: recipient)
                 } else {
-                    attachment = try await service.upload(media.data, name: media.name, kind: media.kind, recipient: recipient)
+                    record.attachment = try await service.upload(media.data, name: media.name,
+                                                                 kind: media.kind, recipient: recipient)
                 }
+                record.pendingAttachmentName = nil
             }
-            let sentAt = Date.now
-            let replyQuote = attachment == nil ? quote : nil
-            let body = try attachment?.wireText(sentAt: sentAt) ?? text
+            let body = try record.attachment?.wireText(sentAt: record.sentAt) ?? text
             let reference = replyQuote?.sourceID
             if replyQuote != nil, reference == nil { throw SIPError.originalMessageUnavailable }
-            let type = attachment?.kind.rawValue ?? "text"
+            let type = record.attachment?.kind.rawValue ?? "text"
             voice.logActivity("MESSAGE Outgoing id=\(id) type=\(type) from=\(account.user) to=\(recipient)")
             inFlight = (id, recipient, .submitted)
-            defer { inFlight = nil }
             let cpim = CPIMMessage.text(body, id: id, from: account.identity,
-                                        to: "sip:\(recipient)@\(account.host)", sentAt: sentAt, reference: nil)
-            var protocolID: String?
-            let status = try await client.message(to: recipient, body: cpim, contentType: CPIMMessage.type,
-                                                  messageID: id, referenceID: reference) { protocolID = $0 }
-            voice.logActivity("MESSAGE Sent id=\(id) status=\(status) from=\(account.user) to=\(recipient)")
-            if let attachment, attachment.kind == .image, let sharedThumbnail,
+                                        to: "sip:\(recipient)@\(account.host)", sentAt: record.sentAt, reference: nil)
+            record.status = try await client.message(to: recipient, body: cpim, contentType: CPIMMessage.type,
+                                                     messageID: id, referenceID: reference) { protocolID = $0 }
+            voice.logActivity("MESSAGE Sent id=\(id) status=\(record.status) from=\(account.user) to=\(recipient)")
+            if let attachment = record.attachment, attachment.kind == .image, let sharedThumbnail,
                let thumbnail = UIImage(contentsOfFile: sharedThumbnail.path) {
-                try? ChatImageThumbnails.save(thumbnail, for: attachment.url.lastPathComponent, accountKey: account.storageKey)
+                try? ChatImageThumbnails.save(thumbnail, for: attachment.url.lastPathComponent, accountKey: key)
             }
-            save(OutgoingMessage(id: id, recipient: recipient, text: text, sentAt: sentAt, status: status,
-                                 attachment: attachment, delivery: inFlight?.state, cpimID: protocolID,
-                                 shareAcceptedAtUnix: forwarded ? Date.now.timeIntervalSince1970 : nil,
-                                 quote: replyQuote), for: account)
-            return true
+            if forwarded { record.shareAcceptedAtUnix = Date.now.timeIntervalSince1970 }
         } catch {
-            self.error = error.localizedDescription
-            return false
+            record.status = OutgoingMessage.sendFailed
+            sendError = error
         }
+        let currentDelivery = history.first(where: { $0.id == id })?.delivery
+        record.delivery = [currentDelivery, inFlight?.state].compactMap { $0 }.max()
+        record.cpimID = protocolID
+        if record.didFailSending, let delivery = record.delivery, delivery > .submitted { record.status = 202 }
+        save(record, key: key)
+        if record.didFailSending, let sendError {
+            error = AppLanguage.text("发送失败") + "\n" + sendError.localizedDescription
+        }
+        return !record.didFailSending
     }
 
     private func receive(from sender: String, body: String, contentType: String, localID: UUID?,
@@ -663,7 +682,7 @@ final class PhoneModel: ObservableObject {
         }), state > (history[index].delivery ?? .submitted) {
             let previous = history[index]
             history[index].delivery = state
-            if history[index].status == 0 { history[index].status = 202 }
+            if history[index].status <= 0 { history[index].status = 202 }
             persist(for: account)
             guard persistedHistory[previous.id] == history[index] else {
                 history[index] = previous
@@ -893,11 +912,20 @@ final class PhoneModel: ObservableObject {
     }
 
     private func save(_ message: OutgoingMessage, for account: SIPAccount) {
+        save(message, key: historyKey(account))
+    }
+
+    private func save(_ message: OutgoingMessage, key: String) {
+        if let index = history.firstIndex(where: { $0.id == message.id }) {
+            history[index] = message
+            persistHistory(key: key)
+            return
+        }
         let index = history.firstIndex {
             $0.sentAt < message.sentAt || ($0.sentAt == message.sentAt && $0.id.uuidString < message.id.uuidString)
         } ?? history.endIndex
         history.insert(message, at: index)
-        persist(for: account)
+        persistHistory(key: key)
     }
 
     fileprivate func clearActivityLog() async throws {
@@ -1367,7 +1395,7 @@ private struct Dashboard: View {
                                     }
                                     if message.incoming != true {
                                         DeliveryStatusIcon(state: message.delivery ?? .submitted,
-                                                           pending: message.status == 0 && message.delivery == nil)
+                                                           pending: message.isSending, failed: message.didFailSending)
                                             .font(.caption)
                                     }
                                 }
@@ -2944,25 +2972,17 @@ struct Conversation: View {
     }
 
     private func sendCurrentDraft() {
-        let original = draft
-        let body = original.trimmingCharacters(in: .whitespacesAndNewlines)
+        let body = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         let media = pendingMedia
         let quote = draftQuote
-        guard !model.sending, media != nil || !body.isEmpty else { return }
-        if media == nil {
+        guard model.storageAccountKey != nil, !model.sending, media != nil || !body.isEmpty else { return }
+        if media != nil { pendingMedia = nil }
+        else {
             draft = ""
             draftQuote = nil
         }
-        Task {
-            if await model.send(to: recipient, text: body, media: media, quote: quote) {
-                if media != nil { pendingMedia = nil }
-                else if quote != nil { returnToLatestMessage() }
-            } else if media == nil {
-                if draft.isEmpty { draft = original }
-                else if draft != original { draft = original + "\n" + draft }
-                if draftQuote == nil { draftQuote = quote }
-            }
-        }
+        returnToLatestMessage()
+        Task { await model.send(to: recipient, text: body, media: media, quote: quote) }
     }
 }
 
@@ -4063,15 +4083,16 @@ private struct PhotoAssetImage: View {
 private struct DeliveryStatusIcon: View {
     let state: DeliveryState
     var pending = false
+    var failed = false
     @ScaledMetric(relativeTo: .caption2) private var iconWidth: CGFloat = 18
     @ScaledMetric(relativeTo: .caption2) private var iconHeight: CGFloat = 15
 
     var body: some View {
-        Image(systemName: pending ? "clock" : state.symbol)
-            .foregroundStyle(state == .submitted ? Color.gray : .green)
+        Image(systemName: failed ? "envelope" : pending ? "clock" : state.symbol)
+            .foregroundStyle(failed ? Color.red : state == .submitted ? .gray : .green)
             .frame(width: iconWidth, height: iconHeight)
             .transaction { $0.animation = nil }
-            .accessibilityLabel(Text(pending ? AppLanguage.text("发送中") : state.label))
+            .accessibilityLabel(Text(failed ? AppLanguage.text("发送失败") : pending ? AppLanguage.text("发送中") : state.label))
     }
 }
 
@@ -5125,7 +5146,7 @@ private struct MessageBubble: View {
                     .foregroundStyle(.secondary)
                 if !incoming {
                     DeliveryStatusIcon(state: message.delivery ?? .submitted,
-                                       pending: message.status == 0 && message.delivery == nil)
+                                       pending: message.isSending, failed: message.didFailSending)
                 }
             }
             .font(.caption2)
@@ -5166,6 +5187,8 @@ private struct MessageBubble: View {
                 .buttonStyle(.plain)
                 .disabled(downloading)
             }
+        } else if let name = message.pendingAttachmentName {
+            Label(name, systemImage: "paperclip")
         } else {
             Text(message.text)
         }
@@ -5180,8 +5203,8 @@ private struct MessageBubble: View {
                         .disabled(model.account == nil || message.summary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
                 Button(AppLanguage.text("转发"), systemImage: "arrowshape.turn.up.right", action: forward)
-                    .disabled(model.account == nil || model.sending)
-                if message.attachment == nil {
+                    .disabled(model.account == nil || model.sending || message.pendingAttachmentName != nil)
+                if message.attachment == nil && message.pendingAttachmentName == nil {
                     Button(AppLanguage.text("复制"), systemImage: "doc.on.doc") {
                         UIPasteboard.general.string = message.text
                     }
@@ -5189,6 +5212,7 @@ private struct MessageBubble: View {
                 Button(role: .destructive, action: delete) {
                     Label(AppLanguage.text("删除消息"), systemImage: "trash")
                 }
+                .disabled(message.status == OutgoingMessage.sendingLocally)
             }
     }
 

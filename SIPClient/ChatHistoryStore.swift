@@ -39,6 +39,8 @@ struct ChatQuote: Codable, Equatable {
 }
 
 struct OutgoingMessage: Codable, Identifiable, Equatable {
+    static let sendingLocally = -2
+    static let sendFailed = -1
     var id = UUID()
     let recipient: String
     let text: String
@@ -54,6 +56,10 @@ struct OutgoingMessage: Codable, Identifiable, Equatable {
     var dispositions: Set<String>? = nil
     var shareAcceptedAtUnix: Double? = nil
     var quote: ChatQuote? = nil
+    var pendingAttachmentName: String? = nil
+
+    var didFailSending: Bool { incoming != true && (status == Self.sendFailed || status >= 300) }
+    var isSending: Bool { (status == 0 || status == Self.sendingLocally) && delivery == nil }
 
     func matchesReference(_ id: String) -> Bool {
         return cpimID == id || transportID == id
@@ -76,7 +82,7 @@ struct OutgoingMessage: Codable, Identifiable, Equatable {
     }
 
     var summary: String {
-        guard let attachment else { return text }
+        guard let attachment else { return pendingAttachmentName ?? text }
         if attachment.isVideo { return "[\(AppLanguage.text("视频"))]" }
         let label = "[\(attachment.kind.label)]"
         return attachment.kind == .file ? label + " " + attachment.name : label
