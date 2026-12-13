@@ -5065,6 +5065,7 @@ private struct MessageBubble: View {
 
     private struct ThumbnailRequest: Hashable {
         let accountAndMessage: String
+        let attachmentURL: URL?
         let retry: Int
         let cacheRevision: Int
     }
@@ -5154,8 +5155,8 @@ private struct MessageBubble: View {
         }
         .frame(maxWidth: .infinity, alignment: incoming ? .leading : .trailing)
         .padding(incoming ? .trailing : .leading, 42)
-        .task(id: ThumbnailRequest(accountAndMessage: thumbnailKey as String, retry: thumbnailRetry,
-                                   cacheRevision: model.attachmentCacheRevision)) {
+        .task(id: ThumbnailRequest(accountAndMessage: thumbnailKey as String, attachmentURL: message.attachment?.url,
+                                   retry: thumbnailRetry, cacheRevision: model.attachmentCacheRevision)) {
             guard let attachment = message.attachment, hasVisualPreview || documentSuffix != nil else { return }
             if thumbnailRevision != model.attachmentCacheRevision {
                 thumbnailRevision = model.attachmentCacheRevision

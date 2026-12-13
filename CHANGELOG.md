@@ -1,5 +1,9 @@
 # 更新日志
 
+## 1.1.076 · 2026-12-13
+
+- Start loading thumbnails when an already visible outgoing message receives its uploaded attachment.
+
 ## 1.1.075 · 2026-12-13
 
 - Show submitted messages immediately in local chat and retain failed sends with a red envelope and an error alert.
