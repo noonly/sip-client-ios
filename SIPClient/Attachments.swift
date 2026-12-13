@@ -30,7 +30,10 @@ struct ChatAttachment: Codable, Equatable {
     let url: URL
     var duration: Double? = nil
     var sentAtUnix: Double? = nil
+    var localStorageID: String? = nil
 
+    var localFileID: String { localStorageID ?? url.lastPathComponent }
+    var isLocalOnly: Bool { url.scheme == "sipclient-local" }
     var isVideo: Bool { kind == .file && ShareInbox.isVideo(named: name) }
 
     static let prefix = "SIPCLIENT-ATTACHMENT:"
@@ -44,6 +47,7 @@ struct ChatAttachment: Codable, Equatable {
     }
 
     func wireText(sentAt: Date? = nil) throws -> String {
+        guard !isLocalOnly else { throw AttachmentError.upload }
         let wire = Wire(id: url.lastPathComponent, kind: kind, name: name, duration: duration,
                         sentAtUnix: kind == .image ? sentAt?.timeIntervalSince1970 : nil)
         return Self.prefix + (try JSONEncoder().encode(wire)).base64EncodedString()
@@ -72,7 +76,9 @@ struct ChatAttachment: Codable, Equatable {
                             $0.isFinite && $0 > 0 && $0 <= Date.now.timeIntervalSince1970 + 300 ? $0 : nil
                         })
         }
-        return try? JSONDecoder().decode(Self.self, from: data)
+        guard var legacy = try? JSONDecoder().decode(Self.self, from: data), !legacy.isLocalOnly else { return nil }
+        legacy.localStorageID = nil
+        return legacy
     }
 }
 
@@ -192,6 +198,19 @@ struct AttachmentService {
         return text
     }
 
+    func stageOutgoing(id: UUID, name: String, kind: MediaKind, data: Data, file: URL?) throws -> ChatAttachment {
+        let digest = SHA256.hash(data: Data(id.uuidString.utf8))
+        let identifier = digest.prefix(24).map { String(format: "%02x", $0) }.joined()
+        let base = URL(string: "sipclient-local://draft")!
+        return try saveOutgoing(id: identifier, name: name, kind: kind, base: base, data: data, file: file)
+    }
+
+    func removeStaged(_ attachment: ChatAttachment) {
+        guard attachment.isLocalOnly || attachment.localStorageID != nil,
+              let file = try? localFile(attachment, outgoing: true) else { return }
+        try? FileManager.default.removeItem(at: file.deletingLastPathComponent())
+    }
+
     private func saveOutgoing(id: String, name: String, kind: MediaKind, base: URL,
                               data: Data = Data(), file: URL? = nil) throws -> ChatAttachment {
         let filename = (name as NSString).lastPathComponent
@@ -210,8 +229,16 @@ struct AttachmentService {
         let destination = try localFile(attachment, outgoing: true)
         try FileManager.default.createDirectory(at: destination.deletingLastPathComponent(),
                                                 withIntermediateDirectories: true)
+        if attachment.isLocalOnly, FileManager.default.fileExists(atPath: destination.path) {
+            return attachment
+        }
         if let file {
-            try FileManager.default.copyItem(at: file, to: destination)
+            if attachment.isLocalOnly {
+                do { try FileManager.default.linkItem(at: file, to: destination) }
+                catch { try FileManager.default.copyItem(at: file, to: destination) }
+            } else {
+                try FileManager.default.copyItem(at: file, to: destination)
+            }
             try FileManager.default.setAttributes([.protectionKey: FileProtectionType.complete],
                                                   ofItemAtPath: destination.path)
         } else {
@@ -221,7 +248,8 @@ struct AttachmentService {
     }
 
     func localFile(_ attachment: ChatAttachment, outgoing: Bool) throws -> URL {
-        let id = attachment.url.lastPathComponent
+        guard outgoing || !attachment.isLocalOnly else { throw AttachmentError.download }
+        let id = outgoing ? attachment.localFileID : attachment.url.lastPathComponent
         guard ChatAttachment.validID(id) else { throw AttachmentError.download }
         let root = try outgoing ? ShareInbox.sentFolder(account) : ShareInbox.accountDirectory(account.storageKey)
         let folder = root.appendingPathComponent(outgoing ? "SIPAttachments" : "SIPReceivedAttachments", isDirectory: true)

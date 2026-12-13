@@ -1,5 +1,9 @@
 # 更新日志
 
+## 1.1.077 · 2026-12-13
+
+- Show outgoing media from a local copy before uploading and preserve its preview when the upload fails.
+
 ## 1.1.076 · 2026-12-13
 
 - Start loading thumbnails when an already visible outgoing message receives its uploaded attachment.

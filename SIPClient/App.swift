@@ -253,6 +253,13 @@ final class PhoneModel: ObservableObject {
         guard let account, AccountSession.supports(account) else { return nil }
         return AttachmentService(account: account, session: accountSession)
     }
+
+    func attachmentService(for attachment: ChatAttachment) -> AttachmentService? {
+        if attachment.isLocalOnly || attachment.localStorageID != nil {
+            return storageAccount.map { AttachmentService(account: $0, session: accountSession) }
+        }
+        return attachmentService
+    }
     let voice = VoiceCall()
     private var client: VoiceCall?
     private var receiptTask: Task<Void, Never>?
@@ -278,7 +285,11 @@ final class PhoneModel: ObservableObject {
 
     @Published private(set) var contactsData = Data()
 
-    var storageAccountKey: String? { account?.storageKey ?? rememberedLogin?.historyKey }
+    private var storageAccount: SIPAccount? {
+        account ?? rememberedLogin.map { SIPAccount(host: $0.host, port: $0.port, user: $0.user, password: "") }
+    }
+
+    var storageAccountKey: String? { storageAccount?.storageKey }
 
     private func loadContacts(for key: String) {
         do { contactsData = try SIPContact.loadOrInitialize(accountKey: key) }
@@ -531,21 +542,39 @@ final class PhoneModel: ObservableObject {
         }
 
         let replyQuote = media == nil && uploadedAttachment == nil ? quote : nil
+        let localService = storageAccount.map { AttachmentService(account: $0, session: accountSession) }
         var record = OutgoingMessage(id: id, recipient: recipient, text: text, sentAt: .now,
                                      status: OutgoingMessage.sendingLocally, attachment: uploadedAttachment,
                                      quote: replyQuote, pendingAttachmentName: media?.name)
+        var staged: ChatAttachment?
+        if uploadedAttachment == nil, let media {
+            staged = try? localService?.stageOutgoing(id: id, name: media.name, kind: media.kind,
+                                                      data: media.data, file: media.videoFile?.url)
+            if let staged {
+                record.attachment = staged
+                record.pendingAttachmentName = nil
+            }
+        }
         save(record, key: key)
         var protocolID: String?
         var sendError: Error?
         do {
             guard let account, let client, client.isRegistered else { throw SIPError.connection }
-            if record.attachment == nil, let media {
+            if uploadedAttachment == nil, let media {
                 guard let service = attachmentService else { throw AttachmentError.configuration }
+                let name = staged?.name ?? media.name
+                let uploaded: ChatAttachment
                 if let file = media.videoFile {
-                    record.attachment = try await service.uploadVideo(file.url, name: media.name, recipient: recipient)
+                    uploaded = try await service.uploadVideo(file.url, name: name, recipient: recipient,
+                                                             retainLocalCopy: staged == nil)
                 } else {
-                    record.attachment = try await service.upload(media.data, name: media.name,
-                                                                 kind: media.kind, recipient: recipient)
+                    uploaded = try await service.upload(media.data, name: name, kind: media.kind, recipient: recipient,
+                                                        retainLocalCopy: staged == nil)
+                }
+                record.attachment = uploaded
+                if let staged {
+                    record.attachment?.localStorageID = staged.localFileID
+                    record.attachment?.duration = staged.duration ?? uploaded.duration
                 }
                 record.pendingAttachmentName = nil
             }
@@ -562,7 +591,7 @@ final class PhoneModel: ObservableObject {
             voice.logActivity("MESSAGE Sent id=\(id) status=\(record.status) from=\(account.user) to=\(recipient)")
             if let attachment = record.attachment, attachment.kind == .image, let sharedThumbnail,
                let thumbnail = UIImage(contentsOfFile: sharedThumbnail.path) {
-                try? ChatImageThumbnails.save(thumbnail, for: attachment.url.lastPathComponent, accountKey: key)
+                try? ChatImageThumbnails.save(thumbnail, for: attachment.localFileID, accountKey: key)
             }
             if forwarded { record.shareAcceptedAtUnix = Date.now.timeIntervalSince1970 }
         } catch {
@@ -631,7 +660,7 @@ final class PhoneModel: ObservableObject {
         failedIncomingPhotos.remove(message.id)
         Task {
             defer { preparingIncomingPhotos.remove(message.id) }
-            let key = attachment.url.lastPathComponent
+            let key = attachment.localFileID
             do {
                 let image: UIImage
                 if let stored = ChatImageThumbnails.image(for: key, accountKey: account.storageKey) {
@@ -982,15 +1011,12 @@ final class PhoneModel: ObservableObject {
     }
 
     func localChatMediaBytes(for messages: [OutgoingMessage]) -> Int64 {
-        let storageAccount = account ?? rememberedLogin.map {
-            SIPAccount(host: $0.host, port: $0.port, user: $0.user, password: "")
-        }
         let service = storageAccount.map { AttachmentService(account: $0, session: accountSession) }
         var originals = Set<URL>()
         var imageIDs = Set<String>()
         for message in messages {
             guard let attachment = message.attachment else { continue }
-            if attachment.kind == .image { imageIDs.insert(attachment.url.lastPathComponent) }
+            if attachment.kind == .image { imageIDs.insert(attachment.localFileID) }
             if let service {
                 originals.formUnion(service.localCopyLocations(attachment, outgoing: message.incoming != true))
             }
@@ -1006,11 +1032,14 @@ final class PhoneModel: ObservableObject {
     private func removeImageThumbnails(from messages: [OutgoingMessage]) {
         let removed = Set(messages.map(\.id))
         let retained = Set(history.lazy.filter { !removed.contains($0.id) }
-            .compactMap { $0.attachment?.url.lastPathComponent })
+            .compactMap { $0.attachment?.localFileID })
+        let service = storageAccount.map { AttachmentService(account: $0, session: accountSession) }
         for message in messages {
-            guard let attachment = message.attachment, attachment.kind == .image else { continue }
-            let id = attachment.url.lastPathComponent
-            if !retained.contains(id) { ChatImageThumbnails.remove(id, accountKey: storageAccountKey) }
+            guard let attachment = message.attachment else { continue }
+            let id = attachment.localFileID
+            guard !retained.contains(id) else { continue }
+            if attachment.kind == .image { ChatImageThumbnails.remove(id, accountKey: storageAccountKey) }
+            service?.removeStaged(attachment)
         }
     }
 
@@ -2942,8 +2971,8 @@ struct Conversation: View {
     private func imageSize(for message: OutgoingMessage) -> CGSize? {
         guard let attachment = message.attachment, attachment.kind == .image else { return nil }
         let cachedSize = MessageBubble.cachedThumbnail(for: message.id, account: model.account)?.size
-            ?? ChatImageThumbnails.dimensions(for: attachment.url.lastPathComponent, accountKey: model.storageAccountKey)
-        let localFile = try? model.attachmentService?.localFile(attachment, outgoing: message.incoming != true)
+            ?? ChatImageThumbnails.dimensions(for: attachment.localFileID, accountKey: model.storageAccountKey)
+        let localFile = try? model.attachmentService(for: attachment)?.localFile(attachment, outgoing: message.incoming != true)
         return (cachedSize ?? localFile.flatMap(ChatImageThumbnails.dimensions(at:)))
             .flatMap(ChatImageThumbnails.displaySize(for:))
     }
@@ -3168,11 +3197,11 @@ private struct ConversationMediaThumbnail: View {
             .task(id: message.id) {
                 guard MessageBubble.cachedThumbnail(for: message.id, account: model.account) == nil,
                       let attachment = message.attachment else { return }
-                if !video, let cached = ChatImageThumbnails.image(for: attachment.url.lastPathComponent, accountKey: model.storageAccountKey) {
+                if !video, let cached = ChatImageThumbnails.image(for: attachment.localFileID, accountKey: model.storageAccountKey) {
                     image = cached
                     return
                 }
-                guard let service = model.attachmentService,
+                guard let service = model.attachmentService(for: attachment),
                       let file = try? await service.file(attachment, outgoing: message.incoming != true),
                       !Task.isCancelled else { return }
                 if video {
@@ -4321,26 +4350,26 @@ private struct ChatImageGallery: View {
     }
 
     private func loadNearby(_ id: UUID) async {
-        guard let service = model.attachmentService else { return }
         let neighbors = adjacentPhotos(to: id)
         let nearby = neighbors + selection.media.filter { $0.id == id }
         var thumbnails: [UUID: UIImage] = [:]
         for item in nearby {
             guard let attachment = item.attachment, attachment.kind == .image,
                   let image = storedThumbnails[item.id]
-                    ?? ChatImageThumbnails.image(for: attachment.url.lastPathComponent, accountKey: model.storageAccountKey) else { continue }
+                    ?? ChatImageThumbnails.image(for: attachment.localFileID, accountKey: model.storageAccountKey) else { continue }
             thumbnails[item.id] = image
         }
         storedThumbnails = thumbnails
         for item in nearby where files[item.id] == nil {
-            guard let attachment = item.attachment,
+            guard let attachment = item.attachment, let service = model.attachmentService(for: attachment),
                   let url = try? service.localFile(attachment, outgoing: item.incoming != true),
                   FileManager.default.fileExists(atPath: url.path) else { continue }
             files[item.id] = url
         }
         await loadSelected(id)
         for item in neighbors where files[item.id] == nil && storedThumbnails[item.id] == nil {
-            guard !Task.isCancelled, let attachment = item.attachment else { return }
+            guard !Task.isCancelled else { return }
+            guard let attachment = item.attachment, let service = model.attachmentService(for: attachment) else { continue }
             let file = try? await service.file(attachment, outgoing: item.incoming != true)
             if Task.isCancelled { return }
             files[item.id] = file
@@ -4350,7 +4379,7 @@ private struct ChatImageGallery: View {
     private func loadSelected(_ id: UUID) async {
         guard let message = selection.media.first(where: { $0.id == id }),
               files[id] == nil || message.incoming == true,
-              let attachment = message.attachment, let service = model.attachmentService else { return }
+              let attachment = message.attachment, let service = model.attachmentService(for: attachment) else { return }
         failedID = nil
         if files[id] == nil, storedThumbnails[id] != nil { return }
         do {
@@ -5033,7 +5062,7 @@ private struct ChatQuoteLabel: View {
             thumbnail = nil
             guard let photo, let attachment = photo.attachment else { return }
             let local = try? service?.localFile(attachment, outgoing: photo.incoming != true)
-            let key = attachment.url.lastPathComponent
+            let key = attachment.localFileID
             let accountKey = service?.account.storageKey
             let image = await Task.detached(priority: .utility) {
                 ChatImageThumbnails.image(for: key, accountKey: accountKey) ?? local.flatMap { chatPhotoImage($0, maxPixels: 100) }
@@ -5365,7 +5394,7 @@ private struct MessageBubble: View {
     private func loadThumbnail(_ attachment: ChatAttachment) async {
         guard thumbnail == nil, !Task.isCancelled else { return }
         let key = thumbnailKey
-        let attachmentID = attachment.url.lastPathComponent
+        let attachmentID = attachment.localFileID
         let accountKey = model.storageAccountKey
         if let cached = Self.thumbnailCache.object(forKey: key) {
             thumbnail = cached
@@ -5375,7 +5404,7 @@ private struct MessageBubble: View {
             thumbnail = stored
             return
         }
-        guard model.account != nil else { return }
+        guard model.storageAccountKey != nil else { return }
         imageUnavailable = false
         do {
             let file = try await attachmentFile(attachment)
@@ -5424,7 +5453,7 @@ private struct MessageBubble: View {
     }
 
     private func attachmentFile(_ attachment: ChatAttachment) async throws -> URL {
-        guard let service = model.attachmentService else { throw AttachmentError.configuration }
+        guard let service = model.attachmentService(for: attachment) else { throw AttachmentError.configuration }
         let id = message.remoteID ?? message.id
         do {
             let local = try service.localFile(attachment, outgoing: !incoming)
