@@ -283,8 +283,8 @@ enum ShareInbox {
         }
     }
 
-    static func clearSession() {
-        if let previous = currentSession(), let group = keychainGroup {
+    static func clearSession(removeCredentials: Bool = true) {
+        if removeCredentials, let previous = currentSession(), let group = keychainGroup {
             SavedSIPPassword.remove(for: previous.legacyCredentialKey, accessGroup: group)
             SavedSIPPassword.remove(for: "share-attachment-session:" + previous.user + "@" + previous.host.lowercased(),
                                     accessGroup: group)

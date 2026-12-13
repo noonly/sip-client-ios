@@ -1,5 +1,9 @@
 # 更新日志
 
+## 1.1.081 · 2026-12-13
+
+- Start SIP registration for the selected account before waiting for old push routes and token revocations.
+
 ## 1.1.080 · 2026-12-13
 
 - Add saved SIP account management with account switching and confirmed deletion of the account directory and saved credentials.

@@ -252,8 +252,10 @@ final class PhoneModel: ObservableObject {
     private var loggingOut = false
 
     private var publishedVoIPDevice: (account: String, token: String, date: Date)?
-    let accountSession = AccountSession()
-    private let photoShareSession = ShareInbox.attachmentSession()
+    private(set) var accountSession = AccountSession()
+    private var photoShareSession = ShareInbox.attachmentSession()
+    private var switchPushCleanup: Task<Void, Never>?
+    private var voipDeviceUpdates = 0
 
     var attachmentService: AttachmentService? {
         guard let account, AccountSession.supports(account) else { return nil }
@@ -360,6 +362,7 @@ final class PhoneModel: ObservableObject {
     }
 
     func publishMessageDevice(remove: Bool = false) async {
+        if !remove { await switchPushCleanup?.value }
         guard let account, AccountSession.supports(account), let token = messagePushToken,
               let environment = Bundle.main.object(forInfoDictionaryKey: "VoIPPushEnvironment") as? String,
               ["sandbox", "production"].contains(environment) else { return }
@@ -405,12 +408,15 @@ final class PhoneModel: ObservableObject {
     }
 
     fileprivate func publishVoIPDevice(removing revoked: String? = nil) async {
+        if revoked == nil { await switchPushCleanup?.value }
         guard let account, AccountSession.supports(account),
               let token = revoked ?? voipPush?.token,
               let environment = Bundle.main.object(forInfoDictionaryKey: "VoIPPushEnvironment") as? String,
               ["sandbox", "production"].contains(environment) else { return }
         if revoked == nil, let sent = publishedVoIPDevice, sent.account == account.identity,
            sent.token == token, Date.now.timeIntervalSince(sent.date) < 3600 { return }
+        voipDeviceUpdates += 1
+        defer { voipDeviceUpdates -= 1 }
         do {
             try await accountSession.updateVoIPDevice(account, token: token, environment: environment, remove: revoked != nil)
             guard self.account?.identity == account.identity else { return }
@@ -1089,14 +1095,59 @@ final class PhoneModel: ObservableObject {
         }
         managingAccounts = true
         defer { managingAccounts = false }
-        if signedIn { await logout() }
+        if signedIn { beginAccountSwitch() }
         history = loadHistory(key: target.historyKey)
         loadContacts(for: target.historyKey)
         voice.prepareActivityLog(user: target.user, host: target.host, port: target.port)
         voice.restoreMissedCallBadge(user: target.user, host: target.host, port: target.port)
         target.store()
         rememberedLogin = target
+        let start = ContinuousClock.now
         await restoreLogin()
+        let elapsed = ContinuousClock.now - start
+        let milliseconds = elapsed.components.seconds * 1000 + elapsed.components.attoseconds / 1_000_000_000_000_000
+        voice.logActivity("ACCOUNT switch registrationElapsedMs=\(milliseconds) registered=\(voice.isRegistered)")
+        await switchPushCleanup?.value
+        switchPushCleanup = nil
+    }
+
+    private func beginAccountSwitch() {
+        let previous = account ?? storageAccount
+        let oldSession = accountSession
+        let oldShareSession = photoShareSession
+        let remoteToken = messagePushToken
+        let voipToken = voipPush?.token
+        let environment = Bundle.main.object(forInfoDictionaryKey: "VoIPPushEnvironment") as? String
+        accountSession = AccountSession()
+        photoShareSession = ShareInbox.attachmentSession()
+
+        loggingOut = true
+        detachLocalAccount(removeShareCredentials: false)
+        loggingOut = false
+        switchPushCleanup = Task { [weak self] in
+            guard let self else { return }
+            // Finish older push requests before changing ownership of the token.
+            while self.updatingMessageDevice || self.voipDeviceUpdates > 0 {
+                try? await Task.sleep(for: .milliseconds(25))
+            }
+            if let previous, let environment, AccountSession.supports(previous) {
+                async let message: Void = self.removePushForSwitch(previous, session: oldSession,
+                                                                    token: remoteToken, environment: environment, messaging: true)
+                async let call: Void = self.removePushForSwitch(previous, session: oldSession,
+                                                                 token: voipToken, environment: environment, messaging: false)
+                _ = await (message, call)
+            }
+            async let end: Void = oldSession.end(previous)
+            async let endShare: Void? = oldShareSession?.end(previous)
+            _ = await (end, endShare)
+        }
+    }
+
+    private func removePushForSwitch(_ account: SIPAccount, session: AccountSession,
+                                     token: String?, environment: String, messaging: Bool) async {
+        guard let token, ["sandbox", "production"].contains(environment) else { return }
+        try? await session.updateVoIPDevice(account, token: token, environment: environment,
+                                            remove: true, mutedSenders: messaging ? "" : nil)
     }
 
     fileprivate func deleteSavedAccount(_ target: RememberedSIPLogin) async {
@@ -1150,9 +1201,19 @@ final class PhoneModel: ObservableObject {
         await publishMessageDevice(remove: true)
         messagePushDestination = nil
         if let token = voipPush?.token { await publishVoIPDevice(removing: token) }
+        let previousAccount = account ?? storageAccount
+        await photoShareSession?.end(previousAccount)
+        detachLocalAccount(removeShareCredentials: true)
+        await accountSession.end(previousAccount)
+    }
+
+    private func detachLocalAccount(removeShareCredentials: Bool) {
         RememberedSIPLogin.clear()
-        await photoShareSession?.end(account)
-        ShareInbox.clearSession()
+        ShareInbox.clearSession(removeCredentials: removeShareCredentials)
+        retryMessageDevice = false
+        publishedMessageDevice = nil
+        publishedVoIPDevice = nil
+        messagePushDestination = nil
         rememberedLogin = nil
         restoreError = nil
         receiptTask?.cancel()
@@ -1163,10 +1224,8 @@ final class PhoneModel: ObservableObject {
         voice.onReceipt = nil
         voice.onTyping = nil
         typingPeers.removeAll()
-        sending = true
         client = nil
         voice.stop()
-        let previousAccount = account
         account = nil
         history = []
         contactsData = Data()
@@ -1175,8 +1234,6 @@ final class PhoneModel: ObservableObject {
         preparingIncomingPhotos.removeAll()
         failedIncomingPhotos.removeAll()
         MessageBubble.clearThumbnailCache()
-        await accountSession.end(previousAccount)
-        sending = false
     }
 }
 
@@ -1658,7 +1715,7 @@ private struct Dashboard: View {
 
                     Button(AppLanguage.text("退出登录"), role: .destructive) {
                         Task { await model.logout() }
-                    }.disabled(model.sending || model.connecting)
+                    }.disabled(model.sending || model.connecting || model.managingAccounts)
                 }
                 .navigationTitle(AppLanguage.text("设置"))
                 .alert(item: $historyToDelete) { deletion in
