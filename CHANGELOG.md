@@ -1,5 +1,9 @@
 # 更新日志
 
+## 1.1.087 · 2026-12-13
+
+- Open the contact editor from the chat header and prefill the SIP address for unsaved contacts.
+
 ## 1.1.086 · 2026-12-13
 
 - Include the app version and Git build revision in the SIP User-Agent alongside the device model identifier.

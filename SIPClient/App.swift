@@ -2572,7 +2572,7 @@ struct Conversation: View {
     let dial: (String) -> Void
     let openMessages: (String) -> Void
     @Binding var dismissedChatReminders: Set<UUID>
-    @State private var showingContactDetails = false
+    @State private var showingContactEditor = false
     @State private var showingConversationSettings = false
     @Environment(\.scenePhase) private var scenePhase
     @State private var draft = ""
@@ -2972,7 +2972,7 @@ struct Conversation: View {
             }
             ToolbarItem(placement: .principal) {
                 Button {
-                    showingContactDetails = true
+                    showingContactEditor = true
                 } label: {
                     HStack(spacing: 6) {
                         ContactAvatar(data: contact?.avatar, size: 26)
@@ -2982,7 +2982,7 @@ struct Conversation: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityHint(AppLanguage.text("好友详情"))
+                .accessibilityHint(AppLanguage.text(contact == nil ? "添加好友" : "编辑好友"))
             }
         }
         .toolbar {
@@ -2999,10 +2999,15 @@ struct Conversation: View {
         .navigationDestination(isPresented: $showingConversationSettings) {
             ConversationSettingsPage(model: model, recipient: recipient)
         }
-        .navigationDestination(isPresented: $showingContactDetails) {
-            ContactDetails(id: contact?.id, fallbackRecipient: recipient, model: model, dial: dial) { number in
-                showingContactDetails = false
-                if number != recipient { openMessages(number) }
+        .navigationDestination(isPresented: $showingContactEditor) {
+            if let account = model.account {
+                let port = account.port == 5060 ? "" : ":\(account.port)"
+                ContactEditor(draft: contact ?? SIPContact(address: "sip:\(recipient)@\(account.host)\(port)"),
+                              existing: contact != nil) { updated in
+                    guard let data = SIPContact.saving(updated, in: model.contactsData) else { return false }
+                    return model.saveContacts(data)
+                }
+                .toolbar(.hidden, for: .tabBar)
             }
         }
         .fullScreenCover(isPresented: $showingCamera) {
