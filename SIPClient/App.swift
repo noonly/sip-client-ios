@@ -1526,18 +1526,6 @@ private struct Dashboard: View {
     @State private var historyToDelete: HistoryDeletion?
     @State private var conversationToDelete: String?
 
-    private var appVersion: String {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "—"
-    }
-
-    private static let buildRevision: String = {
-        guard let url = Bundle.main.url(forResource: "GitRevision", withExtension: "txt"),
-              let revision = try? String(contentsOf: url, encoding: .utf8)
-                .trimmingCharacters(in: .whitespacesAndNewlines),
-              !revision.isEmpty else { return "—" }
-        return revision
-    }()
-
     var body: some View {
         let unread = model.unreadByConversation
         let contacts = SIPContact.byRecipient(model.contactsData, account: model.account)
@@ -1717,8 +1705,8 @@ private struct Dashboard: View {
                     }
 
                     Section {
-                        LabeledContent(AppLanguage.text("App 版本号"), value: appVersion)
-                        LabeledContent(AppLanguage.text("编译版本号"), value: Self.buildRevision)
+                        LabeledContent(AppLanguage.text("App 版本号"), value: AppBuildInfo.appVersion ?? "—")
+                        LabeledContent(AppLanguage.text("编译版本号"), value: AppBuildInfo.buildRevision ?? "—")
                     }
 
                     Button(AppLanguage.text("退出登录"), role: .destructive) {

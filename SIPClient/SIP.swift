@@ -3,6 +3,18 @@ import Darwin
 import Foundation
 import Network
 
+enum AppBuildInfo {
+    static let appVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+
+    static let buildRevision: String? = {
+        guard let url = Bundle.main.url(forResource: "GitRevision", withExtension: "txt"),
+              let revision = try? String(contentsOf: url, encoding: .utf8)
+                .trimmingCharacters(in: .whitespacesAndNewlines),
+              !revision.isEmpty else { return nil }
+        return revision
+    }()
+}
+
 enum SIPUserAgent {
     static let value: String = {
         let model: String
@@ -19,7 +31,9 @@ enum SIPUserAgent {
                 model = "Unknown"
             }
         }
-        return "AamzonBerry-\(model)"
+        let version = AppBuildInfo.appVersion ?? "Unknown"
+        let revision = AppBuildInfo.buildRevision ?? "Unknown"
+        return "AamzonBerry/\(version)(\(revision)) \(model)"
     }()
 }
 

@@ -1,5 +1,9 @@
 # 更新日志
 
+## 1.1.086 · 2026-12-13
+
+- Include the app version and Git build revision in the SIP User-Agent alongside the device model identifier.
+
 ## 1.1.085 · 2026-12-13
 
 - Set the SIP User-Agent to AamzonBerry followed by the device model identifier.
