@@ -188,18 +188,17 @@ struct CPIMMessage {
                       mime: "text/plain; charset=UTF-8", additionalHeaders: replyHeaders)
     }
 
-    static func receipt(for id: String, displayed: Bool, from: String, to: String) -> String {
+    static func receipt(for id: String, displayed: Bool) -> String {
         let display = displayed ? "display" : "delivery"
         let state = displayed ? "displayed" : "delivered"
         let safeID = id.replacingOccurrences(of: "&", with: "&amp;")
             .replacingOccurrences(of: "<", with: "&lt;")
             .replacingOccurrences(of: ">", with: "&gt;")
         let date = Date.now.formatted(.iso8601)
-        let xml = """
+        return """
         <?xml version="1.0" encoding="UTF-8"?>
         <imdn xmlns="urn:ietf:params:xml:ns:imdn"><message-id>\(safeID)</message-id><datetime>\(date)</datetime><\(display)-notification><status><\(state)/></status></\(display)-notification></imdn>
         """
-        return encode(xml, from: from, to: to, id: UUID(), sentAt: .now, disposition: nil, mime: notificationType)
     }
 
     private static func encode(_ body: String, from: String, to: String, id: UUID,
@@ -211,7 +210,6 @@ struct CPIMMessage {
         if let disposition { headers.append("imdn.Disposition-Notification: \(disposition)") }
         headers += additionalHeaders
         headers += ["", "Content-Type: \(mime)"]
-        if disposition == nil { headers.append("Content-Disposition: notification") }
         headers += ["Content-Length: \(body.utf8.count)", "", body]
         return headers.joined(separator: "\r\n")
     }

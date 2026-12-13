@@ -405,7 +405,12 @@ final class VoiceCall: NSObject, ObservableObject {
         let nat = try core.createNatPolicy()
         nat.iceEnabled = true
         core.natPolicy = nat
-        core.imNotifPolicy?.enableAll()
+        if let notifications = core.imNotifPolicy {
+            notifications.enableAll()
+            notifications.sendImdnDelivered = false
+            notifications.sendImdnDisplayed = false
+            notifications.sendImdnDeliveryError = false
+        }
 
         let delegate = CoreDelegateStub(
             onCallStateChanged: { [weak self] callbackCore, call, state, _ in
@@ -728,7 +733,11 @@ final class VoiceCall: NSObject, ObservableObject {
             chat = try room.createEmptyMessage()
         }
         let content = try Factory.Instance.createContent()
-        if contentType == CPIMMessage.type && !nativeCPIM {
+        if contentType == CPIMMessage.notificationType {
+            content.type = "message"
+            content.subtype = "imdn+xml"
+            content.disposition = "notification"
+        } else if contentType == CPIMMessage.type && !nativeCPIM {
             content.type = "message"
             content.subtype = "cpim"
         } else {
@@ -831,7 +840,10 @@ final class VoiceCall: NSObject, ObservableObject {
         let sipDate = Self.sipMessageDateFormatter.date(from: message.getCustomHeader(headerName: "Date"))
         let sdkDate = message.time > 0 ? Date(timeIntervalSince1970: TimeInterval(message.time)) : nil
         let sentAt = sipDate ?? sdkDate
-        if let text = message.utf8Text {
+        if let content = message.contents.first, content.type == "message",
+           content.subtype == "imdn+xml", let text = content.utf8Text {
+            onMessage?(sender, text, id, CPIMMessage.notificationType, message.messageId, sentAt, nil)
+        } else if let text = message.utf8Text {
             onMessage?(sender, text, id, "text/plain", message.messageId, sentAt, message.replyMessageId)
         } else if let content = message.contents.first, let text = content.utf8Text {
             onMessage?(sender, text, id, "\(content.type)/\(content.subtype)", message.messageId, sentAt, message.replyMessageId)

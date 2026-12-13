@@ -1,5 +1,9 @@
 # 更新日志
 
+## 1.1.083 · 2026-12-13
+
+- Send delivery and read receipts as direct message/imdn+xml SIP messages using the original message ID.
+
 ## 1.1.082 · 2026-12-13
 
 - Send typing indicators as uncompressed application/im-iscomposing+xml SIP messages without CPIM wrapping.

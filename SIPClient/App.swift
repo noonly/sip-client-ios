@@ -651,11 +651,12 @@ final class PhoneModel: ObservableObject {
             let original = history.first { $0.recipient == sender && $0.matchesReference(sourceID) }
             return ChatQuote(summary: original?.summary ?? AppLanguage.text("找不到原消息"), sourceID: sourceID)
         }
+        let dispositions = cpim?.dispositions ?? ["positive-delivery", "display"]
         let message = OutgoingMessage(id: UUID(), recipient: sender, text: text,
                                       sentAt: cpim?.sentAt ?? sentAt ?? .now, status: 200,
                                       incoming: true, attachment: attachment,
                                       delivery: visibleConversation == sender ? .read : .received,
-                                      remoteID: localID, cpimID: wireID, dispositions: cpim?.dispositions,
+                                      remoteID: localID, cpimID: wireID, dispositions: dispositions,
                                       quote: standardQuote)
         if attachment?.kind == .image { prepareIncomingPhoto(message) }
         save(message, for: account)
@@ -796,10 +797,9 @@ final class PhoneModel: ObservableObject {
                 self.sending = true
                 let result: Int?
                 if let id = message.cpimID {
-                    let body = CPIMMessage.receipt(for: id, displayed: state == .read,
-                                                   from: account.identity,
-                                                   to: "sip:\(message.recipient)@\(account.host)")
-                    result = try? await client.message(to: message.recipient, body: body, contentType: CPIMMessage.type)
+                    let body = CPIMMessage.receipt(for: id, displayed: state == .read)
+                    result = try? await client.message(to: message.recipient, body: body,
+                                                       contentType: CPIMMessage.notificationType)
                 } else {
                     result = nil
                 }
