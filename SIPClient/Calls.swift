@@ -287,6 +287,7 @@ final class VoiceCall: NSObject, ObservableObject {
     private var pushTimeout: Task<Void, Never>?
     private var pushAudioActive = false
 
+    private var typingTransport: SIPClient?
     private var registrationPaused = false
     private var unregisterTask: UIBackgroundTaskIdentifier = .invalid
     @Published private(set) var incoming = false
@@ -615,6 +616,7 @@ final class VoiceCall: NSObject, ObservableObject {
 
     func setRegistrationPaused(_ paused: Bool) {
         registrationPaused = paused
+        if paused { closeTypingTransport() }
         refreshSharedRoomsAndRegistration()
     }
 
@@ -667,6 +669,7 @@ final class VoiceCall: NSObject, ObservableObject {
     }
 
     func stop() {
+        closeTypingTransport()
         resetVoIPPush()
         endUnregisterTask()
         finishRegistration(.failure(SIPError.connection))
@@ -846,9 +849,28 @@ final class VoiceCall: NSObject, ObservableObject {
     }
 
     func compose(to user: String) {
-        guard isRegistered, !registrationPaused, let core, let configuration,
-              let room = try? chatRoom(for: user, core: core, configuration: configuration) else { return }
-        room.compose()
+        guard isRegistered, !registrationPaused, let configuration, SIPAccount.validUser(user) else { return }
+        if let typingTransport {
+            Task { await typingTransport.compose(to: user) }
+            return
+        }
+
+        let transport = SIPClient(account: configuration)
+        typingTransport = transport
+        Task {
+            do {
+                _ = try await transport.start(registering: false)
+                guard typingTransport === transport, isRegistered, !registrationPaused else { return }
+                await transport.compose(to: user)
+            } catch {
+                if typingTransport === transport { closeTypingTransport() }
+            }
+        }
+    }
+
+    private func closeTypingTransport() {
+        typingTransport?.close()
+        typingTransport = nil
     }
 
     func markRead(_ sender: String) { rooms[sender]?.markAsRead() }

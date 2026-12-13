@@ -1,5 +1,9 @@
 # 更新日志
 
+## 1.1.082 · 2026-12-13
+
+- Send typing indicators as uncompressed application/im-iscomposing+xml SIP messages without CPIM wrapping.
+
 ## 1.1.081 · 2026-12-13
 
 - Start SIP registration for the selected account before waiting for old push routes and token revocations.

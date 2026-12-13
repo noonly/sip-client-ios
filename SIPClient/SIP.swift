@@ -122,7 +122,8 @@ final class SIPClient {
     }
 
     func compose(to user: String) async {
-        guard !requesting, Date.now.timeIntervalSince(lastComposing[user] ?? .distantPast) >= 5 else { return }
+        guard !localAddress.isEmpty, !requesting,
+              Date.now.timeIntervalSince(lastComposing[user] ?? .distantPast) >= 5 else { return }
         lastComposing[user] = .now
         let body = """
         <isComposing xmlns="urn:ietf:params:xml:ns:im-iscomposing"><state>active</state><refresh>10</refresh></isComposing>
@@ -131,6 +132,7 @@ final class SIPClient {
     }
 
     func close() {
+        localAddress = ""
         finish(.failure(SIPError.connection))
         connection.cancel()
     }
