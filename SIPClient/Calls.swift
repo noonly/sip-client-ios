@@ -352,6 +352,12 @@ final class VoiceCall: NSObject, ObservableObject {
         activityLog = try? SIPActivityLog(accountKey: ShareInbox.accountKey(user: user, host: host))
     }
 
+    func discardActivityLog() async throws {
+        let log = activityLog
+        activityLog = nil
+        try await log?.clear()
+    }
+
     func logActivity(_ event: String) {
         activityLog?.append("[\(Date.now.formatted(.iso8601))] \(event)")
     }

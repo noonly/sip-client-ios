@@ -1,5 +1,9 @@
 # 更新日志
 
+## 1.1.080 · 2026-12-13
+
+- Add saved SIP account management with account switching and confirmed deletion of the account directory and saved credentials.
+
 ## 1.1.079 · 2026-12-13
 
 - Require a choice before saving passwords on manual sign-in, and limit typing indicators to active SIP sessions.

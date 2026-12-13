@@ -57,6 +57,25 @@ enum AppLanguage: String, CaseIterable, Identifiable {
 enum SavedSIPPassword {
     private static let service = "local.sip.extensionclient.credentials"
 
+    static func accountKeys() throws -> [String] {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecReturnAttributes as String: true,
+            kSecMatchLimit as String: kSecMatchLimitAll
+        ]
+        var result: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        if status == errSecItemNotFound { return [] }
+        guard status == errSecSuccess else { throw NSError(domain: NSOSStatusErrorDomain, code: Int(status)) }
+        let items = result as? [[String: Any]] ?? []
+        return items.sorted {
+            let lhs = $0[kSecAttrModificationDate as String] as? Date ?? .distantPast
+            let rhs = $1[kSecAttrModificationDate as String] as? Date ?? .distantPast
+            return lhs > rhs
+        }.compactMap { $0[kSecAttrAccount as String] as? String }
+    }
+
     static func load(for account: String, accessGroup: String? = nil) -> String? {
         var query = attributes(for: account, accessGroup: accessGroup)
         query[kSecReturnData as String] = true
@@ -83,7 +102,8 @@ enum SavedSIPPassword {
         return SecItemAdd(item as CFDictionary, nil) == errSecSuccess
     }
 
-    static func remove(for account: String, accessGroup: String? = nil) {
+    @discardableResult
+    static func remove(for account: String, accessGroup: String? = nil) -> OSStatus {
         SecItemDelete(attributes(for: account, accessGroup: accessGroup) as CFDictionary)
     }
 

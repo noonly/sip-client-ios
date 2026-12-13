@@ -6,6 +6,7 @@ import PhotosUI
 import QuickLook
 import QuickLookThumbnailing
 import PushKit
+import Security
 import SwiftUI
 import UniformTypeIdentifiers
 import UIKit
@@ -34,7 +35,7 @@ struct ExtensionApp: App {
                     StartupView()
                 } else if model.signedIn {
                     Dashboard(model: model, tab: $tab, language: $language, unreadMissedCalls: unreadMissedCalls)
-                        .id(language)
+                        .id(DashboardIdentity(language: language, accountKey: model.storageAccountKey))
                 } else {
                     Login(model: model, language: $language)
                 }
@@ -107,6 +108,11 @@ struct ExtensionApp: App {
         importedPhotos = photos
         showingImportedPhotos = true
     }
+}
+
+private struct DashboardIdentity: Hashable {
+    let language: AppLanguage
+    let accountKey: String?
 }
 
 private struct StartupView: View {
@@ -1060,6 +1066,82 @@ final class PhoneModel: ObservableObject {
         persist(for: account)
     }
 
+    @Published fileprivate private(set) var managingAccounts = false
+
+    fileprivate var canManageAccounts: Bool {
+        !managingAccounts && !loggingOut && !sending && !connecting && !voice.phase.active && !processingSharedPhotos
+    }
+
+    fileprivate func savedAccounts() throws -> [RememberedSIPLogin] {
+        let current = storageAccount.map { RememberedSIPLogin(host: $0.host, port: $0.port, user: $0.user) }
+        let available = try SavedSIPPassword.accountKeys().compactMap(RememberedSIPLogin.init(credentialKey:))
+        var seen = Set<String>()
+        let ordered = (current.map { active in available.filter { $0.credentialKey == active.credentialKey } } ?? [])
+            + available
+        return ordered.filter { seen.insert($0.historyKey).inserted }
+    }
+
+    fileprivate func switchAccount(to target: RememberedSIPLogin) async {
+        guard canManageAccounts else { return }
+        guard SavedSIPPassword.load(for: target.credentialKey) != nil else {
+            error = AppLanguage.text("找不到已保存的密码，请重新登录。")
+            return
+        }
+        managingAccounts = true
+        defer { managingAccounts = false }
+        if signedIn { await logout() }
+        history = loadHistory(key: target.historyKey)
+        loadContacts(for: target.historyKey)
+        voice.prepareActivityLog(user: target.user, host: target.host, port: target.port)
+        voice.restoreMissedCallBadge(user: target.user, host: target.host, port: target.port)
+        target.store()
+        rememberedLogin = target
+        await restoreLogin()
+    }
+
+    fileprivate func deleteSavedAccount(_ target: RememberedSIPLogin) async {
+        guard canManageAccounts else { return }
+        managingAccounts = true
+        defer { managingAccounts = false }
+        do {
+            let matchingKeys = try SavedSIPPassword.accountKeys().compactMap(RememberedSIPLogin.init(credentialKey:))
+                .filter { $0.historyKey == target.historyKey }
+                .map(\.credentialKey)
+            if storageAccountKey == target.historyKey {
+                await logout()
+                try await voice.discardActivityLog()
+            }
+            WebLinkCard.cancelPendingPreviews(accountKey: target.historyKey)
+            let folder = try ShareInbox.accountDirectory(target.historyKey)
+            do { try FileManager.default.removeItem(at: folder) }
+            catch let error as CocoaError where error.code == .fileNoSuchFile {}
+
+            let account = SIPAccount(host: target.host, port: target.port, user: target.user, password: "")
+            await AccountSession().end(account)
+            await ShareInbox.attachmentSession()?.end(account)
+
+            for credential in Set(matchingKeys + [target.credentialKey]) {
+                try ShareInbox.removeLegacyPassword(for: credential)
+                let status = SavedSIPPassword.remove(for: credential)
+                guard status == errSecSuccess || status == errSecItemNotFound else {
+                    throw NSError(domain: NSOSStatusErrorDomain, code: Int(status))
+                }
+            }
+            let defaults = UserDefaults.standard
+            for key in defaults.dictionaryRepresentation().keys where
+                key.hasPrefix("account-v2.conversation-muted.\(target.historyKey)/") {
+                defaults.removeObject(forKey: key)
+            }
+            for key in ["account-v2.callHangUps.\(target.historyKey)",
+                        "account-v2.missedCallsBadge.\(target.historyKey).seen",
+                        "account-v2.missedCallsBadge.\(target.historyKey).unread"] {
+                defaults.removeObject(forKey: key)
+            }
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
     func logout() async {
         guard signedIn, !sending, !connecting else { return }
         loggingOut = true
@@ -1107,6 +1189,21 @@ fileprivate struct RememberedSIPLogin: Codable {
 
     var credentialKey: String { "\(user)@\(host.lowercased()):\(port)" }
     var historyKey: String { ShareInbox.accountKey(user: user, host: host) }
+
+    init(host: String, port: UInt16, user: String) {
+        self.host = host
+        self.port = port
+        self.user = user
+    }
+
+    init?(credentialKey: String) {
+        let parts = credentialKey.split(separator: "@", omittingEmptySubsequences: false)
+        guard parts.count == 2, SIPAccount.validUser(String(parts[0])) else { return nil }
+        let endpoint = parts[1].split(separator: ":", omittingEmptySubsequences: false)
+        guard endpoint.count == 2, ServerConfiguration.validSIPHost(String(endpoint[0])),
+              let port = UInt16(endpoint[1]), port > 0 else { return nil }
+        self.init(host: String(endpoint[0]), port: port, user: String(parts[0]))
+    }
 
     static func load() -> Self? {
         guard let data = UserDefaults.standard.data(forKey: storageKey) else { return nil }
@@ -1211,7 +1308,7 @@ struct Login: View {
                     }
                     .buttonStyle(.borderedProminent)
                     .controlSize(.large)
-                    .disabled(!valid || model.connecting)
+                    .disabled(!valid || model.connecting || model.managingAccounts)
                     .listRowInsets(EdgeInsets())
                     .listRowBackground(Color.clear)
                 }
@@ -1529,6 +1626,9 @@ private struct Dashboard: View {
                             Button(AppLanguage.text("登录")) { Task { await model.restoreLogin() } }
                         }
                     }
+                    NavigationLink(AppLanguage.text("账号")) {
+                        SavedAccountsPage(model: model)
+                    }
                     Section {
                         LanguagePicker(language: $language)
                         NavigationLink(AppLanguage.text("通知")) {
@@ -1631,6 +1731,66 @@ private struct Dashboard: View {
         conversations = [number]
         tab = .messages
         if scenePhase == .active { model.showConversation(number) }
+    }
+}
+
+private struct SavedAccountsPage: View {
+    @ObservedObject var model: PhoneModel
+    @State private var accounts: [RememberedSIPLogin] = []
+    @State private var accountToDelete: RememberedSIPLogin?
+
+    var body: some View {
+        List {
+            if accounts.isEmpty {
+                ContentUnavailableView(AppLanguage.text("暂无已保存的账号"), systemImage: "person.crop.circle")
+            }
+            ForEach(accounts, id: \.historyKey) { account in
+                let current = model.storageAccountKey == account.historyKey
+                HStack(spacing: 12) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(account.user).font(.headline)
+                        Text("\(account.host):\(account.port)").font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    if current {
+                        Text(AppLanguage.text("当前账号")).font(.caption).foregroundStyle(.secondary)
+                    } else {
+                        Button(AppLanguage.text("切换")) { Task { await model.switchAccount(to: account) } }
+                            .buttonStyle(.bordered)
+                            .disabled(!model.canManageAccounts)
+                    }
+                    Button(role: .destructive) { accountToDelete = account } label: {
+                        Image(systemName: "trash")
+                    }
+                    .buttonStyle(.borderless)
+                    .accessibilityLabel(AppLanguage.text("删除账号及本机记录"))
+                    .disabled(!model.canManageAccounts)
+                }
+            }
+            Button(AppLanguage.text("登录其他账号")) { Task { await model.logout() } }
+                .disabled(!model.canManageAccounts)
+        }
+        .navigationTitle(AppLanguage.text("账号"))
+        .task { refresh() }
+        .alert(AppLanguage.text("删除账号及本机记录"), isPresented: Binding(
+            get: { accountToDelete != nil },
+            set: { if !$0 { accountToDelete = nil } }
+        ), presenting: accountToDelete) { account in
+            Button(AppLanguage.text("删除"), role: .destructive) {
+                Task {
+                    await model.deleteSavedAccount(account)
+                    refresh()
+                }
+            }
+            Button(AppLanguage.text("取消"), role: .cancel) {}
+        } message: { account in
+            Text("\(account.historyKey)\n" + AppLanguage.text("将清空此账号的本机聊天、联系人、通话、附件、日志和已保存的密码。此操作无法恢复。"))
+        }
+    }
+
+    private func refresh() {
+        do { accounts = try model.savedAccounts() }
+        catch { model.error = error.localizedDescription }
     }
 }
 
@@ -5472,6 +5632,7 @@ private struct MessageBubble: View {
             }
             try Task.checkCancellation()
             guard let image else { throw AttachmentError.download }
+            guard model.storageAccountKey == accountKey else { return }
             if attachment.kind == .image { try? ChatImageThumbnails.save(image, for: attachmentID, accountKey: accountKey) }
             if let pixels = image.cgImage {
                 Self.thumbnailCache.setObject(image, forKey: key, cost: pixels.bytesPerRow * pixels.height)

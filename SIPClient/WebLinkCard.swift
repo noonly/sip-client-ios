@@ -12,6 +12,10 @@ struct WebLinkCard: View {
 
     private static let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
 
+    static func cancelPendingPreviews(accountKey: String) {
+        WebLinkMetadata.cancel(accountKey: accountKey)
+    }
+
     static func firstURL(in text: String) -> URL? {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmed.contains(where: \.isWhitespace), let url = ShareInbox.webURL(trimmed) { return url }
@@ -188,6 +192,13 @@ private final class WebLinkMetadata {
         }
     }
 
+    static func cancel(accountKey: String) {
+        let prefix = accountKey + "\n"
+        for key in inFlight.keys.filter({ $0.hasPrefix(prefix) }) {
+            inFlight.removeValue(forKey: key)?.cancel()
+        }
+    }
+
     static func cached(for url: URL, accountKey: String?) -> WebLinkMetadata? {
         guard let accountKey, WebPreviewRedirects.allows(url) else { return nil }
         let key = memoryKey(for: url, accountKey: accountKey) as NSString
@@ -211,6 +222,7 @@ private final class WebLinkMetadata {
             let metadata = await fetchPreview(for: url) ?? .init(
                 title: nil, image: nil, isVideo: isVideoLink(url), expiresAt: .now.addingTimeInterval(3600)
             )
+            guard !Task.isCancelled else { return metadata }
             remember(metadata, for: url, accountKey: accountKey)
             save(metadata, for: url, accountKey: accountKey)
             inFlight[key] = nil

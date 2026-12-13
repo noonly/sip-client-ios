@@ -1,6 +1,7 @@
 import CryptoKit
 import Darwin
 import Foundation
+import Security
 import UniformTypeIdentifiers
 
 enum ShareInbox {
@@ -271,6 +272,14 @@ enum ShareInbox {
         if let group = keychainGroup { SavedSIPPassword.remove(for: snapshot.legacyCredentialKey, accessGroup: group) }
         if let data = try? JSONEncoder().encode(snapshot) {
             try? data.write(to: url, options: [.atomic, .completeFileProtection])
+        }
+    }
+
+    static func removeLegacyPassword(for credentialKey: String) throws {
+        guard let keychainGroup else { return }
+        let status = SavedSIPPassword.remove(for: "photo-share:" + credentialKey, accessGroup: keychainGroup)
+        guard status == errSecSuccess || status == errSecItemNotFound else {
+            throw NSError(domain: NSOSStatusErrorDomain, code: Int(status))
         }
     }
 
