@@ -2699,6 +2699,25 @@ struct Conversation: View {
                 }
             }
         }
+        .overlay(alignment: .top) {
+            LinearGradient(colors: [Color(uiColor: .systemBackground).opacity(0.86), .clear],
+                           startPoint: .top, endPoint: .bottom)
+                .frame(height: 32)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
+        .overlay(alignment: .top) {
+            if model.typingPeers.contains(recipient) {
+                Text(AppLanguage.text("对方正在输入…"))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 5)
+                    .background(.regularMaterial, in: Capsule())
+                    .padding(.top, 4)
+                    .allowsHitTesting(false)
+            }
+        }
         .overlay(alignment: .bottomTrailing) {
             if showLatestShortcut {
                 Button(action: returnToLatestMessage) {
@@ -2769,14 +2788,6 @@ struct Conversation: View {
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(spacing: 0) {
-                if model.typingPeers.contains(recipient) {
-                    Text(AppLanguage.text("对方正在输入…"))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 14)
-                        .padding(.top, 8)
-                }
                 if showingEmoji {
                     ScrollView(.horizontal) {
                         HStack(spacing: 4) {

@@ -1,5 +1,9 @@
 # 更新日志
 
+## 1.1.094 · 2026-12-14
+
+- Overlay the typing indicator beneath the conversation header and fade the header into the message list.
+
 ## 1.1.093 · 2026-12-14
 
 - Defer chat list updates while a message context menu is open.
