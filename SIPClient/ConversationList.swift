@@ -431,7 +431,7 @@ final class ConversationListController: UIViewController, UICollectionViewDataSo
     private func configure(_ cell: UICollectionViewCell, row: ConversationRow) {
         guard let makeRow else { return }
         let width = measuredWidth
-        if row.message.attachment?.kind == .image, imageSizes[row.id] == nil {
+        if row.message.attachment?.isImage == true, imageSizes[row.id] == nil {
             imageSizes[row.id] = imageSize?(row.message)
         }
         cell.contentView.clipsToBounds = true

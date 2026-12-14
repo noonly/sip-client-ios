@@ -66,7 +66,7 @@ struct OutgoingMessage: Codable, Identifiable, Equatable {
     }
 
     var hasVisualPreview: Bool {
-        attachment?.kind == .image || attachment?.isVideo == true
+        attachment?.isImage == true || attachment?.isVideo == true
     }
 
     var isUnread: Bool { incoming == true && delivery == .received }
@@ -84,6 +84,7 @@ struct OutgoingMessage: Codable, Identifiable, Equatable {
     var summary: String {
         guard let attachment else { return pendingAttachmentName ?? text }
         if attachment.isVideo { return "[\(AppLanguage.text("视频"))]" }
+        if attachment.isImage { return "[\(MediaKind.image.label)]" }
         let label = "[\(attachment.kind.label)]"
         return attachment.kind == .file ? label + " " + attachment.name : label
     }

@@ -34,6 +34,15 @@ struct ChatAttachment: Codable, Equatable {
 
     var localFileID: String { localStorageID ?? url.lastPathComponent }
     var isLocalOnly: Bool { url.scheme == "sipclient-local" }
+    var isImage: Bool { kind == .image || (kind == .file && Self.isImageFile(named: name)) }
+
+    static func isImageFile(named name: String) -> Bool {
+        let suffix = (name as NSString).pathExtension.lowercased()
+        guard !suffix.isEmpty else { return false }
+        if ["jpg", "jpeg", "png", "heic", "heif", "gif", "webp", "bmp", "tif", "tiff"].contains(suffix) { return true }
+        return UTType(filenameExtension: suffix)?.conforms(to: .image) == true
+    }
+
     var isVideo: Bool { kind == .file && ShareInbox.isVideo(named: name) }
 
     static let prefix = "SIPCLIENT-ATTACHMENT:"

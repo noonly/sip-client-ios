@@ -606,7 +606,7 @@ final class PhoneModel: ObservableObject {
             record.status = try await client.message(to: recipient, body: cpim, contentType: CPIMMessage.type,
                                                      messageID: id, referenceID: reference) { protocolID = $0 }
             voice.logActivity("MESSAGE Sent id=\(id) status=\(record.status) from=\(account.user) to=\(recipient)")
-            if let attachment = record.attachment, attachment.kind == .image, let sharedThumbnail,
+            if let attachment = record.attachment, attachment.isImage, let sharedThumbnail,
                let thumbnail = UIImage(contentsOfFile: sharedThumbnail.path) {
                 try? ChatImageThumbnails.save(thumbnail, for: attachment.localFileID, accountKey: key)
             }
@@ -659,7 +659,7 @@ final class PhoneModel: ObservableObject {
                                       delivery: visibleConversation == sender ? .read : .received,
                                       remoteID: localID, cpimID: wireID, dispositions: dispositions,
                                       quote: standardQuote)
-        if attachment?.kind == .image { prepareIncomingPhoto(message) }
+        if attachment?.isImage == true { prepareIncomingPhoto(message) }
         save(message, for: account)
         let logID = wireID ?? message.id.uuidString
         let messageType = message.attachment?.kind.rawValue ?? "text"
@@ -672,7 +672,7 @@ final class PhoneModel: ObservableObject {
     }
 
     func prepareIncomingPhoto(_ message: OutgoingMessage) {
-        guard let attachment = message.attachment, attachment.kind == .image,
+        guard let attachment = message.attachment, attachment.isImage,
               let account, let service = attachmentService,
               preparingIncomingPhotos.insert(message.id).inserted else { return }
         failedIncomingPhotos.remove(message.id)
@@ -1031,7 +1031,7 @@ final class PhoneModel: ObservableObject {
         var imageIDs = Set<String>()
         for message in messages {
             guard let attachment = message.attachment else { continue }
-            if attachment.kind == .image { imageIDs.insert(attachment.localFileID) }
+            if attachment.isImage { imageIDs.insert(attachment.localFileID) }
             if let service {
                 originals.formUnion(service.localCopyLocations(attachment, outgoing: message.incoming != true))
             }
@@ -1053,7 +1053,7 @@ final class PhoneModel: ObservableObject {
             guard let attachment = message.attachment else { continue }
             let id = attachment.localFileID
             guard !retained.contains(id) else { continue }
-            if attachment.kind == .image { ChatImageThumbnails.remove(id, accountKey: storageAccountKey) }
+            if attachment.isImage { ChatImageThumbnails.remove(id, accountKey: storageAccountKey) }
             service?.removeStaged(attachment)
         }
     }
@@ -3051,7 +3051,9 @@ struct Conversation: View {
                 let url = try result.get()
                 let accessed = url.startAccessingSecurityScopedResource()
                 defer { if accessed { url.stopAccessingSecurityScopedResource() } }
-                try stageFile(url, kind: .file, name: url.lastPathComponent)
+                let name = url.lastPathComponent
+                let kind: MediaKind = ChatAttachment.isImageFile(named: name) ? .image : .file
+                try stageFile(url, kind: kind, name: name)
             } catch {
                 if (error as NSError).code != NSUserCancelledError {
                     model.error = error.localizedDescription
@@ -3196,7 +3198,7 @@ struct Conversation: View {
     }
 
     private func imageSize(for message: OutgoingMessage) -> CGSize? {
-        guard let attachment = message.attachment, attachment.kind == .image else { return nil }
+        guard let attachment = message.attachment, attachment.isImage else { return nil }
         let cachedSize = MessageBubble.cachedThumbnail(for: message.id, account: model.account)?.size
             ?? ChatImageThumbnails.dimensions(for: attachment.localFileID, accountKey: model.storageAccountKey)
         let localFile = try? model.attachmentService(for: attachment)?.localFile(attachment, outgoing: message.incoming != true)
@@ -4487,7 +4489,7 @@ private struct ChatImageGallery: View {
         guard let index = selection.media.firstIndex(where: { $0.id == id }) else { return [] }
         return [index - 1, index + 1].compactMap { neighbor in
             guard selection.media.indices.contains(neighbor),
-                  selection.media[neighbor].attachment?.kind == .image else { return nil }
+                  selection.media[neighbor].attachment?.isImage == true else { return nil }
             return selection.media[neighbor]
         }
     }
@@ -4611,7 +4613,7 @@ private struct ChatImageGallery: View {
         let nearby = neighbors + selection.media.filter { $0.id == id }
         var thumbnails: [UUID: UIImage] = [:]
         for item in nearby {
-            guard let attachment = item.attachment, attachment.kind == .image,
+            guard let attachment = item.attachment, attachment.isImage,
                   let image = storedThumbnails[item.id]
                     ?? ChatImageThumbnails.image(for: attachment.localFileID, accountKey: model.storageAccountKey) else { continue }
             thumbnails[item.id] = image
@@ -5284,7 +5286,7 @@ private struct ChatQuoteLabel: View {
     var compact = false
 
     private var photo: OutgoingMessage? {
-        source?.attachment?.kind == .image ? source : nil
+        source?.attachment?.isImage == true ? source : nil
     }
     @State private var thumbnail: UIImage?
 
@@ -5413,7 +5415,7 @@ private struct MessageBubble: View {
                 }
                 .buttonStyle(.plain)
             }
-            if let attachment = message.attachment, attachment.kind == .image {
+            if let attachment = message.attachment, attachment.isImage {
                 imageAttachment(attachment)
             } else if message.attachment == nil, let url = WebLinkCard.firstURL(in: message.text) {
                 withMessageMenu(WebLinkCard(url: url, accountKey: model.storageAccountKey, message: message.text))
@@ -5662,7 +5664,7 @@ private struct MessageBubble: View {
             thumbnail = cached
             return
         }
-        if attachment.kind == .image, let stored = ChatImageThumbnails.image(for: attachmentID, accountKey: accountKey) {
+        if attachment.isImage, let stored = ChatImageThumbnails.image(for: attachmentID, accountKey: accountKey) {
             thumbnail = stored
             return
         }
@@ -5695,7 +5697,7 @@ private struct MessageBubble: View {
             try Task.checkCancellation()
             guard let image else { throw AttachmentError.download }
             guard model.storageAccountKey == accountKey else { return }
-            if attachment.kind == .image { try? ChatImageThumbnails.save(image, for: attachmentID, accountKey: accountKey) }
+            if attachment.isImage { try? ChatImageThumbnails.save(image, for: attachmentID, accountKey: accountKey) }
             if let pixels = image.cgImage {
                 Self.thumbnailCache.setObject(image, forKey: key, cost: pixels.bytesPerRow * pixels.height)
             }

@@ -1,5 +1,9 @@
 # 更新日志
 
+## 1.1.092 · 2026-12-14
+
+- Show image files in chat previews even when they were previously sent as generic attachments.
+
 ## 1.1.091 · 2026-12-14
 
 - Use the same attachment filename for the local copy and message metadata, preserving spaces and file extensions.
