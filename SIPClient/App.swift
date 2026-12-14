@@ -2700,23 +2700,18 @@ struct Conversation: View {
             }
         }
         .overlay(alignment: .top) {
-            LinearGradient(colors: [Color(uiColor: .systemBackground).opacity(0.86), .clear],
-                           startPoint: .top, endPoint: .bottom)
-                .frame(height: 32)
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
-        }
-        .overlay(alignment: .top) {
-            if model.typingPeers.contains(recipient) {
-                Text(AppLanguage.text("对方正在输入…"))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 5)
-                    .background(.regularMaterial, in: Capsule())
-                    .padding(.top, 4)
-                    .allowsHitTesting(false)
+            GeometryReader { geometry in
+                let headerHeight = max(44, geometry.safeAreaInsets.top)
+                LinearGradient(stops: [
+                    .init(color: Color(uiColor: .systemBackground).opacity(0.94), location: 0),
+                    .init(color: Color(uiColor: .systemBackground).opacity(0.76), location: 0.66),
+                    .init(color: .clear, location: 1)
+                ], startPoint: .top, endPoint: .bottom)
+                .frame(height: headerHeight + 26)
+                .offset(y: -headerHeight)
             }
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
         }
         .overlay(alignment: .bottomTrailing) {
             if showLatestShortcut {
@@ -2939,8 +2934,7 @@ struct Conversation: View {
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { conversationWidth = $0 }
         .navigationTitle(conversationName)
         .navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(.bar, for: .navigationBar)
-        .toolbarBackground(.visible, for: .navigationBar)
+        .toolbarBackground(.hidden, for: .navigationBar)
         .toolbar {
             if !unreadSenders.isEmpty {
                 ToolbarItem(placement: .topBarLeading) {
@@ -2984,9 +2978,17 @@ struct Conversation: View {
                 Button {
                     showingContactEditor = true
                 } label: {
-                    HStack(spacing: 6) {
-                        ContactAvatar(data: contact?.avatar, size: 26)
-                        Text(conversationName).font(.headline).lineLimit(1)
+                    VStack(spacing: 0) {
+                        HStack(spacing: 6) {
+                            ContactAvatar(data: contact?.avatar, size: 26)
+                            Text(conversationName).font(.headline).lineLimit(1)
+                        }
+                        if model.typingPeers.contains(recipient) {
+                            Text(AppLanguage.text("对方正在输入…"))
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
                     }
                     .frame(minHeight: 44)
                     .contentShape(Rectangle())

@@ -1,5 +1,9 @@
 # 更新日志
 
+## 1.1.095 · 2026-12-14
+
+- Place the typing indicator below the contact name and avatar, and draw the translucent gradient behind the navigation bar.
+
 ## 1.1.094 · 2026-12-14
 
 - Overlay the typing indicator beneath the conversation header and fade the header into the message list.
