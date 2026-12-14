@@ -2700,18 +2700,12 @@ struct Conversation: View {
             }
         }
         .overlay(alignment: .top) {
-            GeometryReader { geometry in
-                let headerHeight = max(44, geometry.safeAreaInsets.top)
-                LinearGradient(stops: [
-                    .init(color: Color(uiColor: .systemBackground).opacity(0.94), location: 0),
-                    .init(color: Color(uiColor: .systemBackground).opacity(0.76), location: 0.66),
-                    .init(color: .clear, location: 1)
-                ], startPoint: .top, endPoint: .bottom)
-                .frame(height: headerHeight + 26)
-                .offset(y: -headerHeight)
-            }
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
+            Rectangle()
+                .fill(.ultraThinMaterial)
+                .frame(height: 30)
+                .mask(LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom))
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
         }
         .overlay(alignment: .bottomTrailing) {
             if showLatestShortcut {
@@ -2934,7 +2928,8 @@ struct Conversation: View {
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { conversationWidth = $0 }
         .navigationTitle(conversationName)
         .navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(.hidden, for: .navigationBar)
+        .toolbarBackground(.ultraThinMaterial, for: .navigationBar)
+        .toolbarBackground(.visible, for: .navigationBar)
         .toolbar {
             if !unreadSenders.isEmpty {
                 ToolbarItem(placement: .topBarLeading) {

@@ -1,5 +1,9 @@
 # 更新日志
 
+## 1.1.097 · 2026-12-14
+
+- Use a translucent material for the conversation navigation bar and fade it into the message list.
+
 ## 1.1.096 · 2026-12-14
 
 - Restore older-message pagination and append new messages without reloading existing cells.
