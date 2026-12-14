@@ -2699,14 +2699,6 @@ struct Conversation: View {
                 }
             }
         }
-        .overlay(alignment: .top) {
-            Rectangle()
-                .fill(.ultraThinMaterial)
-                .frame(height: 30)
-                .mask(LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom))
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
-        }
         .overlay(alignment: .bottomTrailing) {
             if showLatestShortcut {
                 Button(action: returnToLatestMessage) {
@@ -2928,8 +2920,6 @@ struct Conversation: View {
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { conversationWidth = $0 }
         .navigationTitle(conversationName)
         .navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(.ultraThinMaterial, for: .navigationBar)
-        .toolbarBackground(.visible, for: .navigationBar)
         .toolbar {
             if !unreadSenders.isEmpty {
                 ToolbarItem(placement: .topBarLeading) {

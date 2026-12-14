@@ -1,5 +1,9 @@
 # 更新日志
 
+## 1.1.098 · 2026-12-14
+
+- Use the standard navigation bar appearance in the conversation screen.
+
 ## 1.1.097 · 2026-12-14
 
 - Use a translucent material for the conversation navigation bar and fade it into the message list.
