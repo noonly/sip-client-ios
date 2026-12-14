@@ -549,7 +549,7 @@ final class PhoneModel: ObservableObject {
     func send(to recipient: String, text: String, media: DraftMedia? = nil,
               messageID id: UUID = UUID(), sharedThumbnail: URL? = nil,
               uploadedAttachment: ChatAttachment? = nil, quote: ChatQuote? = nil,
-              forwarded: Bool = false) async -> Bool {
+              forwarded: Bool = false, onQueued: (() -> Void)? = nil) async -> Bool {
         guard let key = storageAccountKey, !sending, !loggingOut else { return false }
         sending = true
         defer {
@@ -572,6 +572,7 @@ final class PhoneModel: ObservableObject {
             }
         }
         save(record, key: key)
+        onQueued?()
         var protocolID: String?
         var sendError: Error?
         do {
@@ -794,7 +795,6 @@ final class PhoneModel: ObservableObject {
                     try? await Task.sleep(for: .seconds(1))
                     continue
                 }
-                self.sending = true
                 let result: Int?
                 if let id = message.cpimID {
                     let body = CPIMMessage.receipt(for: id, displayed: state == .read)
@@ -803,7 +803,6 @@ final class PhoneModel: ObservableObject {
                 } else {
                     result = nil
                 }
-                self.sending = false
                 guard !Task.isCancelled, self.client === client else { return }
                 let id = message.cpimID ?? message.remoteID?.uuidString ?? message.id.uuidString
                 let receipt = state == .read ? "Read" : "Delivered"
@@ -3254,17 +3253,22 @@ struct Conversation: View {
     }
 
     private func sendCurrentDraft() {
-        let body = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let originalDraft = draft
+        let body = originalDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         let media = pendingMedia
         let quote = draftQuote
         guard model.storageAccountKey != nil, !model.sending, media != nil || !body.isEmpty else { return }
-        if media != nil { pendingMedia = nil }
-        else {
-            draft = ""
-            draftQuote = nil
+        Task {
+            await model.send(to: recipient, text: body, media: media, quote: quote) {
+                if media != nil {
+                    pendingMedia = nil
+                } else {
+                    if draft == originalDraft { draft = "" }
+                    if draftQuote == quote { draftQuote = nil }
+                }
+                returnToLatestMessage()
+            }
         }
-        returnToLatestMessage()
-        Task { await model.send(to: recipient, text: body, media: media, quote: quote) }
     }
 }
 

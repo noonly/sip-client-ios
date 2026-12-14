@@ -1,5 +1,9 @@
 # 更新日志
 
+## 1.1.090 · 2026-12-14
+
+- Keep incoming message receipts from blocking outgoing messages and clear the composer only after a message enters local history.
+
 ## 1.1.089 · 2026-12-13
 
 - Restore keyboard focus handoff when sending chat messages and retain the shorter dictation wait.
