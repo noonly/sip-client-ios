@@ -46,9 +46,19 @@ struct ChatAttachment: Codable, Equatable {
         var sentAtUnix: Double? = nil
     }
 
+    static func fileName(_ name: String) -> String {
+        let component = (name as NSString).lastPathComponent
+        guard !component.isEmpty, component != ".", component != ".." else { return "attachment" }
+        guard component.count > 55 else { return component }
+        let ext = (component as NSString).pathExtension
+        guard !ext.isEmpty, ext.count < 54 else { return String(component.prefix(55)) }
+        let stem = (component as NSString).deletingPathExtension
+        return String(stem.prefix(54 - ext.count)) + "." + ext
+    }
+
     func wireText(sentAt: Date? = nil) throws -> String {
         guard !isLocalOnly else { throw AttachmentError.upload }
-        let wire = Wire(id: url.lastPathComponent, kind: kind, name: name, duration: duration,
+        let wire = Wire(id: url.lastPathComponent, kind: kind, name: Self.fileName(name), duration: duration,
                         sentAtUnix: kind == .image ? sentAt?.timeIntervalSince1970 : nil)
         return Self.prefix + (try JSONEncoder().encode(wire)).base64EncodedString()
     }
@@ -69,7 +79,7 @@ struct ChatAttachment: Codable, Equatable {
         guard text.hasPrefix(prefix), text.utf8.count <= 2048,
               let data = Data(base64Encoded: String(text.dropFirst(prefix.count))) else { return nil }
         if let wire = try? JSONDecoder().decode(Wire.self, from: data), validID(wire.id) {
-            return Self(kind: wire.kind, name: String(wire.name.prefix(55)),
+            return Self(kind: wire.kind, name: Self.fileName(wire.name),
                         url: AttachmentService.base(for: wire.kind).appendingPathComponent("files").appendingPathComponent(wire.id),
                         duration: wire.duration.flatMap { $0.isFinite && $0 > 0 && $0 <= 86400 ? $0 : nil },
                         sentAtUnix: wire.sentAtUnix.flatMap {
@@ -131,7 +141,7 @@ struct AttachmentService {
         guard status == 201, let id = String(data: result, encoding: .utf8),
               ChatAttachment.validID(id) else { throw AttachmentError.upload }
         if !retainLocalCopy {
-            return ChatAttachment(kind: kind, name: name, url: base.appendingPathComponent("files").appendingPathComponent(id))
+            return ChatAttachment(kind: kind, name: ChatAttachment.fileName(name), url: base.appendingPathComponent("files").appendingPathComponent(id))
         }
         return try saveOutgoing(id: id, name: name, kind: kind, base: base, data: data)
     }
@@ -173,7 +183,7 @@ struct AttachmentService {
             throw error
         }
         if !retainLocalCopy {
-            return ChatAttachment(kind: .file, name: name, url: base.appendingPathComponent("files").appendingPathComponent(id))
+            return ChatAttachment(kind: .file, name: ChatAttachment.fileName(name), url: base.appendingPathComponent("files").appendingPathComponent(id))
         }
         return try saveOutgoing(id: id, name: name, kind: .file, base: base, file: file)
     }
@@ -213,15 +223,7 @@ struct AttachmentService {
 
     private func saveOutgoing(id: String, name: String, kind: MediaKind, base: URL,
                               data: Data = Data(), file: URL? = nil) throws -> ChatAttachment {
-        let filename = (name as NSString).lastPathComponent
-        let safeName: String
-        if kind == .file, ShareInbox.isVideo(named: filename) {
-            let suffix = "." + (filename as NSString).pathExtension
-            let stem = (filename as NSString).deletingPathExtension
-            safeName = String(stem.prefix(max(1, 55 - suffix.count))) + suffix
-        } else {
-            safeName = String(filename.prefix(55))
-        }
+        let safeName = ChatAttachment.fileName(name)
         let duration = kind == .voice ? try? AVAudioPlayer(data: data).duration : nil
         let attachment = ChatAttachment(kind: kind, name: safeName,
                                         url: base.appendingPathComponent("files").appendingPathComponent(id),
@@ -256,7 +258,14 @@ struct AttachmentService {
             .appendingPathComponent(id, isDirectory: true)
         let name = (attachment.name as NSString).lastPathComponent
         let safeName = name.isEmpty || name == "." || name == ".." || name.utf8.count > 240 ? "attachment" : name
-        return folder.appendingPathComponent(safeName)
+        let destination = folder.appendingPathComponent(safeName)
+        if outgoing, attachment.localStorageID != nil, name.count > 55,
+           !FileManager.default.fileExists(atPath: destination.path) {
+            let stagedName = attachment.isVideo ? ChatAttachment.fileName(name) : String(name.prefix(55))
+            let stagedFile = folder.appendingPathComponent(stagedName)
+            if FileManager.default.fileExists(atPath: stagedFile.path) { return stagedFile }
+        }
+        return destination
     }
 
     func localCopyLocations(_ attachment: ChatAttachment, outgoing: Bool) -> [URL] {

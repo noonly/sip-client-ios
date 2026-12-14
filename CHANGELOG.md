@@ -1,5 +1,9 @@
 # 更新日志
 
+## 1.1.091 · 2026-12-14
+
+- Use the same attachment filename for the local copy and message metadata, preserving spaces and file extensions.
+
 ## 1.1.090 · 2026-12-14
 
 - Keep incoming message receipts from blocking outgoing messages and clear the composer only after a message enters local history.
