@@ -1,5 +1,9 @@
 # 更新日志
 
+## 1.1.093 · 2026-12-14
+
+- Defer chat list updates while a message context menu is open.
+
 ## 1.1.092 · 2026-12-14
 
 - Show image files in chat previews even when they were previously sent as generic attachments.

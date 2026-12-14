@@ -128,6 +128,7 @@ final class ConversationListController: UIViewController, UICollectionViewDataSo
     private var heights: [UUID: CGFloat] = [:]
     private var measuredRows: [UUID: ConversationRow] = [:]
     private var prefetchTask: Task<Void, Never>?
+    private var menuRefreshTask: Task<Void, Never>?
     private var prefetchIDs: [UUID] = []
     private var wantsOlderPage = false
     private let olderIndicator = UIActivityIndicatorView(style: .medium)
@@ -199,7 +200,7 @@ final class ConversationListController: UIViewController, UICollectionViewDataSo
         let heightChanged = viewportHeight != list.bounds.height
         viewportHeight = list.bounds.height
         reconcile()
-        if heightChanged && followingLatest && !isScrolling {
+        if heightChanged && followingLatest && !isScrolling && menuRefreshTask == nil {
             scrollToLatest()
         }
     }
@@ -245,8 +246,31 @@ final class ConversationListController: UIViewController, UICollectionViewDataSo
         return (displayed[index].id, frame.minY - list.contentOffset.y)
     }
 
+    private func hasActiveMenu(in view: UIView) -> Bool {
+        if view.interactions.contains(where: {
+            guard let menu = $0 as? UIContextMenuInteraction else { return false }
+            return menu.menuAppearance != .unknown
+        }) { return true }
+        return view.subviews.contains { hasActiveMenu(in: $0) }
+    }
+
+    private func deferRefreshForMenu() -> Bool {
+        guard hasActiveMenu(in: list) else { return false }
+        if menuRefreshTask == nil {
+            menuRefreshTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(150))
+                guard let self else { return }
+                self.menuRefreshTask = nil
+                if self.isScrolling { self.premeasureOlderPage() }
+                else { self.reconcile() }
+            }
+        }
+        return true
+    }
+
     private func reconcile() {
         guard !updating, !isScrolling, makeRow != nil, list.bounds.width > 0, list.bounds.height > 0 else { return }
+        guard !deferRefreshForMenu() else { return }
         updating = true
         defer {
             updating = false
@@ -371,6 +395,7 @@ final class ConversationListController: UIViewController, UICollectionViewDataSo
         let next = source[max(0, index - Self.insertionSize)..<index]
         let missing = next.filter { !hasMeasurement(for: $0) }
         if missing.isEmpty, wantsOlderPage, isNearOlderPage {
+            guard !deferRefreshForMenu() else { return }
             prepend(next)
             return
         }
