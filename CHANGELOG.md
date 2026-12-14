@@ -1,5 +1,9 @@
 # 更新日志
 
+## 1.1.096 · 2026-12-14
+
+- Restore older-message pagination and append new messages without reloading existing cells.
+
 ## 1.1.095 · 2026-12-14
 
 - Place the typing indicator below the contact name and avatar, and draw the translucent gradient behind the navigation bar.

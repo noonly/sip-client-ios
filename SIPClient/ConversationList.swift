@@ -128,7 +128,6 @@ final class ConversationListController: UIViewController, UICollectionViewDataSo
     private var heights: [UUID: CGFloat] = [:]
     private var measuredRows: [UUID: ConversationRow] = [:]
     private var prefetchTask: Task<Void, Never>?
-    private var menuRefreshTask: Task<Void, Never>?
     private var prefetchIDs: [UUID] = []
     private var wantsOlderPage = false
     private let olderIndicator = UIActivityIndicatorView(style: .medium)
@@ -200,7 +199,7 @@ final class ConversationListController: UIViewController, UICollectionViewDataSo
         let heightChanged = viewportHeight != list.bounds.height
         viewportHeight = list.bounds.height
         reconcile()
-        if heightChanged && followingLatest && !isScrolling && menuRefreshTask == nil {
+        if heightChanged && followingLatest && !isScrolling {
             scrollToLatest()
         }
     }
@@ -246,35 +245,15 @@ final class ConversationListController: UIViewController, UICollectionViewDataSo
         return (displayed[index].id, frame.minY - list.contentOffset.y)
     }
 
-    private func hasActiveMenu(in view: UIView) -> Bool {
-        if view.interactions.contains(where: {
-            guard let menu = $0 as? UIContextMenuInteraction else { return false }
-            return menu.menuAppearance != .unknown
-        }) { return true }
-        return view.subviews.contains { hasActiveMenu(in: $0) }
-    }
-
-    private func deferRefreshForMenu() -> Bool {
-        guard hasActiveMenu(in: list) else { return false }
-        if menuRefreshTask == nil {
-            menuRefreshTask = Task { @MainActor [weak self] in
-                try? await Task.sleep(for: .milliseconds(150))
-                guard let self else { return }
-                self.menuRefreshTask = nil
-                if self.isScrolling { self.premeasureOlderPage() }
-                else { self.reconcile() }
-            }
-        }
-        return true
-    }
-
     private func reconcile() {
         guard !updating, !isScrolling, makeRow != nil, list.bounds.width > 0, list.bounds.height > 0 else { return }
-        guard !deferRefreshForMenu() else { return }
         updating = true
+        var appending = false
         defer {
-            updating = false
-            premeasureOlderPage()
+            if !appending {
+                updating = false
+                premeasureOlderPage()
+            }
         }
 
         let anchor = firstVisibleAnchor()
@@ -309,6 +288,13 @@ final class ConversationListController: UIViewController, UICollectionViewDataSo
         let newHeights = newRows.map { heights[$0.id] ?? 1 }
         let structureChanged = !newRows.elementsEqual(displayed, by: { $0.id == $1.id })
         let layoutChanged = layout.heights != newHeights || geometryChanged
+        let oldCount = displayed.count
+        if request == nil, !geometryChanged, oldCount > 0, oldCount < newRows.count,
+           newRows.prefix(oldCount).elementsEqual(displayed, by: { $0.id == $1.id }) {
+            appending = true
+            append(newRows, heights: newHeights, previous: previous, anchor: anchor)
+            return
+        }
         displayed = newRows
         if structureChanged || layoutChanged {
             UIView.performWithoutAnimation {
@@ -345,6 +331,36 @@ final class ConversationListController: UIViewController, UICollectionViewDataSo
                     list.scrollToItem(at: IndexPath(item: index, section: 0), at: .centeredVertically,
                                       animated: !reduceMotion && !structureChanged)
                 }
+            }
+        }
+    }
+
+    private func append(_ rows: [ConversationRow], heights: [CGFloat],
+                        previous: [UUID: ConversationRow], anchor: (id: UUID, displacement: CGFloat)?) {
+        let added = (displayed.count..<rows.count).map { IndexPath(item: $0, section: 0) }
+        UIView.performWithoutAnimation {
+            list.performBatchUpdates {
+                displayed = rows
+                layout.setHeights(heights)
+                list.insertItems(at: added)
+            } completion: { [weak self] _ in
+                guard let self else { return }
+                for cell in self.list.visibleCells {
+                    guard let index = self.list.indexPath(for: cell)?.item, self.displayed.indices.contains(index) else { continue }
+                    let row = self.displayed[index]
+                    if let oldRow = previous[row.id], oldRow != row { self.configure(cell, row: row) }
+                }
+                if !self.isScrolling, self.followingLatest || rows.last?.message.incoming != true {
+                    self.followingLatest = true
+                    self.scrollToLatest()
+                } else if !self.isScrolling, let anchor, let index = rows.firstIndex(where: { $0.id == anchor.id }),
+                          let frame = self.layout.layoutAttributesForItem(at: IndexPath(item: index, section: 0))?.frame {
+                    let y = min(self.bottom, max(0, frame.minY - anchor.displacement))
+                    self.list.setContentOffset(CGPoint(x: 0, y: y), animated: false)
+                }
+                self.updating = false
+                if self.isScrolling { self.premeasureOlderPage() }
+                else { self.reconcile() }
             }
         }
     }
@@ -395,7 +411,6 @@ final class ConversationListController: UIViewController, UICollectionViewDataSo
         let next = source[max(0, index - Self.insertionSize)..<index]
         let missing = next.filter { !hasMeasurement(for: $0) }
         if missing.isEmpty, wantsOlderPage, isNearOlderPage {
-            guard !deferRefreshForMenu() else { return }
             prepend(next)
             return
         }
