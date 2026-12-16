@@ -1,5 +1,10 @@
 # 更新日志
 
+## 1.1.104 · 2026-12-16
+
+- Send WebRTC offer and answer after a bounded ICE gathering wait and deliver late candidates through MQTT.
+- Log negotiation stages and ICE state without writing SDP, addresses or credentials.
+
 ## 1.1.103 · 2026-12-16
 
 - Add foreground one-to-one WebRTC voice calls using MQTT signaling and temporary TURN credentials.

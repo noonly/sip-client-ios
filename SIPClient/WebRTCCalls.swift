@@ -59,6 +59,8 @@ final class VoiceCall: NSObject, ObservableObject {
         var connectedAt: ContinuousClock.Instant?
         var pendingCandidates: [VoiceSignal.Candidate] = []
         var seenCandidates: [VoiceSignal.Candidate] = []
+        var localCandidates: [VoiceSignal.Candidate] = []
+        var localDescriptionSent = false
     }
 
     private static let factory = RTCPeerConnectionFactory()
@@ -218,7 +220,7 @@ final class VoiceCall: NSObject, ObservableObject {
             setTimeout(35, serial: call.serial)
             try await send("accept", call: call)
         } catch {
-            if session?.serial == call.serial { finish(notify: true, outcome: "failed") }
+            fail(error, stage: "accept", serial: call.serial)
         }
     }
 
@@ -287,8 +289,10 @@ final class VoiceCall: NSObject, ObservableObject {
         }
         try check(serial)
         guard let credentials else { throw MQTTChatError.unavailable }
+        logActivity("WEBRTC call=\(serialLabel) turn-request")
         let ticket = try await credentials()
         try check(serial)
+        logActivity("WEBRTC call=\(serialLabel) turn-ready")
         let config = RTCConfiguration()
         config.sdpSemantics = .unifiedPlan
         config.iceServers = ticket.iceServers.map {
@@ -313,6 +317,15 @@ final class VoiceCall: NSObject, ObservableObject {
         audioTrack = track
     }
 
+    private var serialLabel: String { session.map { String($0.id.prefix(8)) } ?? "-" }
+
+    private func fail(_ error: Error, stage: String, serial: UUID) {
+        guard session?.serial == serial else { return }
+        let failure = error as NSError
+        logActivity("WEBRTC call=\(serialLabel) stage=\(stage) error=\(failure.domain):\(failure.code)")
+        finish(notify: true, outcome: "failed")
+    }
+
     private func makeOffer(serial: UUID) async {
         do {
             try await preparePeer(serial: serial)
@@ -320,7 +333,7 @@ final class VoiceCall: NSObject, ObservableObject {
             let description = try await peer.offer(for: RTCMediaConstraints(mandatoryConstraints: nil, optionalConstraints: nil))
             try await sendDescription(description, action: "offer", call: call, peer: peer)
         } catch {
-            if session?.serial == serial { finish(notify: true, outcome: "failed") }
+            fail(error, stage: "offer", serial: serial)
         }
     }
 
@@ -335,7 +348,7 @@ final class VoiceCall: NSObject, ObservableObject {
                 try await sendDescription(description, action: "answer", call: call, peer: peer)
             }
         } catch {
-            if session?.serial == serial { finish(notify: true, outcome: "failed") }
+            fail(error, stage: "remote-sdp", serial: serial)
         }
     }
 
@@ -343,15 +356,40 @@ final class VoiceCall: NSObject, ObservableObject {
                                  call: Session, peer: RTCPeerConnection) async throws {
         try check(call.serial)
         try await peer.setLocalDescription(description)
-        let deadline = ContinuousClock.now + .seconds(10)
-        while peer.iceGatheringState != .complete {
+        let deadline = ContinuousClock.now + .seconds(8)
+        while peer.iceGatheringState != .complete, ContinuousClock.now < deadline {
             try check(call.serial)
-            guard ContinuousClock.now < deadline else { throw MQTTChatError.unavailable }
             try await Task.sleep(for: .milliseconds(100))
         }
         try check(call.serial)
         guard let sdp = peer.localDescription?.sdp else { throw MQTTChatError.unavailable }
+        let included = Set(sdp.components(separatedBy: .newlines)
+            .filter { $0.hasPrefix("a=candidate:") }.map { String($0.dropFirst(2)) })
         try await send(action, call: call, sdp: sdp)
+        try check(call.serial)
+        logActivity("WEBRTC call=\(serialLabel) sent=\(action) gatheringComplete=\(peer.iceGatheringState == .complete) candidates=\(included.count)")
+        let queued = session?.localCandidates ?? []
+        session?.localCandidates.removeAll()
+        session?.localDescriptionSent = true
+        for candidate in queued where !included.contains(candidate.candidate) {
+            publishCandidate(candidate, call: call)
+        }
+    }
+
+    private func didGather(_ candidate: VoiceSignal.Candidate, peer: RTCPeerConnection) {
+        guard self.peer === peer, let call = session, candidate.candidate.utf8.count <= 1024 else { return }
+        if call.localDescriptionSent {
+            publishCandidate(candidate, call: call)
+        } else if call.localCandidates.count < 64, !call.localCandidates.contains(candidate) {
+            session?.localCandidates.append(candidate)
+        }
+    }
+
+    private func publishCandidate(_ candidate: VoiceSignal.Candidate, call: Session) {
+        let frame = VoiceSignal(type: "call", action: "candidate", callId: call.id, candidate: candidate)
+        if let data = try? JSONEncoder().encode(frame) {
+            transport?.enqueueCall(to: call.peer, payload: data)
+        }
     }
 
     private static func audioSDP(_ text: String) -> Bool {
@@ -452,6 +490,7 @@ final class VoiceCall: NSObject, ObservableObject {
 
     private func iceChanged(_ state: RTCIceConnectionState, peer: RTCPeerConnection) {
         guard self.peer === peer, let call = session else { return }
+        logActivity("WEBRTC call=\(serialLabel) ice-state=\(state.rawValue)")
         switch state {
         case .connected, .completed:
             recovery?.cancel()
@@ -527,7 +566,11 @@ extension VoiceCall: RTCPeerConnectionDelegate {
     nonisolated func peerConnection(_ peerConnection: RTCPeerConnection, didRemove stream: RTCMediaStream) {}
     nonisolated func peerConnectionShouldNegotiate(_ peerConnection: RTCPeerConnection) {}
     nonisolated func peerConnection(_ peerConnection: RTCPeerConnection, didChange newState: RTCIceGatheringState) {}
-    nonisolated func peerConnection(_ peerConnection: RTCPeerConnection, didGenerate candidate: RTCIceCandidate) {}
+    nonisolated func peerConnection(_ peerConnection: RTCPeerConnection, didGenerate candidate: RTCIceCandidate) {
+        let signal = VoiceSignal.Candidate(candidate: candidate.sdp, sdpMid: candidate.sdpMid,
+                                           sdpMLineIndex: candidate.sdpMLineIndex)
+        Task { @MainActor [weak self] in self?.didGather(signal, peer: peerConnection) }
+    }
     nonisolated func peerConnection(_ peerConnection: RTCPeerConnection, didRemove candidates: [RTCIceCandidate]) {}
     nonisolated func peerConnection(_ peerConnection: RTCPeerConnection, didOpen dataChannel: RTCDataChannel) {
         dataChannel.close()
