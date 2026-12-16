@@ -1,5 +1,9 @@
 # 更新日志
 
+## 1.1.101 · 2026-12-16
+
+- Show MQTT typing status below the contact name. Send it only to the active peer and expire it when typing stops.
+
 ## 1.1.100 · 2026-12-16
 
 - Publish chat text and shared text directly as MQTT payloads. Read existing queued CPIM messages and retain attachment references for file messages.

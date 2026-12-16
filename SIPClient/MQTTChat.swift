@@ -46,6 +46,8 @@ final class MQTTChat {
     private var cursor: Int64 = 0
     private var closed = false
     private var started = false
+    private(set) var supportsTyping = false
+    var onTyping: ((String, Bool) -> Void)?
     var onEvent: ((Event) -> Bool)?
     var onCursor: ((Int64) -> Void)?
 
@@ -79,7 +81,7 @@ final class MQTTChat {
             guard header == 0x20, body == Data([0, 0]) else { throw MQTTChatError.rejected }
             if let cursor {
                 self.cursor = cursor
-                let filters = ["chat/\(account.user)/+/+", "ack/\(account.user)/+/+", "$cursor"]
+                let filters = ["chat/\(account.user)/+/+", "ack/\(account.user)/+/+", "$cursor", "typing/\(account.user)/+"]
                 var subscription = Data([0, 1])
                 for filter in filters {
                     subscription.append(Self.field(filter))
@@ -87,7 +89,11 @@ final class MQTTChat {
                 }
                 try await send(0x82, subscription)
                 let (header, body) = try await nextPacket()
-                guard header == 0x90, body == Data([0, 1, 0, 0, 0]) else { throw MQTTChatError.rejected }
+                guard header == 0x90, body.count == 6, body.prefix(5) == Data([0, 1, 0, 0, 0]),
+                      let typingGrant = body.last, typingGrant == 0 || typingGrant == 0x80 else {
+                    throw MQTTChatError.rejected
+                }
+                supportsTyping = typingGrant == 0
                 try await pull()
             }
             started = true
@@ -104,6 +110,18 @@ final class MQTTChat {
 
     func publishReceipt(to recipient: String, id: UUID, read: Bool) async throws {
         try await publish("ack", to: recipient, id: id, body: read ? "read" : "delivered")
+    }
+
+    func publishTyping(to recipient: String, active: Bool, closing: Bool = false) {
+        guard started, !closed, supportsTyping, Self.validTopicUser(recipient) else {
+            if closing { close() }
+            return
+        }
+        var body = Self.field("typing/\(recipient)/\(account.user)")
+        body.append(active ? 0x31 : 0x30)
+        connection.send(content: Self.frame(0x30, body), completion: .contentProcessed { [weak self] _ in
+            if closing { Task { @MainActor in self?.close() } }
+        })
     }
 
     func waitUntilClosed() async {
@@ -211,6 +229,13 @@ final class MQTTChat {
                 return
             }
             let parts = topic.split(separator: "/", omittingEmptySubsequences: false)
+            if parts.first == "typing" {
+                guard supportsTyping, parts.count == 3, parts[1] == account.user,
+                      Self.validTopicUser(String(parts[2])), payload.count == 1,
+                      let value = payload.first, value == 0x31 || value == 0x30 else { return }
+                onTyping?(String(parts[2]), value == 0x31)
+                return
+            }
             guard parts.count == 4, parts[0] == "chat" || parts[0] == "ack", parts[1] == account.user,
                   Self.validTopicUser(String(parts[2])), let id = UUID(uuidString: String(parts[3])),
                   let text = String(data: payload, encoding: .utf8) else {
@@ -236,7 +261,7 @@ final class MQTTChat {
         return Data([UInt8(count >> 8), UInt8(truncatingIfNeeded: count)] + text.utf8)
     }
 
-    private func send(_ header: UInt8, _ body: Data) async throws {
+    private static func frame(_ header: UInt8, _ body: Data) -> Data {
         var frame = Data([header])
         var remaining = body.count
         repeat {
@@ -245,6 +270,11 @@ final class MQTTChat {
             frame.append(digit | (remaining == 0 ? 0 : 128))
         } while remaining != 0
         frame.append(body)
+        return frame
+    }
+
+    private func send(_ header: UInt8, _ body: Data) async throws {
+        let frame = Self.frame(header, body)
         try await withCheckedThrowingContinuation { (waiter: CheckedContinuation<Void, Error>) in
             connection.send(content: frame, completion: .contentProcessed { error in
                 if let error { waiter.resume(throwing: error) } else { waiter.resume() }

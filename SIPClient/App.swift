@@ -263,6 +263,11 @@ final class PhoneModel: ObservableObject {
     let voice = VoiceCall()
     private var receiptTask: Task<Void, Never>?
     private var visibleConversation: String?
+    @Published private(set) var typingPeer: String?
+    private var typingExpiry: Task<Void, Never>?
+    private var typingIdle: Task<Void, Never>?
+    private var composingFor: String?
+    private var lastTypingSent: ContinuousClock.Instant?
     private var mqtt: MQTTChat?
     private var mqttTask: Task<Void, Never>?
     private var mqttGeneration = UUID()
@@ -606,6 +611,7 @@ final class PhoneModel: ObservableObject {
             if persistedHistory[previous.id] != previous { persist(for: account) }
             return persistedHistory[previous.id] == previous
         }
+        if typingPeer == sender { clearTypingIndicator() }
         let attachment = ChatAttachment.decode(text)
         let standardQuote = cpim?.replyReference.flatMap(ChatQuote.validReference).map { sourceID in
             let original = history.first { $0.recipient == sender && $0.matchesReference(sourceID) }
@@ -686,6 +692,10 @@ final class PhoneModel: ObservableObject {
     }
 
     func showConversation(_ recipient: String) {
+        if visibleConversation != recipient {
+            stopComposing()
+            clearTypingIndicator()
+        }
         visibleConversation = recipient
         guard let key = account.map(historyKey) ?? rememberedLogin?.historyKey,
               let user = account?.user ?? rememberedLogin?.user else { return }
@@ -703,7 +713,57 @@ final class PhoneModel: ObservableObject {
     }
 
     func hideConversation(_ recipient: String) {
-        if visibleConversation == recipient { visibleConversation = nil }
+        guard visibleConversation == recipient else { return }
+        stopComposing()
+        clearTypingIndicator()
+        visibleConversation = nil
+    }
+
+    func composing(to recipient: String) {
+        guard visibleConversation == recipient, let mqtt, mqtt.supportsTyping else { return }
+        let now = ContinuousClock.now
+        if composingFor != recipient {
+            stopComposing()
+            composingFor = recipient
+        }
+        if lastTypingSent.map({ $0.duration(to: now) >= .seconds(2) }) ?? true {
+            mqtt.publishTyping(to: recipient, active: true)
+            lastTypingSent = now
+        }
+        typingIdle?.cancel()
+        typingIdle = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(3)) } catch { return }
+            self?.stopComposing()
+        }
+    }
+
+    func stopComposing() {
+        if let composingFor { mqtt?.publishTyping(to: composingFor, active: false) }
+        resetComposing()
+    }
+
+    private func resetComposing() {
+        typingIdle?.cancel()
+        typingIdle = nil
+        composingFor = nil
+        lastTypingSent = nil
+    }
+
+    private func receiveTyping(from sender: String, active: Bool) {
+        guard visibleConversation == sender else { return }
+        guard active else { clearTypingIndicator(); return }
+        typingExpiry?.cancel()
+        if typingPeer != sender { typingPeer = sender }
+        typingExpiry = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(5)) } catch { return }
+            self?.clearTypingIndicator()
+        }
+    }
+
+    private func clearTypingIndicator() {
+        typingExpiry?.cancel()
+        typingExpiry = nil
+        if typingPeer != nil { typingPeer = nil }
     }
 
     private func startMQTT() {
@@ -717,6 +777,10 @@ final class PhoneModel: ObservableObject {
                 transport.onEvent = { [weak self] event in
                     guard let self, self.mqttGeneration == generation else { return false }
                     return self.receiveMQTT(event, account: account)
+                }
+                transport.onTyping = { [weak self] sender, active in
+                    guard let self, self.mqttGeneration == generation else { return }
+                    self.receiveTyping(from: sender, active: active)
                 }
                 transport.onCursor = { cursor in
                     UserDefaults.standard.set(String(cursor), forKey: cursorKey)
@@ -736,6 +800,8 @@ final class PhoneModel: ObservableObject {
                 }
                 guard !Task.isCancelled, self.mqttGeneration == generation else { return }
                 self.mqtt = nil
+                self.resetComposing()
+                self.clearTypingIndicator()
                 self.receiptTask?.cancel()
                 self.receiptTask = nil
                 try? await Task.sleep(for: .milliseconds(delay * 1000 + Int.random(in: 0...400)))
@@ -748,8 +814,11 @@ final class PhoneModel: ObservableObject {
         mqttGeneration = UUID()
         mqttTask?.cancel()
         mqttTask = nil
-        mqtt?.close()
+        if let composingFor { mqtt?.publishTyping(to: composingFor, active: false, closing: true) }
+        else { mqtt?.close() }
         mqtt = nil
+        resetComposing()
+        clearTypingIndicator()
         receiptTask?.cancel()
         receiptTask = nil
     }
@@ -2685,6 +2754,7 @@ struct Conversation: View {
         }
         .onChange(of: composerFocus) { old, focus in
             if focus == .draft && old != .keyboardHandoff { returnToLatestMessage() }
+            if focus != .draft { model.stopComposing() }
         }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidShowNotification)) { _ in
             if composerFocus == .draft { returnToLatestMessage() }
@@ -2900,6 +2970,12 @@ struct Conversation: View {
                             ContactAvatar(data: contact?.avatar, size: 26)
                             Text(conversationName).font(.headline).lineLimit(1)
                         }
+                        if model.typingPeer == recipient {
+                            Text(AppLanguage.text("对方正在输入…"))
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
                     }
                     .frame(minHeight: 44)
                     .contentShape(Rectangle())
@@ -2982,6 +3058,14 @@ struct Conversation: View {
                 if (error as NSError).code != NSUserCancelledError {
                     model.error = error.localizedDescription
                 }
+            }
+        }
+        .onChange(of: draft) { _, value in
+            if scenePhase == .active, composerFocus == .draft,
+               !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                model.composing(to: recipient)
+            } else {
+                model.stopComposing()
             }
         }
         .onAppear {
@@ -3157,6 +3241,7 @@ struct Conversation: View {
 
     private func send() {
         guard pendingKeyboardSend == nil else { return }
+        model.stopComposing()
         if composerFocus == .draft {
             // Hand off to another text input so UIKit can end editing without leaving the keyboard.
             pendingKeyboardSend = UUID()
