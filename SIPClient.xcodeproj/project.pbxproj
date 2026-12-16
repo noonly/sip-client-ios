@@ -7,6 +7,8 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+        AA0000000000000000000081 = {isa = PBXBuildFile; fileRef = AA0000000000000000000080; };
+        AA0000000000000000000084 = {isa = PBXBuildFile; productRef = AA0000000000000000000083; };
         AA0000000000000000000078 = {isa = PBXBuildFile; fileRef = AA0000000000000000000077; };
         AA0000000000000000000079 = {isa = PBXBuildFile; fileRef = AA0000000000000000000077; };
         AA0000000000000000000071 = {isa = PBXBuildFile; fileRef = AA0000000000000000000070; };
@@ -14,7 +16,6 @@
 		AA0000000000000000000016 /* App.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000012 /* App.swift */; };
 		AA0000000000000000000017 /* SIP.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000013 /* SIP.swift */; };
 		AA0000000000000000000019 /* Attachments.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000018 /* Attachments.swift */; };
-		AA0000000000000000000022 /* linphonesw in Frameworks */ = {isa = PBXBuildFile; productRef = AA0000000000000000000021 /* linphonesw */; };
 		AA0000000000000000000026 /* Calls.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000025 /* Calls.swift */; };
 		AA0000000000000000000028 /* Contacts.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000027 /* Contacts.swift */; };
 		AA0000000000000000000029 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000030 /* Assets.xcassets */; };
@@ -43,6 +44,7 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
+        AA0000000000000000000080 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebRTCCalls.swift; sourceTree = "<group>"; };
         AA0000000000000000000077 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MQTTChat.swift; sourceTree = "<group>"; };
         AA0000000000000000000070 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatHistoryStore.swift; sourceTree = "<group>"; };
 		AA0000000000000000000009 /* SIPClient.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; path = SIPClient.app; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -79,7 +81,7 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				AA0000000000000000000022 /* linphonesw in Frameworks */,
+                AA0000000000000000000084,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -110,6 +112,7 @@
 				AA0000000000000000000012 /* App.swift */,
 				AA0000000000000000000073 /* ConversationList.swift */,
                 AA0000000000000000000077 /* MQTTChat.swift */,
+                AA0000000000000000000080,
 				AA0000000000000000000013 /* SIP.swift */,
 				AA0000000000000000000018 /* Attachments.swift */,
 				AA0000000000000000000025 /* Calls.swift */,
@@ -189,7 +192,7 @@
 			dependencies = (AA0000000000000000000050, );
 			name = SIPClient;
 			packageProductDependencies = (
-				AA0000000000000000000021 /* linphonesw */,
+                AA0000000000000000000083,
 			);
 			productName = SIPClient;
 			productReference = AA0000000000000000000009 /* SIPClient.app */;
@@ -231,7 +234,7 @@
 			);
 			mainGroup = AA0000000000000000000003;
 			packageReferences = (
-				AA0000000000000000000020 /* XCRemoteSwiftPackageReference "linphone-sdk-swift-ios" */,
+                AA0000000000000000000082,
 			);
 			productRefGroup = AA0000000000000000000004 /* Products */;
 			projectDirPath = "";
@@ -288,6 +291,7 @@
 				AA0000000000000000000016 /* App.swift in Sources */,
 				AA0000000000000000000074 /* ConversationList.swift in Sources */,
                 AA0000000000000000000078 /* MQTTChat.swift in Sources */,
+                AA0000000000000000000081,
 				AA0000000000000000000017 /* SIP.swift in Sources */,
 				AA0000000000000000000019 /* Attachments.swift in Sources */,
 				AA0000000000000000000026 /* Calls.swift in Sources */,
@@ -317,7 +321,7 @@
 			buildSettings = {
 				SDKROOT = iphoneos;
 				CURRENT_PROJECT_VERSION = 1;
-				MARKETING_VERSION = 1.1.102;
+				MARKETING_VERSION = 1.1.103;
 			};
 			name = Debug;
 		};
@@ -326,7 +330,7 @@
 			buildSettings = {
 				SDKROOT = iphoneos;
 				CURRENT_PROJECT_VERSION = 1;
-				MARKETING_VERSION = 1.1.102;
+				MARKETING_VERSION = 1.1.103;
 			};
 			name = Release;
 		};
@@ -465,22 +469,15 @@
 /* End XCConfigurationList section */
 
 /* Begin XCRemoteSwiftPackageReference section */
-		AA0000000000000000000020 /* XCRemoteSwiftPackageReference "linphone-sdk-swift-ios" */ = {
-			isa = XCRemoteSwiftPackageReference;
-			repositoryURL = "https://gitlab.linphone.org/BC/public/linphone-sdk-swift-ios.git";
-			requirement = {
-				kind = revision;
-				revision = 96e204546b03979a438c384670359e9503ffd74b;
-			};
-		};
+        AA0000000000000000000082 = {
+            isa = XCRemoteSwiftPackageReference;
+            repositoryURL = "https://github.com/stasel/WebRTC.git";
+            requirement = { kind = exactVersion; version = 154.0.0; };
+        };
 /* End XCRemoteSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
-		AA0000000000000000000021 /* linphonesw */ = {
-			isa = XCSwiftPackageProductDependency;
-			package = AA0000000000000000000020 /* XCRemoteSwiftPackageReference "linphone-sdk-swift-ios" */;
-			productName = linphonesw;
-		};
+        AA0000000000000000000083 = {isa = XCSwiftPackageProductDependency; package = AA0000000000000000000082; productName = WebRTC; };
 /* End XCSwiftPackageProductDependency section */
 	};
 	rootObject = AA0000000000000000000001 /* Project object */;

@@ -1,5 +1,10 @@
 # 更新日志
 
+## 1.1.103 · 2026-12-16
+
+- Add foreground one-to-one WebRTC voice calls using MQTT signaling and temporary TURN credentials.
+- Use HTTPS account authentication and remove the Linphone package from the app target.
+
 ## 1.1.102 · 2026-12-16
 
 - Use broker timestamps for incoming MQTT messages, including offline catch-up. Show unknown time for unstamped messages and sort them before dated messages.

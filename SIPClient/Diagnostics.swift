@@ -231,6 +231,21 @@ final class AccountSession {
         guard status == 200 else { throw DiagnosticSubmissionError.http(stage, status) }
     }
 
+    func turnCredentials(for account: SIPAccount) async throws -> TURNResponse {
+        let (data, status) = try await authorized(account) { token in
+            var request = URLRequest(url: Self.auth.appendingPathComponent("turn"), timeoutInterval: 12)
+            request.httpMethod = "POST"
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
+            return try await send(request, body: Data("{}".utf8), stage: "TURN")
+        }
+        guard status == 200 else { throw DiagnosticSubmissionError.http("TURN", status) }
+        let result = try JSONDecoder().decode(TURNResponse.self, from: data)
+        guard result.expires > Int64(Date.now.timeIntervalSince1970) + 35,
+              !result.iceServers.isEmpty else { throw DiagnosticSubmissionError.invalidTokenResponse }
+        return result
+    }
+
     func mqttTicket(for account: SIPAccount) async throws -> MQTTChatTicket {
         let payload = Data(#"{"service":"emqx"}"#.utf8)
         let (data, status) = try await authorized(account) { token in
@@ -465,3 +480,15 @@ struct DiagnosticUploadView: View {
 }
 
 #endif
+
+
+struct TURNResponse: Decodable {
+    struct Server: Decodable {
+        let urls: [String]
+        let username: String?
+        let credential: String?
+    }
+
+    let iceServers: [Server]
+    let expires: Int64
+}

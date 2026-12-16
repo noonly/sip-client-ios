@@ -48,9 +48,13 @@ final class MQTTChat {
     private var closed = false
     private var started = false
     private(set) var supportsTyping = false
+    private(set) var liveSince: Date?
     var onTyping: ((String, Bool) -> Void)?
     var onEvent: ((Event) -> Bool)?
     var onCursor: ((Int64) -> Void)?
+    var renewTicket: (() async throws -> MQTTChatTicket)?
+    private var renewAt: ContinuousClock.Instant?
+    private var pendingRenewal: (deadline: ContinuousClock.Instant, expiresIn: Int)?
 
     init(account: SIPAccount, port: UInt16 = 8884) {
         self.account = account
@@ -82,19 +86,19 @@ final class MQTTChat {
             guard header == 0x20, body == Data([0, 0]) else { throw MQTTChatError.rejected }
             if let cursor {
                 self.cursor = cursor
-                let filters = ["chat/\(account.user)/+/+/+", "ack/\(account.user)/+/+/+", "$cursor", "typing/\(account.user)/+"]
-                var subscription = Data([0, 1])
-                for filter in filters {
-                    subscription.append(Self.field(filter))
-                    subscription.append(0)
+                let chat = "chat/\(account.user)/+/+"
+                let ack = "ack/\(account.user)/+/+"
+                let grants = try await subscribe([chat + "/+", ack + "/+", "$cursor",
+                                                  "typing/\(account.user)/+", "$token/result"], id: 1)
+                guard grants[2] == 0, grants[4] == 0 else { throw MQTTChatError.rejected }
+                supportsTyping = grants[3] == 0
+                let legacy = zip([chat, ack], grants.prefix(2)).compactMap { topic, grant in
+                    grant == 0x80 ? topic : nil
                 }
-                try await send(0x82, subscription)
-                let (header, body) = try await nextPacket()
-                guard header == 0x90, body.count == 6, body.prefix(5) == Data([0, 1, 0, 0, 0]),
-                      let typingGrant = body.last, typingGrant == 0 || typingGrant == 0x80 else {
+                if !legacy.isEmpty, try await subscribe(legacy, id: 2).contains(0x80) {
                     throw MQTTChatError.rejected
                 }
-                supportsTyping = typingGrant == 0
+                sequence = 2
                 try await pull()
             }
             started = true
@@ -103,6 +107,52 @@ final class MQTTChat {
         }
         startReading()
         startWatchdog(expiresIn: ticket.expiresIn)
+    }
+
+    private func subscribe(_ filters: [String], id: UInt8) async throws -> [UInt8] {
+        var body = Data([0, id])
+        for filter in filters {
+            body.append(Self.field(filter))
+            body.append(0)
+        }
+        try await send(0x82, body)
+        while true {
+            let (header, response) = try await nextPacket()
+            if header == 0x90 {
+                let grants = Array(response.dropFirst(2))
+                guard response.prefix(2) == Data([0, id]), grants.count == filters.count,
+                      grants.allSatisfy({ $0 == 0 || $0 == 0x80 }) else {
+                    throw MQTTChatError.rejected
+                }
+                return grants
+            }
+            try await handle(header, body: response)
+        }
+    }
+
+    func publishCall(to recipient: String, payload: Data) async throws {
+        guard started, !closed, Self.validTopicUser(recipient), payload.count <= 15_500 else {
+            throw MQTTChatError.unavailable
+        }
+        let id = UUID().uuidString.lowercased()
+        var body = Self.field("chat/\(recipient)/\(account.user)/\(id)")
+        body.append(payload)
+        try await send(0x30, body)
+    }
+
+    func enqueueCall(to recipient: String, payload: Data) {
+        guard started, !closed, Self.validTopicUser(recipient), payload.count <= 15_500 else { return }
+        let id = UUID().uuidString.lowercased()
+        var body = Self.field("chat/\(recipient)/\(account.user)/\(id)")
+        body.append(payload)
+        connection.send(content: Self.frame(0x30, body), completion: .contentProcessed { _ in })
+    }
+
+    func flushAndClose() {
+        guard started, !closed else { close(); return }
+        connection.send(content: Self.frame(0xe0, Data()), completion: .contentProcessed { [weak self] _ in
+            Task { @MainActor in self?.close() }
+        })
     }
 
     func publishMessage(to recipient: String, id: UUID, body: String) async throws {
@@ -185,22 +235,43 @@ final class MQTTChat {
     }
 
     private func startWatchdog(expiresIn: Int) {
-        let renewAt = ContinuousClock.now + .seconds(max(1, expiresIn - min(15, expiresIn / 2)))
+        scheduleRenewal(expiresIn: expiresIn)
         watchdog = Task { [weak self] in
             while !Task.isCancelled {
                 do { try await Task.sleep(for: .seconds(3)) } catch { return }
                 guard let self, !self.closed else { return }
                 let now = ContinuousClock.now
-                if now >= renewAt || self.lastPacket.duration(to: now) > .seconds(45) ||
+                if self.pendingRenewal.map({ now >= $0.deadline }) == true ||
+                    self.lastPacket.duration(to: now) > .seconds(45) ||
                     self.pullingSince.map({ $0.duration(to: now) > .seconds(15) }) == true {
                     self.close()
                     return
+                }
+                if let renewAt = self.renewAt, now >= renewAt, self.pendingRenewal == nil {
+                    do { try await self.refreshTicket() } catch { self.close(); return }
                 }
                 if self.lastPacket.duration(to: now) > .seconds(25) {
                     do { try await self.send(0xc0, Data()) } catch { self.close(); return }
                 }
             }
         }
+    }
+
+    private func scheduleRenewal(expiresIn: Int) {
+        renewAt = ContinuousClock.now + .seconds(max(1, expiresIn - min(15, expiresIn / 2)))
+    }
+
+    private func refreshTicket() async throws {
+        guard let renewTicket else { throw MQTTChatError.unavailable }
+        let ticket = try await renewTicket()
+        guard !closed, ticket.username == "\(account.user)@\(account.host.lowercased())",
+              ticket.expiresIn > 0, (1...4095).contains(ticket.accessToken.utf8.count) else {
+            throw MQTTChatError.rejected
+        }
+        pendingRenewal = (.now + .seconds(8), ticket.expiresIn)
+        var body = Self.field("$token")
+        body.append(contentsOf: ticket.accessToken.utf8)
+        try await send(0x30, body)
     }
 
     private func handle(_ header: UInt8, body: Data) async throws {
@@ -218,12 +289,21 @@ final class MQTTChat {
                 throw MQTTChatError.invalidPacket
             }
             let payload = body.dropFirst(size + 2)
+            if topic == "$token/result" {
+                guard let pendingRenewal, payload.elementsEqual("ok".utf8) else {
+                    throw MQTTChatError.rejected
+                }
+                self.pendingRenewal = nil
+                scheduleRenewal(expiresIn: pendingRenewal.expiresIn)
+                return
+            }
             if topic == "$cursor" {
                 let page = try JSONDecoder().decode(Page.self, from: payload)
                 guard pullingSince != nil, page.cursor >= cursor, !page.more || page.cursor > cursor else {
                     throw MQTTChatError.invalidPacket
                 }
                 pullingSince = nil
+                if !page.more { liveSince = .now }
                 cursor = page.cursor
                 onCursor?(cursor)
                 if page.more { try await pull() }
@@ -262,6 +342,7 @@ final class MQTTChat {
     }
 
     private func pull() async throws {
+        liveSince = nil
         pullingSince = .now
         var frame = Self.field("$pull")
         frame.append(contentsOf: String(cursor).utf8)
