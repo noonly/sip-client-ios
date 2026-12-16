@@ -518,7 +518,7 @@ final class PhoneModel: ObservableObject {
 
     func send(to recipient: String, text: String, media: DraftMedia? = nil,
               messageID id: UUID = UUID(), sharedThumbnail: URL? = nil,
-              uploadedAttachment: ChatAttachment? = nil, quote: ChatQuote? = nil,
+              uploadedAttachment: ChatAttachment? = nil,
               forwarded: Bool = false, onQueued: (() -> Void)? = nil) async -> Bool {
         guard let key = storageAccountKey, !sending, !loggingOut else { return false }
         sending = true
@@ -526,11 +526,10 @@ final class PhoneModel: ObservableObject {
             sending = false
         }
 
-        let replyQuote = media == nil && uploadedAttachment == nil ? quote : nil
         let localService = storageAccount.map { AttachmentService(account: $0, session: accountSession) }
         var record = OutgoingMessage(id: id, recipient: recipient, text: text, sentAt: .now,
                                      status: OutgoingMessage.sendingLocally, attachment: uploadedAttachment,
-                                     cpimID: id.uuidString.lowercased(), quote: replyQuote,
+                                     cpimID: id.uuidString.lowercased(),
                                      pendingAttachmentName: media?.name, mqtt: true)
         var staged: ChatAttachment?
         if uploadedAttachment == nil, let media {
@@ -565,13 +564,9 @@ final class PhoneModel: ObservableObject {
                 record.pendingAttachmentName = nil
             }
             let body = try record.attachment?.wireText(sentAt: record.sentAt) ?? text
-            let reference = replyQuote?.sourceID
-            if replyQuote != nil, reference == nil { throw SIPError.originalMessageUnavailable }
             let type = record.attachment?.kind.rawValue ?? "text"
             voice.logActivity("MESSAGE Outgoing id=\(id) type=\(type) from=\(account.user) to=\(recipient)")
-            let cpim = CPIMMessage.text(body, id: id, from: account.identity,
-                                        to: "sip:\(recipient)@\(account.host)", sentAt: record.sentAt, reference: reference)
-            try await mqtt.publishMessage(to: recipient, id: id, body: cpim)
+            try await mqtt.publishMessage(to: recipient, id: id, body: body)
             record.status = 202
             voice.logActivity("MESSAGE Sent id=\(id) status=\(record.status) from=\(account.user) to=\(recipient)")
             if let attachment = record.attachment, attachment.isImage, let sharedThumbnail,
@@ -601,7 +596,9 @@ final class PhoneModel: ObservableObject {
             return applyReceipt(id: wireID, state: event.payload == "read" ? .read : .received,
                                 from: sender, account: account)
         }
-        let cpim = CPIMMessage(event.payload)
+        let cpim = CPIMMessage(event.payload).flatMap { packet in
+            packet.id.flatMap(UUID.init(uuidString:)) == event.id ? packet : nil
+        }
         let text = cpim?.body ?? event.payload
         if let previous = history.first(where: {
             $0.incoming == true && $0.recipient == sender && $0.matchesReference(wireID)
@@ -2551,7 +2548,6 @@ struct Conversation: View {
     @State private var pendingMedia: DraftMedia?
     @State private var attachmentPreview: URL?
     @State private var messageToForward: OutgoingMessage?
-    @State private var draftQuote: ChatQuote?
     @State private var quoteHighlight: QuoteHighlight?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -2593,7 +2589,7 @@ struct Conversation: View {
         let boundary = historyBoundary ?? window.last.map(ChatHistoryStore.Cursor.init)
         let hasEarlier = boundary != nil && boundary != exhaustedHistoryBoundary &&
             newest.prefix(window.count + 1).count > window.count
-        let quoteReferences = Set((messages.compactMap { $0.quote?.sourceID } + [draftQuote?.sourceID].compactMap { $0 })
+        let quoteReferences = Set(messages.compactMap { $0.quote?.sourceID }
             .compactMap(ChatQuote.validReference))
         let quoteSources = quoteReferences.isEmpty ? [:] : Dictionary(newest.compactMap { message -> (String, OutgoingMessage)? in
             guard let id = message.cpimID.flatMap(ChatQuote.validReference),
@@ -2632,11 +2628,7 @@ struct Conversation: View {
                     } else {
                         MessageBubble(model: model, message: row.message, playback: voicePlayback,
                                       quoteSource: row.quoteSource, quoteSender: row.quoteSender,
-                                      imageDisplaySize: size, preview: $attachmentPreview, quoteMessage: {
-                            guard model.account != nil, let id = row.message.cpimID else { return }
-                            draftQuote = ChatQuote(summary: row.message.summary, sourceID: id)
-                            composerFocus = .draft
-                        }, jumpToQuote: {
+                                      imageDisplaySize: size, preview: $attachmentPreview, jumpToQuote: {
                             jumpToOriginal(of: row.message)
                         }, forward: {
                             messageToForward = row.message
@@ -2742,22 +2734,6 @@ struct Conversation: View {
                         .padding(.horizontal)
                     }
                     .scrollIndicators(.hidden)
-                }
-                if let draftQuote {
-                    HStack {
-                        let source = draftQuote.sourceID.flatMap { quoteSources[$0] }
-                        ChatQuoteLabel(quote: draftQuote, source: source,
-                                       sender: quotedSender(for: source, contacts: localContacts),
-                                       service: model.attachmentService)
-                        Spacer()
-                        Button(AppLanguage.text("取消引用"), systemImage: "xmark.circle.fill") {
-                            self.draftQuote = nil
-                        }
-                        .labelStyle(.iconOnly)
-                        .buttonStyle(.plain)
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 5)
                 }
                 if let media = pendingMedia {
                     HStack {
@@ -3171,7 +3147,7 @@ struct Conversation: View {
                 }
                 guard model.storageAccountKey == key, !model.sending else { return }
                 returnToLatestMessage()
-                await model.send(to: recipient, text: message.text, media: media, quote: message.quote)
+                await model.send(to: recipient, text: message.text, media: media)
             } catch {
                 guard model.storageAccountKey == key else { return }
                 model.error = AppLanguage.text("发送失败") + "\n" + error.localizedDescription
@@ -3201,15 +3177,13 @@ struct Conversation: View {
         let originalDraft = draft
         let body = originalDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         let media = pendingMedia
-        let quote = draftQuote
         guard model.storageAccountKey != nil, !model.sending, media != nil || !body.isEmpty else { return }
         Task {
-            await model.send(to: recipient, text: body, media: media, quote: quote) {
+            await model.send(to: recipient, text: body, media: media) {
                 if media != nil {
                     pendingMedia = nil
                 } else {
                     if draft == originalDraft { draft = "" }
-                    if draftQuote == quote { draftQuote = nil }
                 }
                 returnToLatestMessage()
             }
@@ -5282,7 +5256,6 @@ private struct MessageBubble: View {
     let quoteSender: String?
     let imageDisplaySize: CGSize?
     @Binding var preview: URL?
-    let quoteMessage: () -> Void
     let jumpToQuote: () -> Void
     let forward: () -> Void
     let resend: () -> Void
@@ -5434,10 +5407,6 @@ private struct MessageBubble: View {
                 if message.didFailSending {
                     Button(AppLanguage.text("重新发送"), systemImage: "arrow.clockwise", action: resend)
                         .disabled(model.sending)
-                }
-                if message.cpimID != nil {
-                    Button(AppLanguage.text("引用"), systemImage: "quote.bubble", action: quoteMessage)
-                        .disabled(model.account == nil || message.summary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
                 Button(AppLanguage.text("转发"), systemImage: "arrowshape.turn.up.right", action: forward)
                     .disabled(model.account == nil || model.sending || message.pendingAttachmentName != nil)

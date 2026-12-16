@@ -234,9 +234,7 @@ enum ShareInbox {
                                                   sentAt: job.createdAt, status: 0, attachment: attachment,
                                                   cpimID: id.uuidString.lowercased(), mqtt: true),
                                             account: historyKey)
-            let packet = CPIMMessage.text(body, id: id, from: account.identity,
-                                          to: "sip:\(recipient)@\(account.host)", sentAt: job.createdAt, reference: nil)
-            try await mqtt.publishMessage(to: recipient, id: id, body: packet)
+            try await mqtt.publishMessage(to: recipient, id: id, body: body)
             try history.markSharedMessageAccepted(id: id, account: historyKey)
             job.nextIndex += 1
             try saveJob(job, in: folder)

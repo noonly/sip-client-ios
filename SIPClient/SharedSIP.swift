@@ -177,26 +177,4 @@ struct CPIMMessage {
             .split(separator: ",")
             .map { $0.trimmingCharacters(in: .whitespaces).lowercased() })
     }
-
-    static func text(_ body: String, id: UUID, from: String, to: String,
-                     sentAt: Date, reference: String?) -> String {
-        let replyHeaders = reference.map {
-            ["NS: rcs <http://www.gsma.com>", "rcs.Reference-ID: \($0)", "rcs.Reference-Type: Reply"]
-        } ?? []
-        return encode(body, from: from, to: to, id: id, sentAt: sentAt, disposition: "positive-delivery, display",
-                      mime: "text/plain; charset=UTF-8", additionalHeaders: replyHeaders)
-    }
-
-    private static func encode(_ body: String, from: String, to: String, id: UUID,
-                               sentAt: Date, disposition: String?, mime: String, additionalHeaders: [String] = []) -> String {
-        var headers = [
-            "From: <\(from)>", "To: <\(to)>", "DateTime: \(sentAt.formatted(.iso8601))",
-            "NS: imdn \(namespace)", "imdn.Message-ID: \(id.uuidString)"
-        ]
-        if let disposition { headers.append("imdn.Disposition-Notification: \(disposition)") }
-        headers += additionalHeaders
-        headers += ["", "Content-Type: \(mime)"]
-        headers += ["Content-Length: \(body.utf8.count)", "", body]
-        return headers.joined(separator: "\r\n")
-    }
 }

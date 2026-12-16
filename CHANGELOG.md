@@ -1,5 +1,10 @@
 # 更新日志
 
+## 1.1.100 · 2026-12-16
+
+- Publish chat text and shared text directly as MQTT payloads. Read existing queued CPIM messages and retain attachment references for file messages.
+- Received plain text uses the local receipt time. Existing quoted messages remain readable.
+
 ## 1.1.099 · 2026-12-16
 
 - Move chat, message receipts, offline pull and system sharing to the MQTT broker on tt.amazonberry.win:8884 using MQTT 3.1.1 over TLS.
