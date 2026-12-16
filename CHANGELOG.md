@@ -1,5 +1,9 @@
 # 更新日志
 
+## 1.1.102 · 2026-12-16
+
+- Use broker timestamps for incoming MQTT messages, including offline catch-up. Show unknown time for unstamped messages and sort them before dated messages.
+
 ## 1.1.101 · 2026-12-16
 
 - Show MQTT typing status below the contact name. Send it only to the active peer and expire it when typing stops.

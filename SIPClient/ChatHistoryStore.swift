@@ -58,6 +58,9 @@ struct OutgoingMessage: Codable, Identifiable, Equatable {
     var quote: ChatQuote? = nil
     var pendingAttachmentName: String? = nil
     var mqtt: Bool? = nil
+    var brokerTimeMilliseconds: Int64? = nil
+
+    var hasKnownTime: Bool { sentAt.timeIntervalSince1970 != 0 }
 
     var didFailSending: Bool { incoming != true && (status == Self.sendFailed || status >= 300) }
     var isSending: Bool { (status == 0 || status == Self.sendingLocally) && delivery == nil }

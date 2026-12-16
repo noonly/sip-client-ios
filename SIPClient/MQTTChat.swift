@@ -27,6 +27,7 @@ final class MQTTChat {
         let id: UUID
         let payload: String
         let isReceipt: Bool
+        let brokerTimeMilliseconds: Int64?
     }
 
     private struct Page: Decodable {
@@ -81,7 +82,7 @@ final class MQTTChat {
             guard header == 0x20, body == Data([0, 0]) else { throw MQTTChatError.rejected }
             if let cursor {
                 self.cursor = cursor
-                let filters = ["chat/\(account.user)/+/+", "ack/\(account.user)/+/+", "$cursor", "typing/\(account.user)/+"]
+                let filters = ["chat/\(account.user)/+/+/+", "ack/\(account.user)/+/+/+", "$cursor", "typing/\(account.user)/+"]
                 var subscription = Data([0, 1])
                 for filter in filters {
                     subscription.append(Self.field(filter))
@@ -236,12 +237,23 @@ final class MQTTChat {
                 onTyping?(String(parts[2]), value == 0x31)
                 return
             }
-            guard parts.count == 4, parts[0] == "chat" || parts[0] == "ack", parts[1] == account.user,
+            guard parts.count == 4 || parts.count == 5, parts[0] == "chat" || parts[0] == "ack", parts[1] == account.user,
                   Self.validTopicUser(String(parts[2])), let id = UUID(uuidString: String(parts[3])),
                   let text = String(data: payload, encoding: .utf8) else {
                 throw MQTTChatError.invalidPacket
             }
-            if let onEvent, !onEvent(Event(sender: String(parts[2]), id: id, payload: text, isReceipt: parts[0] == "ack")) {
+            var brokerTimeMilliseconds: Int64?
+            if parts.count == 5 {
+                let stamp = parts[4]
+                guard !stamp.isEmpty, stamp.utf8.allSatisfy({ (48...57).contains($0) }),
+                      let value = Int64(stamp), value <= 9_007_199_254_740_991 else {
+                    throw MQTTChatError.invalidPacket
+                }
+                if value > 0 { brokerTimeMilliseconds = value }
+            }
+            if let onEvent, !onEvent(Event(sender: String(parts[2]), id: id, payload: text,
+                                           isReceipt: parts[0] == "ack",
+                                           brokerTimeMilliseconds: brokerTimeMilliseconds)) {
                 throw MQTTChatError.unavailable
             }
         default:

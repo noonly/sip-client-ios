@@ -617,12 +617,14 @@ final class PhoneModel: ObservableObject {
             let original = history.first { $0.recipient == sender && $0.matchesReference(sourceID) }
             return ChatQuote(summary: original?.summary ?? AppLanguage.text("找不到原消息"), sourceID: sourceID)
         }
+        let sentAt = Date(timeIntervalSince1970: Double(event.brokerTimeMilliseconds ?? 0) / 1_000)
         let message = OutgoingMessage(id: UUID(), recipient: sender, text: text,
-                                      sentAt: cpim?.sentAt ?? .now, status: 200,
+                                      sentAt: sentAt, status: 200,
                                       incoming: true, attachment: attachment,
                                       delivery: visibleConversation == sender ? .read : .received,
                                       remoteID: event.id, cpimID: wireID, dispositions: ["positive-delivery", "display"],
-                                      quote: standardQuote, mqtt: true)
+                                      quote: standardQuote, mqtt: true,
+                                      brokerTimeMilliseconds: event.brokerTimeMilliseconds)
         if attachment?.isImage == true { prepareIncomingPhoto(message) }
         save(message, for: account)
         guard persistedHistory[message.id] == message else { return false }
@@ -1577,7 +1579,9 @@ private struct Dashboard: View {
                                         .font(.headline.weight(unreadCount > 0 ? .bold : .semibold))
                                         .lineLimit(1)
                                     Spacer()
-                                    Text(message.sentAt.formatted(.relative(presentation: .named).locale(AppLanguage.formattingLocale)))
+                                    Text(message.hasKnownTime
+                                         ? message.sentAt.formatted(.relative(presentation: .named).locale(AppLanguage.formattingLocale))
+                                         : AppLanguage.text("时间未知"))
                                         .font(.caption).foregroundStyle(.secondary)
                                 }
                                 HStack(spacing: 8) {
@@ -3393,7 +3397,7 @@ private struct ConversationMediaPage: View {
                                 }
                                 .buttonStyle(.plain)
                                 .accessibilityLabel(item.attachment?.name ?? AppLanguage.text("图片和视频"))
-                                .accessibilityValue(item.sentAt.shortCommunicationTime)
+                                .accessibilityValue(item.hasKnownTime ? item.sentAt.shortCommunicationTime : AppLanguage.text("时间未知"))
                             }
                         }
                     } header: {
@@ -4524,7 +4528,9 @@ private struct ChatImageGallery: View {
                     VStack(spacing: 2) {
                         Text(current.incoming == true ? peerName : (model.account?.user ?? AppLanguage.text("我")))
                             .font(.headline)
-                        Text(current.sentAt.formatted(date: .abbreviated, time: .shortened))
+                        Text(current.hasKnownTime
+                             ? current.sentAt.formatted(.dateTime.year().month().day().hour().minute().locale(AppLanguage.formattingLocale))
+                             : AppLanguage.text("时间未知"))
                             .font(.caption2).foregroundStyle(.secondary)
                     }
                     .lineLimit(1)
@@ -5433,7 +5439,7 @@ private struct MessageBubble: View {
                 )
             }
             HStack(spacing: 5) {
-                Text(message.sentAt.shortCommunicationTime)
+                Text(message.hasKnownTime ? message.sentAt.shortCommunicationTime : AppLanguage.text("时间未知"))
                     .foregroundStyle(.secondary)
                 if !incoming {
                     DeliveryStatusIcon(state: message.delivery ?? .submitted,
