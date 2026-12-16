@@ -1,5 +1,10 @@
 # 更新日志
 
+## 1.1.105 · 2026-12-16
+
+- Send WebRTC offers and answers as soon as the local description is set, then send additional ICE candidates individually.
+- Record the time from tapping Answer to the WebRTC connection.
+
 ## 1.1.104 · 2026-12-16
 
 - Send WebRTC offer and answer after a bounded ICE gathering wait and deliver late candidates through MQTT.

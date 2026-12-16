@@ -57,6 +57,7 @@ final class VoiceCall: NSObject, ObservableObject {
         var stage = Stage.ringing
         var accepted = false
         var connectedAt: ContinuousClock.Instant?
+        var answeredAt: ContinuousClock.Instant?
         var pendingCandidates: [VoiceSignal.Candidate] = []
         var seenCandidates: [VoiceSignal.Candidate] = []
         var localCandidates: [VoiceSignal.Candidate] = []
@@ -211,6 +212,7 @@ final class VoiceCall: NSObject, ObservableObject {
         ring?.stop()
         ring = nil
         session?.stage = .preparing
+        session?.answeredAt = .now
         phase = .connecting
         do {
             try await preparePeer(serial: call.serial)
@@ -356,11 +358,6 @@ final class VoiceCall: NSObject, ObservableObject {
                                  call: Session, peer: RTCPeerConnection) async throws {
         try check(call.serial)
         try await peer.setLocalDescription(description)
-        let deadline = ContinuousClock.now + .seconds(8)
-        while peer.iceGatheringState != .complete, ContinuousClock.now < deadline {
-            try check(call.serial)
-            try await Task.sleep(for: .milliseconds(100))
-        }
         try check(call.serial)
         guard let sdp = peer.localDescription?.sdp else { throw MQTTChatError.unavailable }
         let included = Set(sdp.components(separatedBy: .newlines)
@@ -497,7 +494,10 @@ final class VoiceCall: NSObject, ObservableObject {
             timeout?.cancel()
             if session?.connectedAt == nil {
                 session?.connectedAt = .now
-                logActivity("WEBRTC call=\(call.id.prefix(8)) connected")
+                let elapsed = call.answeredAt.map { $0.duration(to: .now).components }
+                let milliseconds = elapsed.map { $0.seconds * 1_000 + $0.attoseconds / 1_000_000_000_000_000 }
+                let timing = milliseconds.map { " answerToConnectMs=\($0)" } ?? ""
+                logActivity("WEBRTC call=\(call.id.prefix(8)) connected\(timing)")
             }
             session?.stage = .connected
             phase = .connected
