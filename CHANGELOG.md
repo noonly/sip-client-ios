@@ -1,5 +1,12 @@
 # 更新日志
 
+## 1.1.099 · 2026-12-16
+
+- Move chat, message receipts, offline pull and system sharing to the MQTT broker on tt.amazonberry.win:8884 using MQTT 3.1.1 over TLS.
+- Keep existing local chat history and SIP calling. MQTT chat uses the broker's four-level topics and a separate cursor per account on each device.
+- MQTT background message pushes and live typing indicators require broker support and are unavailable on this branch.
+- Verified the App and extension simulator build, plus Swift MQTT connect, subscription, QoS 1, duplicate UUID handling, offline pull and receipts against the C broker in an isolated Linux container. Device TLS and the share sheet still need device verification.
+
 ## 1.1.098 · 2026-12-14
 
 - Use the standard navigation bar appearance in the conversation screen.

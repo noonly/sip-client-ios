@@ -120,7 +120,6 @@ enum SavedSIPPassword {
 
 struct CPIMMessage {
     static let type = "message/cpim"
-    static let notificationType = "message/imdn+xml"
     private static let namespace = "<urn:ietf:params:imdn>"
     private static let separator = "\r\n\r\n"
 
@@ -186,19 +185,6 @@ struct CPIMMessage {
         } ?? []
         return encode(body, from: from, to: to, id: id, sentAt: sentAt, disposition: "positive-delivery, display",
                       mime: "text/plain; charset=UTF-8", additionalHeaders: replyHeaders)
-    }
-
-    static func receipt(for id: String, displayed: Bool) -> String {
-        let display = displayed ? "display" : "delivery"
-        let state = displayed ? "displayed" : "delivered"
-        let safeID = id.replacingOccurrences(of: "&", with: "&amp;")
-            .replacingOccurrences(of: "<", with: "&lt;")
-            .replacingOccurrences(of: ">", with: "&gt;")
-        let date = Date.now.formatted(.iso8601)
-        return """
-        <?xml version="1.0" encoding="UTF-8"?>
-        <imdn xmlns="urn:ietf:params:xml:ns:imdn"><message-id>\(safeID)</message-id><datetime>\(date)</datetime><\(display)-notification><status><\(state)/></status></\(display)-notification></imdn>
-        """
     }
 
     private static func encode(_ body: String, from: String, to: String, id: UUID,

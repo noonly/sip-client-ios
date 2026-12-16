@@ -57,7 +57,6 @@ struct ExtensionApp: App {
                     await model.registerMessageNotifications()
                     model.reloadSharedHistory()
                     model.importSharedSends()
-                    model.restoreReceiptListeners()
                     showSharedPhotos()
                     await model.processSharedPhotoQueue()
                 } else {
@@ -82,12 +81,6 @@ struct ExtensionApp: App {
                 ChatPhotoForwardSheet(model: model, files: importedPhotos, title: "图片", sentFile: { photo in
                     try? ShareInbox.remove(photo)
                 }) { showingImportedPhotos = false }
-            }
-            .onReceive(model.voice.$isRegistered) { registered in
-                if registered, scenePhase == .active {
-                    model.messageRegistrationDidResume()
-                    Task { await model.processSharedPhotoQueue() }
-                }
             }
             .onReceive(model.voice.$unreadMissedCalls) { unreadMissedCalls = $0 }
             .task(id: launching ? nil : badge) {
@@ -231,7 +224,6 @@ final class PhoneModel: ObservableObject {
     @Published private(set) var preparingIncomingPhotos: Set<UUID> = []
     @Published private(set) var failedIncomingPhotos: Set<UUID> = []
     @Published private(set) var attachmentCacheRevision = 0
-    @Published private(set) var typingPeers = Set<String>()
 
     var unreadMessageCount: Int { history.reduce(0) { $0 + ($1.isUnread ? 1 : 0) } }
 
@@ -269,10 +261,12 @@ final class PhoneModel: ObservableObject {
         return attachmentService
     }
     let voice = VoiceCall()
-    private var client: VoiceCall?
     private var receiptTask: Task<Void, Never>?
     private var visibleConversation: String?
-    private var inFlight: (id: UUID, recipient: String, state: DeliveryState)?
+    private var mqtt: MQTTChat?
+    private var mqttTask: Task<Void, Never>?
+    private var mqttGeneration = UUID()
+    private var messagesPaused = false
 
     var signedIn: Bool { account != nil || rememberedLogin != nil }
 
@@ -457,15 +451,6 @@ final class PhoneModel: ObservableObject {
         defer { connecting = false }
         let candidate = SIPAccount(host: host, port: port, user: user, password: password)
         let transport = voice
-        var receivedWhileConnecting: [() -> Void] = []
-        transport.onMessage = { [weak self] sender, body, id, type, protocolID, date, reference in
-            let deliver = { [weak self] in
-                self?.receive(from: sender, body: body, contentType: type, localID: id,
-                              protocolID: protocolID, sentAt: date, replyReference: reference)
-            }
-            if self?.account?.identity == candidate.identity { deliver() }
-            else { receivedWhileConnecting.append { deliver() } }
-        }
         do {
             try await transport.start(account: candidate)
             if mode == .remember {
@@ -486,33 +471,17 @@ final class PhoneModel: ObservableObject {
             account = candidate
             history = loadHistory(key: historyKey(candidate))
             loadContacts(for: candidate.storageKey)
-            client = transport
-            transport.onMessage = { [weak self] sender, body, id, type, protocolID, date, reference in
-                self?.receive(from: sender, body: body, contentType: type, localID: id,
-                              protocolID: protocolID, sentAt: date, replyReference: reference)
-            }
-            receivedWhileConnecting.forEach { $0() }
-            transport.onTyping = { [weak self] sender, active in
-                if active { self?.typingPeers.insert(sender) }
-                else { self?.typingPeers.remove(sender) }
-            }
-            transport.onReceipt = { [weak self] sender, id, state in
-                guard let self, let account = self.account else { return }
-                _ = self.applyReceipt(id: id.uuidString, state: state, from: sender, account: account)
-            }
             transport.onUnansweredIncoming = { [weak self] recipient, userDeclined, ringingDuration in
                 self?.replyToUnansweredCall(from: recipient, userDeclined: userDeclined,
                                              ringingDuration: ringingDuration)
             }
-            restoreReceiptListeners()
-            flushReceipts()
+            startMQTT()
             Task {
                 await publishVoIPDevice()
                 await registerMessageNotifications()
             }
             return true
         } catch {
-            transport.onMessage = nil
             transport.stop()
             if mode == .restore {
                 restoreError = error.localizedDescription
@@ -525,8 +494,9 @@ final class PhoneModel: ObservableObject {
 
     func setRegistrationPaused(_ paused: Bool) {
         voice.setRegistrationPaused(paused)
-        if paused { typingPeers.removeAll() }
-        else { flushReceipts() }
+        messagesPaused = paused
+        if paused { stopMQTT() }
+        else { startMQTT() }
     }
 
     private func replyToUnansweredCall(from recipient: String, userDeclined: Bool, ringingDuration: Duration) {
@@ -554,14 +524,14 @@ final class PhoneModel: ObservableObject {
         sending = true
         defer {
             sending = false
-            inFlight = nil
         }
 
         let replyQuote = media == nil && uploadedAttachment == nil ? quote : nil
         let localService = storageAccount.map { AttachmentService(account: $0, session: accountSession) }
         var record = OutgoingMessage(id: id, recipient: recipient, text: text, sentAt: .now,
                                      status: OutgoingMessage.sendingLocally, attachment: uploadedAttachment,
-                                     quote: replyQuote, pendingAttachmentName: media?.name)
+                                     cpimID: id.uuidString.lowercased(), quote: replyQuote,
+                                     pendingAttachmentName: media?.name, mqtt: true)
         var staged: ChatAttachment?
         if uploadedAttachment == nil, let media {
             staged = try? localService?.stageOutgoing(id: id, name: media.name, kind: media.kind,
@@ -573,10 +543,9 @@ final class PhoneModel: ObservableObject {
         }
         save(record, key: key)
         onQueued?()
-        var protocolID: String?
         var sendError: Error?
         do {
-            guard let account, let client, client.isRegistered else { throw SIPError.connection }
+            guard let account, let mqtt else { throw MQTTChatError.unavailable }
             if uploadedAttachment == nil, let media {
                 guard let service = attachmentService else { throw AttachmentError.configuration }
                 let name = staged?.name ?? media.name
@@ -600,11 +569,10 @@ final class PhoneModel: ObservableObject {
             if replyQuote != nil, reference == nil { throw SIPError.originalMessageUnavailable }
             let type = record.attachment?.kind.rawValue ?? "text"
             voice.logActivity("MESSAGE Outgoing id=\(id) type=\(type) from=\(account.user) to=\(recipient)")
-            inFlight = (id, recipient, .submitted)
             let cpim = CPIMMessage.text(body, id: id, from: account.identity,
-                                        to: "sip:\(recipient)@\(account.host)", sentAt: record.sentAt, reference: nil)
-            record.status = try await client.message(to: recipient, body: cpim, contentType: CPIMMessage.type,
-                                                     messageID: id, referenceID: reference) { protocolID = $0 }
+                                        to: "sip:\(recipient)@\(account.host)", sentAt: record.sentAt, reference: reference)
+            try await mqtt.publishMessage(to: recipient, id: id, body: cpim)
+            record.status = 202
             voice.logActivity("MESSAGE Sent id=\(id) status=\(record.status) from=\(account.user) to=\(recipient)")
             if let attachment = record.attachment, attachment.isImage, let sharedThumbnail,
                let thumbnail = UIImage(contentsOfFile: sharedThumbnail.path) {
@@ -616,8 +584,7 @@ final class PhoneModel: ObservableObject {
             sendError = error
         }
         let currentDelivery = history.first(where: { $0.id == id })?.delivery
-        record.delivery = [currentDelivery, inFlight?.state].compactMap { $0 }.max()
-        record.cpimID = protocolID
+        record.delivery = currentDelivery
         if record.didFailSending, let delivery = record.delivery, delivery > .submitted { record.status = 202 }
         save(record, key: key)
         if record.didFailSending, let sendError {
@@ -626,42 +593,37 @@ final class PhoneModel: ObservableObject {
         return !record.didFailSending
     }
 
-    private func receive(from sender: String, body: String, contentType: String, localID: UUID?,
-                         protocolID: String, sentAt: Date?, replyReference: String?) {
-        guard let account else { return }
-        let cpim = contentType == CPIMMessage.type ? CPIMMessage(body) : nil
-        let type = cpim?.contentType ?? contentType
-        let text = cpim?.body ?? body
-        if type == CPIMMessage.notificationType {
-            if let notification = IMDN.decode(text) {
-                _ = applyReceipt(id: notification.id, state: notification.displayed ? .read : .received,
-                                 from: sender, account: account)
-            }
-            return
+    private func receiveMQTT(_ event: MQTTChat.Event, account: SIPAccount) -> Bool {
+        let sender = event.sender
+        let wireID = event.id.uuidString.lowercased()
+        if event.isReceipt {
+            guard event.payload == "read" || event.payload == "delivered" else { return true }
+            return applyReceipt(id: wireID, state: event.payload == "read" ? .read : .received,
+                                from: sender, account: account)
         }
-        guard type.lowercased().split(separator: ";").first == "text/plain" else { return }
-
-        let wireID = (cpim?.id ?? ChatQuote.validReference(protocolID))
-        if let wireID, history.contains(where: { $0.incoming == true && $0.recipient == sender && $0.matchesReference(wireID) }) {
-            return
+        let cpim = CPIMMessage(event.payload)
+        let text = cpim?.body ?? event.payload
+        if let previous = history.first(where: {
+            $0.incoming == true && $0.recipient == sender && $0.matchesReference(wireID)
+        }) {
+            if persistedHistory[previous.id] != previous { persist(for: account) }
+            return persistedHistory[previous.id] == previous
         }
-        if visibleConversation == sender { client?.markRead(sender) }
-        typingPeers.remove(sender)
         let attachment = ChatAttachment.decode(text)
-        let standardQuote = (cpim?.replyReference ?? replyReference).flatMap(ChatQuote.validReference).map { sourceID in
+        let standardQuote = cpim?.replyReference.flatMap(ChatQuote.validReference).map { sourceID in
             let original = history.first { $0.recipient == sender && $0.matchesReference(sourceID) }
             return ChatQuote(summary: original?.summary ?? AppLanguage.text("找不到原消息"), sourceID: sourceID)
         }
-        let dispositions = cpim?.dispositions ?? ["positive-delivery", "display"]
         let message = OutgoingMessage(id: UUID(), recipient: sender, text: text,
-                                      sentAt: cpim?.sentAt ?? sentAt ?? .now, status: 200,
+                                      sentAt: cpim?.sentAt ?? .now, status: 200,
                                       incoming: true, attachment: attachment,
                                       delivery: visibleConversation == sender ? .read : .received,
-                                      remoteID: localID, cpimID: wireID, dispositions: dispositions,
-                                      quote: standardQuote)
+                                      remoteID: event.id, cpimID: wireID, dispositions: ["positive-delivery", "display"],
+                                      quote: standardQuote, mqtt: true)
         if attachment?.isImage == true { prepareIncomingPhoto(message) }
         save(message, for: account)
-        let logID = wireID ?? message.id.uuidString
+        guard persistedHistory[message.id] == message else { return false }
+        let logID = wireID
         let messageType = message.attachment?.kind.rawValue ?? "text"
         let state = message.delivery == .read ? "Read" : "Delivered"
         voice.logActivity("MESSAGE Incoming id=\(logID) type=\(messageType) from=\(sender) to=\(account.user) state=\(state)")
@@ -669,6 +631,7 @@ final class PhoneModel: ObservableObject {
             NotificationPreferences.receivedMessage(id: message.id, duringCall: voice.phase.active)
         }
         flushReceipts()
+        return true
     }
 
     func prepareIncomingPhoto(_ message: OutgoingMessage) {
@@ -703,29 +666,15 @@ final class PhoneModel: ObservableObject {
         }
     }
 
-    func restoreReceiptListeners() {
-        guard let account else { return }
-        let pending = history.filter {
-            $0.incoming != true && ($0.status == 200 || $0.status == 202) && $0.delivery != .read
-        }
-        for message in pending {
-            guard let protocolID = message.cpimID ?? message.transportID, !protocolID.isEmpty else { continue }
-            if let state = voice.observeReceipt(id: message.id, protocolID: protocolID, to: message.recipient),
-               state > (message.delivery ?? .submitted) {
-                _ = applyReceipt(id: message.id.uuidString, state: state, from: message.recipient, account: account)
-            }
-        }
-    }
-
     private func applyReceipt(id: String, state: DeliveryState, from sender: String, account: SIPAccount) -> Bool {
-        if !history.contains(where: { $0.id.uuidString == id || $0.matchesReference(id) }) {
+        if !history.contains(where: { $0.id == UUID(uuidString: id) || $0.matchesReference(id) }) {
             reloadSharedHistory()
             importSharedSends()
         }
         let receipt = state == .read ? "Read" : "Delivered"
         voice.logActivity("RECEIPT Incoming id=\(id) from=\(sender) to=\(account.user) state=\(receipt)")
         if let index = history.firstIndex(where: {
-            $0.incoming != true && $0.recipient == sender && ($0.id.uuidString == id || $0.matchesReference(id))
+            $0.incoming != true && $0.recipient == sender && ($0.id == UUID(uuidString: id) || $0.matchesReference(id))
         }), state > (history[index].delivery ?? .submitted) {
             let previous = history[index]
             history[index].delivery = state
@@ -735,21 +684,12 @@ final class PhoneModel: ObservableObject {
                 history[index] = previous
                 return false
             }
-        } else if let current = inFlight, current.id.uuidString == id, current.recipient == sender,
-                  state > current.state {
-            inFlight?.state = state
         }
         return true
     }
 
-    func composing(to recipient: String) {
-        guard visibleConversation == recipient else { return }
-        client?.compose(to: recipient)
-    }
-
     func showConversation(_ recipient: String) {
         visibleConversation = recipient
-        client?.markRead(recipient)
         guard let key = account.map(historyKey) ?? rememberedLogin?.historyKey,
               let user = account?.user ?? rememberedLogin?.user else { return }
         let unread = history.indices.filter {
@@ -769,51 +709,78 @@ final class PhoneModel: ObservableObject {
         if visibleConversation == recipient { visibleConversation = nil }
     }
 
-    func messageRegistrationDidResume() {
-        restoreReceiptListeners()
-        flushReceipts()
+    private func startMQTT() {
+        guard mqttTask == nil, !messagesPaused, !loggingOut, let account, AccountSession.supports(account) else { return }
+        let generation = mqttGeneration
+        let cursorKey = "mqtt.cursor.\(account.storageKey)"
+        mqttTask = Task { [weak self] in
+            var delay = 1
+            while !Task.isCancelled, let self, self.mqttGeneration == generation {
+                let transport = MQTTChat(account: account)
+                transport.onEvent = { [weak self] event in
+                    guard let self, self.mqttGeneration == generation else { return false }
+                    return self.receiveMQTT(event, account: account)
+                }
+                transport.onCursor = { cursor in
+                    UserDefaults.standard.set(String(cursor), forKey: cursorKey)
+                }
+                do {
+                    let ticket = try await self.accountSession.mqttTicket(for: account)
+                    try Task.checkCancellation()
+                    let cursor = UserDefaults.standard.string(forKey: cursorKey).flatMap(Int64.init) ?? 0
+                    try await transport.start(ticket: ticket, cursor: cursor)
+                    guard !Task.isCancelled, self.mqttGeneration == generation else { transport.close(); return }
+                    self.mqtt = transport
+                    self.flushReceipts()
+                    delay = 1
+                    await transport.waitUntilClosed()
+                } catch {
+                    transport.close()
+                }
+                guard !Task.isCancelled, self.mqttGeneration == generation else { return }
+                self.mqtt = nil
+                self.receiptTask?.cancel()
+                self.receiptTask = nil
+                try? await Task.sleep(for: .milliseconds(delay * 1000 + Int.random(in: 0...400)))
+                delay = min(30, delay * 2)
+            }
+        }
+    }
+
+    private func stopMQTT() {
+        mqttGeneration = UUID()
+        mqttTask?.cancel()
+        mqttTask = nil
+        mqtt?.close()
+        mqtt = nil
+        receiptTask?.cancel()
+        receiptTask = nil
     }
 
     private func flushReceipts() {
-        guard receiptTask == nil, history.contains(where: { $0.receiptDue != nil }),
-              let client, client.isRegistered, let account else { return }
-        receiptTask = Task { @MainActor [weak self] in
-            defer {
-                if self?.client === client { self?.receiptTask = nil }
-            }
-            var retryAfter: [UUID: Date] = [:]
-            while !Task.isCancelled, let self, self.client === client {
-                if self.sending {
-                    try? await Task.sleep(for: .milliseconds(200))
-                    continue
-                }
-                let waiting = self.history.filter { $0.receiptDue != nil }
-                guard !waiting.isEmpty else { return }
-                let now = Date.now
-                guard let message = waiting.last(where: { (retryAfter[$0.id] ?? .distantPast) <= now }),
-                      let state = message.receiptDue else {
-                    try? await Task.sleep(for: .seconds(1))
-                    continue
-                }
-                let result: Int?
-                if let id = message.cpimID {
-                    let body = CPIMMessage.receipt(for: id, displayed: state == .read)
-                    result = try? await client.message(to: message.recipient, body: body,
-                                                       contentType: CPIMMessage.notificationType)
-                } else {
-                    result = nil
-                }
-                guard !Task.isCancelled, self.client === client else { return }
-                let id = message.cpimID ?? message.remoteID?.uuidString ?? message.id.uuidString
-                let receipt = state == .read ? "Read" : "Delivered"
-                let status = result.map(String.init) ?? "failed"
-                self.voice.logActivity("RECEIPT Outgoing id=\(id) from=\(account.user) to=\(message.recipient) state=\(receipt) status=\(status)")
-                if result != nil, let index = self.history.firstIndex(where: { $0.id == message.id }) {
-                    retryAfter.removeValue(forKey: message.id)
+        guard receiptTask == nil, let mqtt, let account,
+              history.contains(where: { $0.mqtt == true && $0.receiptDue != nil }) else { return }
+        receiptTask = Task { [weak self] in
+            defer { if self?.mqtt === mqtt { self?.receiptTask = nil } }
+            while !Task.isCancelled, let self, self.mqtt === mqtt,
+                  let message = self.history.last(where: { $0.mqtt == true && $0.receiptDue != nil }),
+                  let due = message.receiptDue, let id = message.remoteID {
+                let state = message.acknowledged == nil ? DeliveryState.received : due
+                do {
+                    try await mqtt.publishReceipt(to: message.recipient, id: id, read: state == .read)
+                    guard !Task.isCancelled, self.mqtt === mqtt else { return }
+                    guard let index = self.history.firstIndex(where: { $0.id == message.id }) else { continue }
+                    let previous = self.history[index]
                     self.history[index].acknowledged = state
                     self.persist(for: account)
-                } else {
-                    retryAfter[message.id] = Date.now.addingTimeInterval(5)
+                    if self.persistedHistory[message.id] != self.history[index] {
+                        self.history[index] = previous
+                        mqtt.close()
+                        return
+                    }
+                } catch {
+                    mqtt.close()
+                    return
                 }
             }
         }
@@ -870,8 +837,6 @@ final class PhoneModel: ObservableObject {
                                                               session: photoShareSession, skipIfBusy: true)
                             guard self.account?.identity == identity, !loggingOut else { return }
                             reloadSharedHistory()
-                            voice.refreshSharedRoomsAndRegistration()
-                            restoreReceiptListeners()
                         } catch is CancellationError {
                             return
                         } catch {
@@ -882,10 +847,10 @@ final class PhoneModel: ObservableObject {
                     }
                     continue
                 }
-                guard voice.isRegistered else { continue }
+                guard mqtt != nil else { continue }
                 var job = pending
                 while job.nextIndex < job.messageIDs.count {
-                    guard !Task.isCancelled, voice.isRegistered, self.account?.identity == identity else { return }
+                    guard !Task.isCancelled, mqtt != nil, self.account?.identity == identity else { return }
                     let index = job.nextIndex
                     let id = job.messageIDs[index]
                     if !history.contains(where: { $0.id == id }) {
@@ -1013,10 +978,8 @@ final class PhoneModel: ObservableObject {
 
     func deleteConversations(_ recipients: Set<String>) {
         guard let account, !sending, !recipients.isEmpty else { return }
-        for recipient in recipients { voice.deleteConversation(recipient) }
         removeImageThumbnails(from: history.filter { recipients.contains($0.recipient) })
         history.removeAll { recipients.contains($0.recipient) }
-        typingPeers.subtract(recipients)
         persist(for: account)
     }
 
@@ -1065,7 +1028,6 @@ final class PhoneModel: ObservableObject {
 
     func clearChatHistory() {
         guard let account, !sending else { return }
-        voice.clearChatHistory()
         removeImageThumbnails(from: history)
         history.removeAll()
         persist(for: account)
@@ -1223,15 +1185,9 @@ final class PhoneModel: ObservableObject {
         messagePushDestination = nil
         rememberedLogin = nil
         restoreError = nil
-        receiptTask?.cancel()
-        receiptTask = nil
+        stopMQTT()
         visibleConversation = nil
         voice.onUnansweredIncoming = nil
-        voice.onMessage = nil
-        voice.onReceipt = nil
-        voice.onTyping = nil
-        typingPeers.removeAll()
-        client = nil
         voice.stop()
         account = nil
         history = []
@@ -2968,12 +2924,6 @@ struct Conversation: View {
                             ContactAvatar(data: contact?.avatar, size: 26)
                             Text(conversationName).font(.headline).lineLimit(1)
                         }
-                        if model.typingPeers.contains(recipient) {
-                            Text(AppLanguage.text("对方正在输入…"))
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                        }
                     }
                     .frame(minHeight: 44)
                     .contentShape(Rectangle())
@@ -3056,11 +3006,6 @@ struct Conversation: View {
                 if (error as NSError).code != NSUserCancelledError {
                     model.error = error.localizedDescription
                 }
-            }
-        }
-        .onChange(of: draft) { _, value in
-            if scenePhase == .active, !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                model.composing(to: recipient)
             }
         }
         .onAppear {

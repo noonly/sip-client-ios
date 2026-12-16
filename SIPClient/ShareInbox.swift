@@ -165,6 +165,11 @@ enum ShareInbox {
         let history = try ChatHistoryStore.shared(accountKey: snapshot.key)
         let historyKey = snapshot.historyKey
         let manager = FileManager.default
+        let mqtt = MQTTChat(account: account)
+        defer { mqtt.close() }
+        if job.nextIndex < job.messageIDs.count {
+            try await mqtt.start(ticket: session.mqttTicket(for: account))
+        }
 
         while job.nextIndex < job.messageIDs.count {
             try Task.checkCancellation()
@@ -227,10 +232,11 @@ enum ShareInbox {
             guard currentSession()?.key == snapshot.key else { throw CancellationError() }
             try history.insertSharedMessage(.init(id: id, recipient: recipient, text: text,
                                                   sentAt: job.createdAt, status: 0, attachment: attachment,
-                                                  cpimID: id.uuidString),
+                                                  cpimID: id.uuidString.lowercased(), mqtt: true),
                                             account: historyKey)
-            try ChatHistoryStore.recordSDKShare(id, account: account, recipient: recipient, body: body, sentAt: job.createdAt)
-            try await session.sendSharedMessage(account, id: id, recipient: recipient, body: body, sentAt: job.createdAt)
+            let packet = CPIMMessage.text(body, id: id, from: account.identity,
+                                          to: "sip:\(recipient)@\(account.host)", sentAt: job.createdAt, reference: nil)
+            try await mqtt.publishMessage(to: recipient, id: id, body: packet)
             try history.markSharedMessageAccepted(id: id, account: historyKey)
             job.nextIndex += 1
             try saveJob(job, in: folder)

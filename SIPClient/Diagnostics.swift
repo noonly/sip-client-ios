@@ -231,23 +231,19 @@ final class AccountSession {
         guard status == 200 else { throw DiagnosticSubmissionError.http(stage, status) }
     }
 
-    func sendSharedMessage(_ account: SIPAccount, id: UUID, recipient: String, body: String, sentAt: Date) async throws {
-        let cpim = CPIMMessage.text(body, id: id, from: account.identity,
-                                    to: "sip:\(recipient)@\(account.host)", sentAt: sentAt, reference: nil)
-        let payload = try JSONEncoder().encode(["id": id.uuidString, "recipient": recipient,
-                                                "body": cpim, "format": "cpim"])
+    func mqttTicket(for account: SIPAccount) async throws -> MQTTChatTicket {
+        let payload = Data(#"{"service":"emqx"}"#.utf8)
         let (data, status) = try await authorized(account) { token in
-            var request = URLRequest(url: Self.auth.appendingPathComponent("message"), timeoutInterval: 20)
+            var request = URLRequest(url: Self.auth.appendingPathComponent("exchange"), timeoutInterval: 15)
             request.httpMethod = "POST"
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
-            return try await send(request, body: payload, stage: "SHARE_SEND")
+            return try await send(request, body: payload, stage: "MQTT_TOKEN")
         }
-        guard status == 202,
-              let result = try? JSONDecoder().decode([String: String].self, from: data),
-              result["id"] == id.uuidString else {
-            throw DiagnosticSubmissionError.http("SHARE_SEND", status)
-        }
+        guard status == 200 else { throw DiagnosticSubmissionError.http("MQTT_TOKEN", status) }
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        return try decoder.decode(MQTTChatTicket.self, from: data)
     }
 
     func authorized<Value>(_ account: SIPAccount,

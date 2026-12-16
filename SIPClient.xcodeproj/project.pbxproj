@@ -7,6 +7,8 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+        AA0000000000000000000078 = {isa = PBXBuildFile; fileRef = AA0000000000000000000077; };
+        AA0000000000000000000079 = {isa = PBXBuildFile; fileRef = AA0000000000000000000077; };
         AA0000000000000000000071 = {isa = PBXBuildFile; fileRef = AA0000000000000000000070; };
         AA0000000000000000000072 = {isa = PBXBuildFile; fileRef = AA0000000000000000000070; };
 		AA0000000000000000000016 /* App.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000012 /* App.swift */; };
@@ -41,6 +43,7 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
+        AA0000000000000000000077 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MQTTChat.swift; sourceTree = "<group>"; };
         AA0000000000000000000070 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatHistoryStore.swift; sourceTree = "<group>"; };
 		AA0000000000000000000009 /* SIPClient.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; path = SIPClient.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		AA0000000000000000000012 /* App.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App.swift; sourceTree = "<group>"; };
@@ -106,6 +109,7 @@
 			children = (
 				AA0000000000000000000012 /* App.swift */,
 				AA0000000000000000000073 /* ConversationList.swift */,
+                AA0000000000000000000077 /* MQTTChat.swift */,
 				AA0000000000000000000013 /* SIP.swift */,
 				AA0000000000000000000018 /* Attachments.swift */,
 				AA0000000000000000000025 /* Calls.swift */,
@@ -283,6 +287,7 @@
 			files = (
 				AA0000000000000000000016 /* App.swift in Sources */,
 				AA0000000000000000000074 /* ConversationList.swift in Sources */,
+                AA0000000000000000000078 /* MQTTChat.swift in Sources */,
 				AA0000000000000000000017 /* SIP.swift in Sources */,
 				AA0000000000000000000019 /* Attachments.swift in Sources */,
 				AA0000000000000000000026 /* Calls.swift in Sources */,
@@ -301,7 +306,7 @@
         AA000000000000000000004A = {
             isa = PBXSourcesBuildPhase;
             buildActionMask = 2147483647;
-            files = (AA0000000000000000000072, AA0000000000000000000042, AA0000000000000000000044, AA0000000000000000000057, AA0000000000000000000058, AA0000000000000000000059, AA000000000000000000005A, );
+            files = (AA0000000000000000000072, AA0000000000000000000042, AA0000000000000000000044, AA0000000000000000000057, AA0000000000000000000058, AA0000000000000000000059, AA000000000000000000005A, AA0000000000000000000079, );
             runOnlyForDeploymentPostprocessing = 0;
         };
 /* End PBXSourcesBuildPhase section */
@@ -312,7 +317,7 @@
 			buildSettings = {
 				SDKROOT = iphoneos;
 				CURRENT_PROJECT_VERSION = 1;
-				MARKETING_VERSION = 1.1.098;
+				MARKETING_VERSION = 1.1.099;
 			};
 			name = Debug;
 		};
@@ -321,7 +326,7 @@
 			buildSettings = {
 				SDKROOT = iphoneos;
 				CURRENT_PROJECT_VERSION = 1;
-				MARKETING_VERSION = 1.1.098;
+				MARKETING_VERSION = 1.1.099;
 			};
 			name = Release;
 		};
