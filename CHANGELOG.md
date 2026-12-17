@@ -1,5 +1,10 @@
 # 更新日志
 
+## 1.1.106 · 2026-12-17
+
+- Keep connected WebRTC calls and MQTT signaling active when the app is locked or backgrounded.
+- Release the background connection after the call ends and preserve unread status for messages received while locked.
+
 ## 1.1.105 · 2026-12-16
 
 - Send WebRTC offers and answers as soon as the local description is set, then send additional ICE candidates individually.

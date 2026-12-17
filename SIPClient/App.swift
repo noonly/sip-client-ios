@@ -242,6 +242,10 @@ final class PhoneModel: ObservableObject {
     var signedIn: Bool { account != nil || rememberedLogin != nil }
 
     init() {
+        voice.onCallEnded = { [weak self] in
+            guard let self, self.messagesPaused, !self.voice.phase.active, self.mqttTask != nil else { return }
+            self.stopMQTT()
+        }
         if let rememberedLogin {
             history = loadHistory(key: rememberedLogin.historyKey)
             loadContacts(for: rememberedLogin.historyKey)
@@ -431,8 +435,17 @@ final class PhoneModel: ObservableObject {
 
     func setRegistrationPaused(_ paused: Bool) {
         messagesPaused = paused
-        if paused { stopMQTT() }
-        else { startMQTT() }
+        if paused {
+            if voice.phase == .connected {
+                stopComposing()
+                clearTypingIndicator()
+                voice.logActivity("WEBRTC background call retained")
+            } else {
+                stopMQTT()
+            }
+        } else {
+            startMQTT()
+        }
     }
 
     private func replyToUnansweredCall(from recipient: String, userDeclined: Bool, ringingDuration: Duration) {
@@ -552,7 +565,7 @@ final class PhoneModel: ObservableObject {
         let message = OutgoingMessage(id: UUID(), recipient: sender, text: text,
                                       sentAt: sentAt, status: 200,
                                       incoming: true, attachment: attachment,
-                                      delivery: visibleConversation == sender ? .read : .received,
+                                      delivery: !messagesPaused && visibleConversation == sender ? .read : .received,
                                       remoteID: event.id, cpimID: wireID, dispositions: ["positive-delivery", "display"],
                                       quote: standardQuote, mqtt: true,
                                       brokerTimeMilliseconds: event.brokerTimeMilliseconds)
@@ -750,6 +763,10 @@ final class PhoneModel: ObservableObject {
                 }
                 guard !Task.isCancelled, self.mqttGeneration == generation else { return }
                 self.voice.disconnect(notify: false)
+                if self.messagesPaused {
+                    self.stopMQTT()
+                    return
+                }
                 self.mqtt = nil
                 self.resetComposing()
                 self.clearTypingIndicator()

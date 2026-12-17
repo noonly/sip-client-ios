@@ -1,5 +1,6 @@
 import AVFoundation
 import SwiftUI
+import UIKit
 import WebRTC
 
 struct VoiceSignal: Codable {
@@ -88,6 +89,7 @@ final class VoiceCall: NSObject, ObservableObject {
     private var recovery: Task<Void, Never>?
     private var candidateDrain: Task<Void, Never>?
     var acceptingInvites = false
+    var onCallEnded: (() -> Void)?
     var onUnansweredIncoming: ((String, Bool, Duration) -> Void)?
     private var seenEvents: [String: Date] = [:]
     private var finished: [String: Date] = [:]
@@ -433,6 +435,19 @@ final class VoiceCall: NSObject, ObservableObject {
 
     private func finish(notify: Bool, outcome: String, showFailure: Bool = true) {
         guard let call = session else { return }
+        // Keep the process runnable while the final signaling and call log are sent,
+        // even after the active audio session is released on the lock screen.
+        var backgroundTask = UIBackgroundTaskIdentifier.invalid
+        func endBackgroundTask() {
+            guard backgroundTask != .invalid else { return }
+            UIApplication.shared.endBackgroundTask(backgroundTask)
+            backgroundTask = .invalid
+        }
+        if UIApplication.shared.applicationState == .background, audioActive {
+            backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "Finish WebRTC call") {
+                endBackgroundTask()
+            }
+        }
         session = nil
         finished[call.peer + "/" + call.id] = Date.now.addingTimeInterval(90)
         if notify {
@@ -468,13 +483,6 @@ final class VoiceCall: NSObject, ObservableObject {
                                       hungUpBeforeAnswer: seconds == nil && ["cancel", "reject", "hangup"].contains(outcome)), at: 0)
         if missed { unreadMissedCalls += 1 }
         saveHistory()
-        if call.outgoing, let transport {
-            let payload: [String: Any] = ["type": "call_log", "callId": call.id, "result": outcome, "duration": seconds ?? 0]
-            if let data = try? JSONSerialization.data(withJSONObject: payload), let body = String(data: data, encoding: .utf8),
-               let id = UUID(uuidString: call.id) {
-                Task { try? await transport.publishMessage(to: call.peer, id: id, body: body) }
-            }
-        }
         if missed || (!call.outgoing && !call.accepted && outcome == "reject") {
             onUnansweredIncoming?(call.peer, outcome == "reject", call.startedClock.duration(to: .now))
         }
@@ -482,6 +490,18 @@ final class VoiceCall: NSObject, ObservableObject {
             phase = .failed
         } else {
             phase = .idle
+        }
+        let finalTransport = transport
+        Task {
+            if call.outgoing, let transport = finalTransport {
+                let payload: [String: Any] = ["type": "call_log", "callId": call.id, "result": outcome, "duration": seconds ?? 0]
+                if let data = try? JSONSerialization.data(withJSONObject: payload),
+                   let body = String(data: data, encoding: .utf8), let id = UUID(uuidString: call.id) {
+                    try? await transport.publishMessage(to: call.peer, id: id, body: body)
+                }
+            }
+            self.onCallEnded?()
+            endBackgroundTask()
         }
     }
 
