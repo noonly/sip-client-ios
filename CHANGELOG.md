@@ -1,5 +1,10 @@
 # 更新日志
 
+## 1.1.112 · 2026-12-18
+
+- Compress outgoing photos to a maximum 2560-pixel side at JPEG quality 85%, preserving orientation and avoiding unnecessary upscaling or size increases.
+- Add original-quality photo sending in the app picker and system share extension.
+
 ## 1.1.111 · 2026-12-17
 
 - Allow consecutive chat sends with independent message IDs and delivery states, including while media uploads are in progress.

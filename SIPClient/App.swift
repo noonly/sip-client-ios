@@ -2668,6 +2668,7 @@ struct Conversation: View {
     @State private var importingFile = false
     @State private var choosingPhoto = false
     @State private var pickedMedia: [LibraryMediaSelection] = []
+    @State private var pickedOriginal = false
     @State private var showingCamera = false
     @State private var openingCamera = false
     @State private var pendingMedia: DraftMedia?
@@ -3110,10 +3111,11 @@ struct Conversation: View {
         .sheet(isPresented: $choosingPhoto, onDismiss: {
             let items = pickedMedia
             pickedMedia = []
-            if !items.isEmpty { sendLibraryMedia(items) }
+            if !items.isEmpty { sendLibraryMedia(items, original: pickedOriginal) }
         }) {
-            ChatPhotoPicker(canConfigureVideoAudio: { !model.voice.phase.active }) { items in
+            ChatPhotoPicker(canConfigureVideoAudio: { !model.voice.phase.active }) { items, original in
                 pickedMedia = items
+                pickedOriginal = original
                 choosingPhoto = false
             }
         }
@@ -3199,7 +3201,7 @@ struct Conversation: View {
         }
     }
 
-    private func sendLibraryMedia(_ items: [LibraryMediaSelection]) {
+    private func sendLibraryMedia(_ items: [LibraryMediaSelection], original: Bool = false) {
         guard !loadingMedia, let key = model.storageAccountKey else { return }
         loadingMedia = true
         let originalQuote = draftQuote
@@ -3209,7 +3211,7 @@ struct Conversation: View {
             var quote = originalQuote
             for item in items {
                 do {
-                    let media = try await item.media()
+                    let media = try await item.media(original: original)
                     guard model.storageAccountKey == key else { return }
                     let messageQuote = quote
                     quote = nil
@@ -3632,23 +3634,25 @@ private enum LibraryMediaSelection {
     case camera(UIImage)
 
     @MainActor
-    func media() async throws -> DraftMedia {
+    func media(original: Bool = false) async throws -> DraftMedia {
         switch self {
         case .asset(let asset):
-            return try await ChatPhotoPicker.media(for: asset)
+            return try await ChatPhotoPicker.media(for: asset, original: original)
         case .provider(let provider):
-            return try await Self.readProvider(provider)
+            return try await Self.readProvider(provider, original: original)
         case .prepared(let media):
             return media
         case .camera(let image):
-            let longestSide = max(image.size.width, image.size.height)
+            let pixels = CGSize(width: image.size.width * image.scale, height: image.size.height * image.scale)
+            let longestSide = max(pixels.width, pixels.height)
             guard longestSide > 0 else { throw AttachmentError.download }
-            let factor = min(1, 2400 / longestSide)
-            let size = CGSize(width: image.size.width * factor, height: image.size.height * factor)
+            let factor = min(1, CGFloat(PhotoUploadImage.maximumSide) / longestSide)
+            let size = CGSize(width: pixels.width * factor, height: pixels.height * factor)
             let format = UIGraphicsImageRendererFormat()
             format.scale = 1
+            format.opaque = true
             let renderer = UIGraphicsImageRenderer(size: size, format: format)
-            let data = renderer.jpegData(withCompressionQuality: 0.86) { _ in
+            let data = renderer.jpegData(withCompressionQuality: PhotoUploadImage.jpegQuality) { _ in
                 image.draw(in: CGRect(origin: .zero, size: size))
             }
             guard (1...AttachmentService.maxSize).contains(data.count) else { throw AttachmentError.size }
@@ -3656,7 +3660,7 @@ private enum LibraryMediaSelection {
         }
     }
 
-    private static func readProvider(_ provider: NSItemProvider) async throws -> DraftMedia {
+    private static func readProvider(_ provider: NSItemProvider, original: Bool) async throws -> DraftMedia {
         let isVideo = !provider.hasItemConformingToTypeIdentifier(UTType.image.identifier)
         let expected: UTType = isVideo ? .movie : .image
         let type = provider.registeredTypeIdentifiers.compactMap { UTType($0) }
@@ -3665,23 +3669,17 @@ private enum LibraryMediaSelection {
             let progress = provider.loadFileRepresentation(forTypeIdentifier: type.identifier) { file, error in
                 do {
                     guard let file else { throw error ?? AttachmentError.download }
-                    let suffix: String
+                    let media: DraftMedia
                     if isVideo {
-                        let fileSuffix = file.pathExtension
                         let candidate = ShareInbox.isVideo(named: file.lastPathComponent)
-                            ? fileSuffix : type.preferredFilenameExtension ?? ""
+                            ? file.pathExtension : type.preferredFilenameExtension ?? ""
                         guard ShareInbox.isVideo(named: "Video." + candidate) else { throw AttachmentError.download }
-                        suffix = candidate
+                        media = try DraftMedia.read(file, kind: .file, name: AppLanguage.text("视频") + "." + candidate)
                     } else {
-                        guard let source = CGImageSourceCreateWithURL(file as CFURL, nil),
-                              let identifier = CGImageSourceGetType(source),
-                              let extensionName = UTType(identifier as String)?.preferredFilenameExtension else {
-                            throw AttachmentError.download
-                        }
-                        suffix = extensionName
+                        let photo = try PhotoUploadImage.prepare(file: file, original: original)
+                        media = DraftMedia(name: AppLanguage.text("图片") + "." + photo.fileExtension,
+                                           kind: .image, data: photo.data)
                     }
-                    let name = AppLanguage.text(isVideo ? "视频" : "图片") + "." + suffix
-                    let media = try DraftMedia.read(file, kind: isVideo ? .file : .image, name: name)
                     continuation.yield(media)
                     continuation.finish()
                 } catch {
@@ -3738,7 +3736,8 @@ private struct SystemChatMediaReview: View {
     let items: [LibraryMediaSelection]
     let canConfigureVideoAudio: () -> Bool
     let chooseAgain: () -> Void
-    let send: ([LibraryMediaSelection]) -> Void
+    let send: ([LibraryMediaSelection], Bool) -> Void
+    @Binding var sendOriginal: Bool
 
     private struct Page: Identifiable {
         let id = UUID()
@@ -3823,12 +3822,14 @@ private struct SystemChatMediaReview: View {
             }
             .tabViewStyle(.page(indexDisplayMode: .never))
             HStack {
+                Toggle(AppLanguage.text("原图"), isOn: $sendOriginal)
+                    .fixedSize()
                 Spacer()
                 Button {
                     send(pages.filter { included.contains($0.id) }.map { page in
-                        if let preview, preview.id == page.id { return .prepared(preview.media) }
+                        if let preview, preview.id == page.id, !sendOriginal || preview.media.kind != .image { return .prepared(preview.media) }
                         return page.item
-                    })
+                    }, sendOriginal)
                 } label: {
                     Text("\(AppLanguage.text("发送")) (\(included.count))")
                         .fontWeight(.semibold)
@@ -3911,7 +3912,8 @@ private struct LimitedPhotoAccessPresenter: UIViewControllerRepresentable {
 
 private struct ChatPhotoPicker: View {
     let canConfigureVideoAudio: () -> Bool
-    let send: ([LibraryMediaSelection]) -> Void
+    let send: ([LibraryMediaSelection], Bool) -> Void
+    @State private var sendOriginal = false
     @Environment(\.dismiss) private var dismiss
     private enum Category: String, CaseIterable {
         case all, photos, videos
@@ -3975,7 +3977,7 @@ private struct ChatPhotoPicker: View {
                                       chooseAgain: {
                     pickerIdentity = UUID()
                     self.systemReview = nil
-                }, send: send)
+                }, send: send, sendOriginal: $sendOriginal)
             } else if libraryAccess == .notDetermined {
                 ProgressView()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -3994,18 +3996,23 @@ private struct ChatPhotoPicker: View {
                     } else {
                         albumGrid
                     }
-                    if libraryAccess == .limited {
-                        Button(AppLanguage.text("授权更多照片"), systemImage: "plus.circle") {
-                            limitedAccessRequest = UUID()
+                    HStack {
+                        Toggle(AppLanguage.text("原图"), isOn: $sendOriginal)
+                            .fixedSize()
+                        Spacer()
+                        if libraryAccess == .limited {
+                            Button(AppLanguage.text("授权更多照片"), systemImage: "plus.circle") {
+                                limitedAccessRequest = UUID()
+                            }
+                            .disabled(limitedAccessRequest != nil)
+                        } else {
+                            Button(AppLanguage.text("系统相册"), systemImage: "photo.on.rectangle") {
+                                showingSystemPicker = true
+                            }
                         }
-                        .disabled(limitedAccessRequest != nil)
-                        .padding(.bottom, 8)
-                    } else {
-                        Button(AppLanguage.text("系统相册"), systemImage: "photo.on.rectangle") {
-                            showingSystemPicker = true
-                        }
-                        .padding(.bottom, 8)
                     }
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 8)
                 }
                 .background(Color(uiColor: .systemBackground))
             }
@@ -4039,7 +4046,7 @@ private struct ChatPhotoPicker: View {
         .onChange(of: albumID) { _, _ in loadAlbum() }
         .fullScreenCover(item: $preview, onDismiss: {
             previewID = nil
-            if sendingSelection { send(selection.map { .asset($0) }) }
+            if sendingSelection { send(selection.map { .asset($0) }, sendOriginal) }
         }) { initial in
             photoReview(currentID: previewID ?? initial.id, initial: initial)
                 .presentationBackground(.black)
@@ -4204,6 +4211,8 @@ private struct ChatPhotoPicker: View {
                 .scrollIndicators(.hidden)
             }
             HStack {
+                Toggle(AppLanguage.text("原图"), isOn: $sendOriginal)
+                    .fixedSize()
                 Spacer()
                 Button(action: sendSelection) {
                     Text(AppLanguage.text("发送"))
@@ -4294,7 +4303,7 @@ private struct ChatPhotoPicker: View {
         if preview != nil {
             preview = nil
         } else {
-            send(selection.map { .asset($0) })
+            send(selection.map { .asset($0) }, sendOriginal)
         }
     }
 
@@ -4345,7 +4354,7 @@ private struct ChatPhotoPicker: View {
         albumAssets = media
     }
 
-    static func media(for asset: PHAsset) async throws -> DraftMedia {
+    static func media(for asset: PHAsset, original: Bool) async throws -> DraftMedia {
         if asset.mediaType == .video {
             let resources = PHAssetResource.assetResources(for: asset)
             guard let resource = resources.first(where: { $0.type == .fullSizeVideo })
@@ -4365,11 +4374,10 @@ private struct ChatPhotoPicker: View {
         }
 
         guard let data = await imageData(for: asset) else { throw AttachmentError.download }
-        guard !data.isEmpty, data.count <= AttachmentService.maxSize else { throw AttachmentError.size }
-        let source = CGImageSourceCreateWithData(data as CFData, nil)
-        let detectedType = source.flatMap { CGImageSourceGetType($0) }.map { $0 as String }
-        let suffix = detectedType.flatMap { UTType($0)?.preferredFilenameExtension } ?? "jpg"
-        return DraftMedia(name: AppLanguage.text("图片") + "." + suffix, kind: .image, data: data)
+        let photo = try await Task.detached(priority: .userInitiated) {
+            try PhotoUploadImage.prepare(data, original: original)
+        }.value
+        return DraftMedia(name: AppLanguage.text("图片") + "." + photo.fileExtension, kind: .image, data: photo.data)
     }
 
     private static func imageData(for asset: PHAsset) async -> Data? {

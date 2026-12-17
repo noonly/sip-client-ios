@@ -119,6 +119,63 @@ struct ChatAttachment: Codable, Equatable {
     }
 }
 
+/// Prepare the actual upload bytes once, before the message and local preview are created.
+struct PhotoUploadImage {
+    static let maximumSide = 2560
+    static let jpegQuality = 0.85
+    let data: Data
+    let fileExtension: String
+
+    static func prepare(_ data: Data, original: Bool) throws -> Self {
+        let options = [kCGImageSourceShouldCache: false] as CFDictionary
+        guard let source = CGImageSourceCreateWithData(data as CFData, options) else { throw AttachmentError.download }
+        return try prepare(source, originalSize: data.count, original: original) { data }
+    }
+
+    static func prepare(file: URL, original: Bool) throws -> Self {
+        let options = [kCGImageSourceShouldCache: false] as CFDictionary
+        guard let source = CGImageSourceCreateWithURL(file as CFURL, options) else { throw AttachmentError.download }
+        let size = try file.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+        return try prepare(source, originalSize: size, original: original) { try Data(contentsOf: file) }
+    }
+
+    private static func prepare(_ source: CGImageSource, originalSize: Int, original: Bool,
+                                readOriginal: () throws -> Data) throws -> Self {
+        guard originalSize > 0, let identifier = CGImageSourceGetType(source),
+              let ext = UTType(identifier as String)?.preferredFilenameExtension,
+              let size = ChatAttachment.imageDimensions(source) else { throw AttachmentError.download }
+        let limit = ShareInbox.maxBytes
+        // Preserve animated images as well as explicit original-quality sends.
+        if original || CGImageSourceGetCount(source) > 1 {
+            guard originalSize <= limit else { throw AttachmentError.size }
+            return Self(data: try readOriginal(), fileExtension: ext)
+        }
+        let longest = max(size.width, size.height)
+        let options = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceThumbnailMaxPixelSize: min(maximumSide, Int(longest))
+        ] as CFDictionary
+        guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options) else { throw AttachmentError.download }
+        let hasAlpha = [.first, .last, .premultipliedFirst, .premultipliedLast].contains(image.alphaInfo)
+        let format: UTType = hasAlpha ? .png : .jpeg
+        let output = NSMutableData()
+        guard let destination = CGImageDestinationCreateWithData(output, format.identifier as CFString, 1, nil) else {
+            throw AttachmentError.download
+        }
+        let settings = [kCGImageDestinationLossyCompressionQuality: jpegQuality] as CFDictionary
+        CGImageDestinationAddImage(destination, image, settings)
+        guard CGImageDestinationFinalize(destination), output.length > 0 else { throw AttachmentError.download }
+        // Avoid worsening a small, already efficiently encoded image.
+        if longest <= CGFloat(maximumSide), originalSize <= limit, originalSize <= output.length {
+            return Self(data: try readOriginal(), fileExtension: ext)
+        }
+        guard output.length <= limit else { throw AttachmentError.size }
+        return Self(data: output as Data, fileExtension: hasAlpha ? "png" : "jpg")
+    }
+}
+
 @MainActor
 struct AttachmentService {
     nonisolated static let maxSize = ShareInbox.maxBytes
