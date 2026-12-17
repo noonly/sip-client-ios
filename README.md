@@ -2,6 +2,22 @@
 
 用 Xcode 打开 `SIPClient.xcodeproj`。运行在 iOS 17 或更高版本上。用 SIP 分机账号登录后，可发送文字和表情。聊天记录保存在当前设备，按 SIP 账号区分。
 
+## MQTT 聊天协议（feature/mqtt-chat）
+
+App 内发送、转发和 iOS 系统分享统一使用 `chat/<接收者>/<发送者>/<消息UUID>`，QoS 1、`retain=false`，Broker 在下行 Topic 末尾附加 Unix 毫秒时间。消息正文为 UTF-8 JSON，身份和消息 ID 只从已认证的 Topic 取得，不从正文中读取时间、发送者或接收者。
+
+```json
+{"type":"text","content":"好的","reply_to":"550e8400-e29b-41d4-a716-446655440000"}
+```
+
+- `text` / `link` 使用 `content`。`reply_to` 可选，为原消息小写 UUID。引用只在同一会话内关联原消息，支持已有本地缩略图和定位原文。
+- `image` / `video` / `voice` / `file` 使用 `attachment: {"id":"R2 对象 ID","name":"文件名","duration":12.5}`，`duration` 可选，`content` 和 `reply_to` 同样可选。文件 ID 为 48 位十六进制字符；客户端下载地址根据自己的附件服务器配置生成。
+- `call` 为实时通话信令，包含 `action`、`callId`，按需携带 `expires`、`sdp` 或 `candidate`，仍然使用 QoS 0，不保存到聊天历史。
+- `call_log` 为主叫发出的持久通话记录，Topic 的消息 UUID 等于 `callId`，例如 `{"type":"call_log","callId":"550e8400-e29b-41d4-a716-446655440000","result":"connected","duration":42}`。结果为 `connected`、`timeout`、`cancel`、`reject`、`busy` 或 `failed`；`duration` 是接通秒数，未接通为 0。双方立即记录本地通话，收到主叫记录后按 callId 合并，主叫未成功提交则在下次连接重试。
+- 投递及已读回执继续使用独立 `ack/<接收者>/<发送者>/<原消息UUID>` Topic，正文为 `delivered` 或 `read`。输入状态继续使用独立 `typing` Topic，正文为 `1` 或 `0`。通话记录本身不增加聊天未读数，也不发送消息已读回执。
+
+Broker 已支持识别 `type=call` 实时转发，其他 JSON 正文按普通消息保存，无需变更服务器。更新全部发送端和接收端后，均使用新 JSON 结构；旧 Broker 中等待补拉的纯文本和附件可继续读取，既有本地聊天历史无需清空。以下 SIP 部署说明保留供旧分支参考。
+
 ## 语音、图片和文件
 
 这是自制客户端之间的功能。用 `tt.amazonberry.win` 的 SIP 账号登录后，在聊天窗口选择图片、录音或文件。App 与诊断日志共用账号令牌，收件人可以在聊天里点开文件。每个附件最多 10 MB。收件端保存文件并确认后，服务端删除附件。未收取的附件最多保留七天。

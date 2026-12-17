@@ -89,7 +89,8 @@ final class VoiceCall: NSObject, ObservableObject {
     private var recovery: Task<Void, Never>?
     private var candidateDrain: Task<Void, Never>?
     var acceptingInvites = false
-    var onCallEnded: (() -> Void)?
+    var onCallRecorded: ((RecentCall, MQTTCallRecord) -> Void)?
+    var onCallEnded: (() async -> Void)?
     var onUnansweredIncoming: ((String, Bool, Duration) -> Void)?
     private var seenEvents: [String: Date] = [:]
     private var finished: [String: Date] = [:]
@@ -477,10 +478,15 @@ final class VoiceCall: NSObject, ObservableObject {
         endedConnectedSeconds = seconds
         logActivity("WEBRTC call=\(call.id.prefix(8)) ended=\(outcome) duration=\(seconds ?? 0)")
         let missed = !call.outgoing && seconds == nil && ["timeout", "cancel"].contains(outcome)
-        recentCalls.insert(RecentCall(id: call.id, number: call.peer, address: nil, startedAt: call.started,
-                                      duration: Int(seconds ?? 0), incoming: !call.outgoing,
-                                      status: seconds != nil ? .Success : missed ? .Missed : .Declined,
-                                      hungUpBeforeAnswer: seconds == nil && ["cancel", "reject", "hangup"].contains(outcome)), at: 0)
+        let recent = RecentCall(id: call.id, number: call.peer, address: nil, startedAt: call.started,
+                                duration: Int(seconds ?? 0), incoming: !call.outgoing,
+                                status: seconds != nil ? .Success : missed ? .Missed : .Declined,
+                                hungUpBeforeAnswer: seconds == nil && ["cancel", "reject", "hangup"].contains(outcome))
+        recentCalls.insert(recent, at: 0)
+        let result: MQTTCallRecord.Result = seconds != nil ? .connected
+            : MQTTCallRecord.Result(rawValue: outcome) ?? .cancel
+        let record = MQTTCallRecord(callId: call.id, result: result, duration: min(seconds ?? 0, 86400))
+        onCallRecorded?(recent, record)
         if missed { unreadMissedCalls += 1 }
         saveHistory()
         if missed || (!call.outgoing && !call.accepted && outcome == "reject") {
@@ -491,16 +497,8 @@ final class VoiceCall: NSObject, ObservableObject {
         } else {
             phase = .idle
         }
-        let finalTransport = transport
         Task {
-            if call.outgoing, let transport = finalTransport {
-                let payload: [String: Any] = ["type": "call_log", "callId": call.id, "result": outcome, "duration": seconds ?? 0]
-                if let data = try? JSONSerialization.data(withJSONObject: payload),
-                   let body = String(data: data, encoding: .utf8), let id = UUID(uuidString: call.id) {
-                    try? await transport.publishMessage(to: call.peer, id: id, body: body)
-                }
-            }
-            self.onCallEnded?()
+            await self.onCallEnded?()
             endBackgroundTask()
         }
     }

@@ -59,6 +59,7 @@ struct OutgoingMessage: Codable, Identifiable, Equatable {
     var pendingAttachmentName: String? = nil
     var mqtt: Bool? = nil
     var brokerTimeMilliseconds: Int64? = nil
+    var callLog: MQTTCallRecord? = nil
 
     var hasKnownTime: Bool { sentAt.timeIntervalSince1970 != 0 }
 
@@ -73,10 +74,10 @@ struct OutgoingMessage: Codable, Identifiable, Equatable {
         attachment?.isImage == true || attachment?.isVideo == true
     }
 
-    var isUnread: Bool { incoming == true && delivery == .received }
+    var isUnread: Bool { callLog == nil && incoming == true && delivery == .received }
 
     var receiptDue: DeliveryState? {
-        guard incoming == true, cpimID != nil, let dispositions else { return nil }
+        guard callLog == nil, incoming == true, cpimID != nil, let dispositions else { return nil }
         let state = delivery ?? .received
         let requested: DeliveryState
         if state == .read, dispositions.contains("display") { requested = .read }
@@ -86,6 +87,7 @@ struct OutgoingMessage: Codable, Identifiable, Equatable {
     }
 
     var summary: String {
+        if let callLog { return AppLanguage.text("语音通话") + " · " + callLog.summary }
         guard let attachment else { return pendingAttachmentName ?? text }
         if attachment.isVideo { return "[\(AppLanguage.text("视频"))]" }
         if attachment.isImage { return "[\(MediaKind.image.label)]" }
@@ -185,6 +187,7 @@ struct ChatHistoryStore {
             try statement(db, """
                 SELECT recipient FROM messages
                 WHERE account = ?
+                  AND json_extract(CAST(payload AS TEXT), '$.callLog') IS NULL
                   AND (json_extract(CAST(payload AS TEXT), '$.shareAcceptedAtUnix') IS NOT NULL
                        OR json_extract(CAST(payload AS TEXT), '$.status') = 202)
                 GROUP BY recipient

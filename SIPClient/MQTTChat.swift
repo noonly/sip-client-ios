@@ -20,6 +20,127 @@ enum MQTTChatError: LocalizedError {
     }
 }
 
+
+struct MQTTCallRecord: Codable, Equatable {
+    enum Result: String, Codable {
+        case connected, timeout, cancel, reject, busy, failed
+
+        var label: String {
+            switch self {
+            case .connected: AppLanguage.text("已接通")
+            case .timeout: AppLanguage.text("未接听")
+            case .cancel: AppLanguage.text("已取消")
+            case .reject: AppLanguage.text("已拒接")
+            case .busy: AppLanguage.text("忙线")
+            case .failed: AppLanguage.text("未打通")
+            }
+        }
+    }
+
+    let callId: String
+    let result: Result
+    let duration: Int64
+
+    var durationText: String {
+        let hours = duration / 3600
+        let minutes = duration / 60 % 60
+        let seconds = duration % 60
+        return hours > 0 ? String(format: "%lld:%02lld:%02lld", hours, minutes, seconds)
+            : String(format: "%lld:%02lld", minutes, seconds)
+    }
+
+    var summary: String {
+        let status = result.label
+        return result == .connected ? status + " · " + durationText : status
+    }
+}
+
+/// Application messages use a single top-level JSON discriminator. The MQTT topic
+/// carries the message UUID and peers, and the broker supplies the timestamp.
+struct MQTTMessage: Codable {
+    enum Kind: String, Codable {
+        case text, link, image, video, voice, file, call
+        case callLog = "call_log"
+    }
+
+    struct File: Codable {
+        let id: String
+        let name: String
+        var duration: Double?
+    }
+
+    let type: Kind
+    var content: String?
+    var replyTo: String?
+    var attachment: File?
+    var callId: String?
+    var result: String?
+    var duration: Int64?
+
+    enum CodingKeys: String, CodingKey {
+        case type, content, attachment, callId, result, duration
+        case replyTo = "reply_to"
+    }
+
+    static func reference(_ value: String) -> String? {
+        UUID(uuidString: value)?.uuidString.lowercased()
+    }
+
+    static func chat(text: String, attachment: ChatAttachment?, replyTo: String? = nil) throws -> Self {
+        let reference = replyTo.flatMap(Self.reference)
+        if replyTo != nil, reference == nil { throw MQTTChatError.invalidMessage }
+        guard let attachment else {
+            guard !text.isEmpty else { throw MQTTChatError.invalidMessage }
+            let kind: Kind = ShareInbox.webURL(text) != nil && !text.contains(where: \.isWhitespace) ? .link : .text
+            return Self(type: kind, content: text, replyTo: reference)
+        }
+        let id = attachment.url.lastPathComponent
+        guard !attachment.isLocalOnly, ChatAttachment.validID(id) else { throw AttachmentError.upload }
+        let kind: Kind
+        if attachment.kind == .image { kind = .image }
+        else if attachment.isVideo { kind = .video }
+        else if attachment.kind == .voice { kind = .voice }
+        else { kind = .file }
+        return Self(type: kind, content: text.isEmpty ? nil : text, replyTo: reference,
+                    attachment: File(id: id, name: ChatAttachment.fileName(attachment.name), duration: attachment.duration))
+    }
+
+    static func callRecord(_ record: MQTTCallRecord) -> Self {
+        Self(type: .callLog, callId: record.callId, result: record.result.rawValue, duration: record.duration)
+    }
+
+    var referencedMessageID: String? { replyTo.flatMap(Self.reference) }
+
+    func chatContent() -> (text: String, attachment: ChatAttachment?)? {
+        guard replyTo == nil || referencedMessageID != nil else { return nil }
+        switch type {
+        case .text, .link:
+            guard attachment == nil, let content, !content.isEmpty else { return nil }
+            return (content, nil)
+        case .image, .video, .voice, .file:
+            guard let file = attachment, ChatAttachment.validID(file.id), !file.name.isEmpty else { return nil }
+            let kind: MediaKind = type == .image ? .image : type == .voice ? .voice : .file
+            let name = ChatAttachment.fileName(file.name)
+            let attachment = ChatAttachment(kind: kind, name: name,
+                url: AttachmentService.base(for: kind).appendingPathComponent("files").appendingPathComponent(file.id),
+                duration: file.duration.flatMap { $0.isFinite && $0 > 0 && $0 <= 86400 ? $0 : nil })
+            guard type != .video || attachment.isVideo else { return nil }
+            return (content ?? "", attachment)
+        case .call, .callLog:
+            return nil
+        }
+    }
+
+    func callRecord(messageID: UUID) -> MQTTCallRecord? {
+        guard type == .callLog, let callId, callId == messageID.uuidString.lowercased(),
+              let result, let duration, (0...86400).contains(duration) else { return nil }
+        // Historical records used the final signaling action as the result.
+        // New records use an explicit connected state, even for a zero-second call.
+        guard let status = MQTTCallRecord.Result(rawValue: result) ?? (result == "hangup" ? .cancel : nil) else { return nil }
+        return MQTTCallRecord(callId: callId, result: duration > 0 ? .connected : status, duration: duration)
+    }
+}
+
 @MainActor
 final class MQTTChat {
     struct Event {
@@ -155,7 +276,8 @@ final class MQTTChat {
         })
     }
 
-    func publishMessage(to recipient: String, id: UUID, body: String) async throws {
+    func publishMessage(to recipient: String, id: UUID, message: MQTTMessage) async throws {
+        let body = String(decoding: try JSONEncoder().encode(message), as: UTF8.self)
         try await publish("chat", to: recipient, id: id, body: body)
     }
 

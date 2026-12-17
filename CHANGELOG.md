@@ -1,5 +1,11 @@
 # 更新日志
 
+## 1.1.108 · 2026-12-17
+
+- Use typed JSON for MQTT text, links, attachments and system sharing.
+- Restore message-ID replies, quoted previews and navigation to the original message.
+- Show typed voice-call records with duration and result in chat history, deduplicate the caller’s durable record, and retry pending call records on reconnect.
+
 ## 1.1.107 · 2026-12-17
 
 - Add a localized Privacy Policy link in Settings.

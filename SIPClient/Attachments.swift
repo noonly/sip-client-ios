@@ -65,13 +65,6 @@ struct ChatAttachment: Codable, Equatable {
         return String(stem.prefix(54 - ext.count)) + "." + ext
     }
 
-    func wireText(sentAt: Date? = nil) throws -> String {
-        guard !isLocalOnly else { throw AttachmentError.upload }
-        let wire = Wire(id: url.lastPathComponent, kind: kind, name: Self.fileName(name), duration: duration,
-                        sentAtUnix: kind == .image ? sentAt?.timeIntervalSince1970 : nil)
-        return Self.prefix + (try JSONEncoder().encode(wire)).base64EncodedString()
-    }
-
     func fileAt(_ base: URL) -> URL? {
         let id = url.lastPathComponent
         guard Self.validID(id) else { return nil }
@@ -80,7 +73,7 @@ struct ChatAttachment: Codable, Equatable {
         return url == expected || (base == ServerConfiguration.defaultMediaURL && url == previous) ? expected : nil
     }
 
-    fileprivate static func validID(_ id: String) -> Bool {
+    static func validID(_ id: String) -> Bool {
         id.range(of: #"^[a-f0-9]{48}$"#, options: .regularExpression) != nil
     }
 

@@ -228,6 +228,7 @@ final class PhoneModel: ObservableObject {
     }
     let voice = VoiceCall()
     private var receiptTask: Task<Void, Never>?
+    private var callLogTask: Task<Void, Never>?
     private var visibleConversation: String?
     @Published private(set) var typingPeer: String?
     private var typingExpiry: Task<Void, Never>?
@@ -242,9 +243,15 @@ final class PhoneModel: ObservableObject {
     var signedIn: Bool { account != nil || rememberedLogin != nil }
 
     init() {
+        voice.onCallRecorded = { [weak self] recent, record in
+            self?.saveCallRecord(recent, record: record)
+        }
         voice.onCallEnded = { [weak self] in
-            guard let self, self.messagesPaused, !self.voice.phase.active, self.mqttTask != nil else { return }
-            self.stopMQTT()
+            guard let self else { return }
+            await self.flushCallLogs()
+            if self.messagesPaused, !self.voice.phase.active, self.mqttTask != nil {
+                self.stopMQTT()
+            }
         }
         if let rememberedLogin {
             history = loadHistory(key: rememberedLogin.historyKey)
@@ -289,14 +296,23 @@ final class PhoneModel: ObservableObject {
         do {
             let store = try ChatHistoryStore.shared(accountKey: key)
             var stored = try store.load(account: key, migrating: [])
-            if !sending {
-                var interrupted: [OutgoingMessage] = []
-                for index in stored.indices where stored[index].status == OutgoingMessage.sendingLocally {
+            var changed: [OutgoingMessage] = []
+            for index in stored.indices {
+                if !sending, stored[index].status == OutgoingMessage.sendingLocally {
                     stored[index].status = OutgoingMessage.sendFailed
-                    interrupted.append(stored[index])
+                    changed.append(stored[index])
+                } else if stored[index].mqtt == true, stored[index].callLog == nil,
+                          stored[index].incoming == true, let id = stored[index].remoteID,
+                          stored[index].text.hasPrefix("{"),
+                          let payload = try? JSONDecoder().decode(MQTTMessage.self, from: Data(stored[index].text.utf8)),
+                          let record = payload.callRecord(messageID: id) {
+                    stored[index].callLog = record
+                    stored[index].delivery = nil
+                    stored[index].dispositions = nil
+                    changed.append(stored[index])
                 }
-                if !interrupted.isEmpty { try store.save(account: key, changed: interrupted, deleted: []) }
             }
+            if !changed.isEmpty { try store.save(account: key, changed: changed, deleted: []) }
             persistedHistoryKey = key
             persistedHistory = Dictionary(stored.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
             return stored
@@ -467,7 +483,7 @@ final class PhoneModel: ObservableObject {
 
     func send(to recipient: String, text: String, media: DraftMedia? = nil,
               messageID id: UUID = UUID(), sharedThumbnail: URL? = nil,
-              uploadedAttachment: ChatAttachment? = nil,
+              uploadedAttachment: ChatAttachment? = nil, quote: ChatQuote? = nil,
               forwarded: Bool = false, onQueued: (() -> Void)? = nil) async -> Bool {
         guard let key = storageAccountKey, !sending, !loggingOut else { return false }
         sending = true
@@ -478,7 +494,7 @@ final class PhoneModel: ObservableObject {
         let localService = storageAccount.map { AttachmentService(account: $0, session: accountSession) }
         var record = OutgoingMessage(id: id, recipient: recipient, text: text, sentAt: .now,
                                      status: OutgoingMessage.sendingLocally, attachment: uploadedAttachment,
-                                     cpimID: id.uuidString.lowercased(),
+                                     cpimID: id.uuidString.lowercased(), quote: quote,
                                      pendingAttachmentName: media?.name, mqtt: true)
         var staged: ChatAttachment?
         if uploadedAttachment == nil, let media {
@@ -512,10 +528,9 @@ final class PhoneModel: ObservableObject {
                 }
                 record.pendingAttachmentName = nil
             }
-            let body = try record.attachment?.wireText(sentAt: record.sentAt) ?? text
-            let type = record.attachment?.kind.rawValue ?? "text"
-            voice.logActivity("MESSAGE Outgoing id=\(id) type=\(type) from=\(account.user) to=\(recipient)")
-            try await mqtt.publishMessage(to: recipient, id: id, body: body)
+            let message = try MQTTMessage.chat(text: text, attachment: record.attachment, replyTo: quote?.sourceID)
+            voice.logActivity("MESSAGE Outgoing id=\(id) type=\(message.type.rawValue) from=\(account.user) to=\(recipient)")
+            try await mqtt.publishMessage(to: recipient, id: id, message: message)
             record.status = 202
             voice.logActivity("MESSAGE Sent id=\(id) status=\(record.status) from=\(account.user) to=\(recipient)")
             if let attachment = record.attachment, attachment.isImage, let sharedThumbnail,
@@ -537,7 +552,7 @@ final class PhoneModel: ObservableObject {
         return !record.didFailSending
     }
 
-    private func receiveMQTT(_ event: MQTTChat.Event, account: SIPAccount) -> Bool {
+    private func receiveMQTT(_ event: MQTTChat.Event, account: SIPAccount, transport: MQTTChat) -> Bool {
         let sender = event.sender
         let wireID = event.id.uuidString.lowercased()
         if event.isReceipt {
@@ -545,10 +560,31 @@ final class PhoneModel: ObservableObject {
             return applyReceipt(id: wireID, state: event.payload == "read" ? .read : .received,
                                 from: sender, account: account)
         }
-        let cpim = CPIMMessage(event.payload).flatMap { packet in
-            packet.id.flatMap(UUID.init(uuidString:)) == event.id ? packet : nil
+        let sentAt = Date(timeIntervalSince1970: Double(event.brokerTimeMilliseconds ?? 0) / 1_000)
+        let data = Data(event.payload.utf8)
+        let payload = try? JSONDecoder().decode(MQTTMessage.self, from: data)
+        if payload?.type == .call {
+            if let signal = try? JSONDecoder().decode(VoiceSignal.self, from: data) {
+                voice.receive(event, signal: signal, on: transport)
+            }
+            return true
         }
-        let text = cpim?.body ?? event.payload
+        if payload?.type == .callLog {
+            guard let record = payload?.callRecord(messageID: event.id) else { return true }
+            return receiveCallRecord(record, event: event, account: account, sentAt: sentAt)
+        }
+        let content: (text: String, attachment: ChatAttachment?)
+        if let payload {
+            guard let decoded = payload.chatContent() else { return true }
+            content = decoded
+        } else {
+            // Old durable broker events may still be pending during the upgrade.
+            // Controls and malformed typed JSON must never become chat bubbles.
+            if let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let kind = object["type"] as? String, MQTTMessage.Kind(rawValue: kind) != nil { return true }
+            let attachment = ChatAttachment.decode(event.payload)
+            content = (attachment == nil ? event.payload : "", attachment)
+        }
         if let previous = history.first(where: {
             $0.incoming == true && $0.recipient == sender && $0.matchesReference(wireID)
         }) {
@@ -556,20 +592,19 @@ final class PhoneModel: ObservableObject {
             return persistedHistory[previous.id] == previous
         }
         if typingPeer == sender { clearTypingIndicator() }
-        let attachment = ChatAttachment.decode(text)
-        let standardQuote = cpim?.replyReference.flatMap(ChatQuote.validReference).map { sourceID in
+        let standardQuote = payload?.referencedMessageID.flatMap { sourceID -> ChatQuote? in
+            guard sourceID != wireID else { return nil }
             let original = history.first { $0.recipient == sender && $0.matchesReference(sourceID) }
             return ChatQuote(summary: original?.summary ?? AppLanguage.text("找不到原消息"), sourceID: sourceID)
         }
-        let sentAt = Date(timeIntervalSince1970: Double(event.brokerTimeMilliseconds ?? 0) / 1_000)
-        let message = OutgoingMessage(id: UUID(), recipient: sender, text: text,
+        let message = OutgoingMessage(id: UUID(), recipient: sender, text: content.text,
                                       sentAt: sentAt, status: 200,
-                                      incoming: true, attachment: attachment,
+                                      incoming: true, attachment: content.attachment,
                                       delivery: !messagesPaused && visibleConversation == sender ? .read : .received,
                                       remoteID: event.id, cpimID: wireID, dispositions: ["positive-delivery", "display"],
                                       quote: standardQuote, mqtt: true,
                                       brokerTimeMilliseconds: event.brokerTimeMilliseconds)
-        if attachment?.isImage == true { prepareIncomingPhoto(message) }
+        if content.attachment?.isImage == true { prepareIncomingPhoto(message) }
         save(message, for: account)
         guard persistedHistory[message.id] == message else { return false }
         let logID = wireID
@@ -581,6 +616,58 @@ final class PhoneModel: ObservableObject {
         }
         flushReceipts()
         return true
+    }
+
+    private func saveCallRecord(_ recent: RecentCall, record: MQTTCallRecord) {
+        guard let account, let id = UUID(uuidString: record.callId),
+              !history.contains(where: { $0.recipient == recent.number && $0.callLog?.callId == record.callId }) else { return }
+        // The caller owns the durable MQTT call record. A callee also records the
+        // call locally immediately and merges the caller's record on delivery.
+        let message = OutgoingMessage(id: recent.incoming ? UUID() : id, recipient: recent.number,
+                                      text: "", sentAt: .now, status: recent.incoming ? 200 : 0,
+                                      incoming: recent.incoming, cpimID: record.callId, mqtt: true, callLog: record)
+        save(message, for: account)
+    }
+
+    private func receiveCallRecord(_ record: MQTTCallRecord, event: MQTTChat.Event,
+                                   account: SIPAccount, sentAt: Date) -> Bool {
+        let previous = history.first { $0.incoming == true && $0.recipient == event.sender && $0.callLog?.callId == record.callId }
+        if let previous, previous.remoteID == event.id {
+            if persistedHistory[previous.id] != previous { persist(for: account) }
+            return persistedHistory[previous.id] == previous
+        }
+        let message = OutgoingMessage(id: previous?.id ?? UUID(), recipient: event.sender, text: "",
+                                      sentAt: sentAt, status: 200, incoming: true, remoteID: event.id,
+                                      cpimID: record.callId, mqtt: true,
+                                      brokerTimeMilliseconds: event.brokerTimeMilliseconds, callLog: record)
+        save(message, for: account)
+        return persistedHistory[message.id] == message
+    }
+
+    private func flushCallLogs() async {
+        if let callLogTask { await callLogTask.value; return }
+        guard let mqtt, let account else { return }
+        let generation = mqttGeneration
+        let task = Task { [weak self] in
+            while !Task.isCancelled, let self, self.mqttGeneration == generation, self.mqtt === mqtt,
+                  let pending = self.history.last(where: { $0.callLog != nil && $0.incoming != true && $0.status == 0 }),
+                  let record = pending.callLog {
+                do {
+                    try await mqtt.publishMessage(to: pending.recipient, id: pending.id, message: .callRecord(record))
+                    guard !Task.isCancelled, self.mqttGeneration == generation, self.mqtt === mqtt else { return }
+                    guard let index = self.history.firstIndex(where: { $0.id == pending.id }) else { continue }
+                    self.history[index].status = 202
+                    self.persist(for: account)
+                    guard self.persistedHistory[pending.id] == self.history[index] else {
+                        self.history[index].status = 0
+                        return
+                    }
+                } catch { return }
+            }
+        }
+        callLogTask = task
+        await task.value
+        if mqttGeneration == generation, self.mqtt === mqtt { callLogTask = nil }
     }
 
     func prepareIncomingPhoto(_ message: OutgoingMessage) {
@@ -646,7 +733,7 @@ final class PhoneModel: ObservableObject {
         guard let key = account.map(historyKey) ?? rememberedLogin?.historyKey,
               let user = account?.user ?? rememberedLogin?.user else { return }
         let unread = history.indices.filter {
-            history[$0].incoming == true && history[$0].recipient == recipient && history[$0].delivery != .read
+            history[$0].callLog == nil && history[$0].incoming == true && history[$0].recipient == recipient && history[$0].delivery != .read
         }
         for index in unread {
             let message = history[index]
@@ -722,16 +809,7 @@ final class PhoneModel: ObservableObject {
                 let transport = MQTTChat(account: account)
                 transport.onEvent = { [weak self, weak transport] event in
                     guard let self, let transport, self.mqttGeneration == generation else { return false }
-                    if !event.isReceipt, event.payload.trimmingCharacters(in: .whitespacesAndNewlines).first == "{",
-                       let data = event.payload.data(using: .utf8),
-                       let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                       json["type"] as? String == "call" {
-                        if let signal = try? JSONDecoder().decode(VoiceSignal.self, from: data) {
-                            self.voice.receive(event, signal: signal, on: transport)
-                        }
-                        return true
-                    }
-                    return self.receiveMQTT(event, account: account)
+                    return self.receiveMQTT(event, account: account, transport: transport)
                 }
                 transport.onTyping = { [weak self] sender, active in
                     guard let self, self.mqttGeneration == generation else { return }
@@ -756,6 +834,7 @@ final class PhoneModel: ObservableObject {
                         return try await self.accountSession.turnCredentials(for: account)
                     }
                     self.flushReceipts()
+                    await self.flushCallLogs()
                     delay = 1
                     await transport.waitUntilClosed()
                 } catch {
@@ -768,6 +847,8 @@ final class PhoneModel: ObservableObject {
                     return
                 }
                 self.mqtt = nil
+                self.callLogTask?.cancel()
+                self.callLogTask = nil
                 self.resetComposing()
                 self.clearTypingIndicator()
                 self.receiptTask?.cancel()
@@ -781,6 +862,8 @@ final class PhoneModel: ObservableObject {
     private func stopMQTT() {
         voice.disconnect(notify: true)
         mqttGeneration = UUID()
+        callLogTask?.cancel()
+        callLogTask = nil
         mqttTask?.cancel()
         mqttTask = nil
         if let composingFor { mqtt?.publishTyping(to: composingFor, active: false, closing: true) }
@@ -961,9 +1044,12 @@ final class PhoneModel: ObservableObject {
 
     private func save(_ message: OutgoingMessage, key: String) {
         if let index = history.firstIndex(where: { $0.id == message.id }) {
-            history[index] = message
-            persistHistory(key: key)
-            return
+            if history[index].sentAt == message.sentAt {
+                history[index] = message
+                persistHistory(key: key)
+                return
+            }
+            history.remove(at: index)
         }
         let index = history.firstIndex {
             $0.sentAt < message.sentAt || ($0.sentAt == message.sentAt && $0.id.uuidString < message.id.uuidString)
@@ -1559,7 +1645,7 @@ private struct Dashboard: View {
                                             .background(Color.red, in: Capsule())
                                             .accessibilityLabel(AppLanguage.text("\(unreadCount) 条未读消息"))
                                     }
-                                    if message.incoming != true {
+                                    if message.incoming != true && message.callLog == nil {
                                         DeliveryStatusIcon(state: message.delivery ?? .submitted,
                                                            pending: message.isSending, failed: message.didFailSending)
                                             .font(.caption)
@@ -2579,6 +2665,7 @@ struct Conversation: View {
     @State private var pendingMedia: DraftMedia?
     @State private var attachmentPreview: URL?
     @State private var messageToForward: OutgoingMessage?
+    @State private var draftQuote: ChatQuote?
     @State private var quoteHighlight: QuoteHighlight?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -2620,7 +2707,7 @@ struct Conversation: View {
         let boundary = historyBoundary ?? window.last.map(ChatHistoryStore.Cursor.init)
         let hasEarlier = boundary != nil && boundary != exhaustedHistoryBoundary &&
             newest.prefix(window.count + 1).count > window.count
-        let quoteReferences = Set(messages.compactMap { $0.quote?.sourceID }
+        let quoteReferences = Set((messages.compactMap { $0.quote?.sourceID } + [draftQuote?.sourceID].compactMap { $0 })
             .compactMap(ChatQuote.validReference))
         let quoteSources = quoteReferences.isEmpty ? [:] : Dictionary(newest.compactMap { message -> (String, OutgoingMessage)? in
             guard let id = message.cpimID.flatMap(ChatQuote.validReference),
@@ -2659,7 +2746,11 @@ struct Conversation: View {
                     } else {
                         MessageBubble(model: model, message: row.message, playback: voicePlayback,
                                       quoteSource: row.quoteSource, quoteSender: row.quoteSender,
-                                      imageDisplaySize: size, preview: $attachmentPreview, jumpToQuote: {
+                                      imageDisplaySize: size, preview: $attachmentPreview, quoteMessage: {
+                            guard model.account != nil, let id = row.message.cpimID.flatMap(MQTTMessage.reference) else { return }
+                            draftQuote = ChatQuote(summary: row.message.summary, sourceID: id)
+                            composerFocus = .draft
+                        }, jumpToQuote: {
                             jumpToOriginal(of: row.message)
                         }, forward: {
                             messageToForward = row.message
@@ -2766,6 +2857,22 @@ struct Conversation: View {
                         .padding(.horizontal)
                     }
                     .scrollIndicators(.hidden)
+                }
+                if let draftQuote {
+                    HStack {
+                        let source = draftQuote.sourceID.flatMap { quoteSources[$0] }
+                        ChatQuoteLabel(quote: draftQuote, source: source,
+                                       sender: quotedSender(for: source, contacts: localContacts),
+                                       service: model.attachmentService)
+                        Spacer()
+                        Button(AppLanguage.text("取消引用"), systemImage: "xmark.circle.fill") {
+                            self.draftQuote = nil
+                        }
+                        .labelStyle(.iconOnly)
+                        .buttonStyle(.plain)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 5)
                 }
                 if let media = pendingMedia {
                     HStack {
@@ -3101,7 +3208,11 @@ struct Conversation: View {
             for item in items {
                 do {
                     let media = try await item.media()
-                    guard await model.send(to: recipient, text: "", media: media) else { break }
+                    let quote = draftQuote
+                    guard await model.send(to: recipient, text: "", media: media, quote: quote, onQueued: {
+                        if draftQuote == quote { draftQuote = nil }
+                        returnToLatestMessage()
+                    }) else { break }
                 } catch {
                     if failure == nil { failure = error.localizedDescription }
                 }
@@ -3128,7 +3239,13 @@ struct Conversation: View {
         defer { try? FileManager.default.removeItem(at: url) }
         do {
             let media = try DraftMedia.read(url, kind: .voice, name: AppLanguage.text("语音消息.m4a"))
-            Task { _ = await model.send(to: recipient, text: "", media: media) }
+            let quote = draftQuote
+            Task {
+                _ = await model.send(to: recipient, text: "", media: media, quote: quote) {
+                    if draftQuote == quote { draftQuote = nil }
+                    returnToLatestMessage()
+                }
+            }
         } catch { model.error = error.localizedDescription }
     }
 
@@ -3193,7 +3310,7 @@ struct Conversation: View {
                 }
                 guard model.storageAccountKey == key, !model.sending else { return }
                 returnToLatestMessage()
-                await model.send(to: recipient, text: message.text, media: media)
+                await model.send(to: recipient, text: message.text, media: media, quote: message.quote)
             } catch {
                 guard model.storageAccountKey == key else { return }
                 model.error = AppLanguage.text("发送失败") + "\n" + error.localizedDescription
@@ -3224,14 +3341,13 @@ struct Conversation: View {
         let originalDraft = draft
         let body = originalDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         let media = pendingMedia
+        let quote = draftQuote
         guard model.storageAccountKey != nil, !model.sending, media != nil || !body.isEmpty else { return }
         Task {
-            await model.send(to: recipient, text: body, media: media) {
-                if media != nil {
-                    pendingMedia = nil
-                } else {
-                    if draft == originalDraft { draft = "" }
-                }
+            await model.send(to: recipient, text: body, media: media, quote: quote) {
+                if media != nil { pendingMedia = nil }
+                if draft == originalDraft { draft = "" }
+                if draftQuote == quote { draftQuote = nil }
                 returnToLatestMessage()
             }
         }
@@ -5305,6 +5421,7 @@ private struct MessageBubble: View {
     let quoteSender: String?
     let imageDisplaySize: CGSize?
     @Binding var preview: URL?
+    let quoteMessage: () -> Void
     let jumpToQuote: () -> Void
     let forward: () -> Void
     let resend: () -> Void
@@ -5380,7 +5497,22 @@ private struct MessageBubble: View {
                 }
                 .buttonStyle(.plain)
             }
-            if let attachment = message.attachment, attachment.isImage {
+            if let record = message.callLog {
+                withMessageMenu(
+                    HStack(spacing: 10) {
+                        Image(systemName: incoming ? "phone.arrow.down.left" : "phone.arrow.up.right")
+                            .font(.title3)
+                            .foregroundStyle(record.result == .connected ? Color.accentColor : .red)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(AppLanguage.text("语音通话")).font(.subheadline.weight(.medium))
+                            Text(record.summary).font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 14))
+                )
+            } else if let attachment = message.attachment, attachment.isImage {
                 imageAttachment(attachment)
             } else if message.attachment == nil, let url = WebLinkCard.firstURL(in: message.text) {
                 withMessageMenu(WebLinkCard(url: url, accountKey: model.storageAccountKey, message: message.text))
@@ -5399,7 +5531,7 @@ private struct MessageBubble: View {
             HStack(spacing: 5) {
                 Text(message.hasKnownTime ? message.sentAt.shortCommunicationTime : AppLanguage.text("时间未知"))
                     .foregroundStyle(.secondary)
-                if !incoming {
+                if !incoming && message.callLog == nil {
                     DeliveryStatusIcon(state: message.delivery ?? .submitted,
                                        pending: message.isSending, failed: message.didFailSending)
                 }
@@ -5453,15 +5585,21 @@ private struct MessageBubble: View {
         content
             .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 8))
             .contextMenu {
-                if message.didFailSending {
-                    Button(AppLanguage.text("重新发送"), systemImage: "arrow.clockwise", action: resend)
-                        .disabled(model.sending)
-                }
-                Button(AppLanguage.text("转发"), systemImage: "arrowshape.turn.up.right", action: forward)
-                    .disabled(model.account == nil || model.sending || message.pendingAttachmentName != nil)
-                if message.attachment == nil && message.pendingAttachmentName == nil {
-                    Button(AppLanguage.text("复制"), systemImage: "doc.on.doc") {
-                        UIPasteboard.general.string = message.text
+                if message.callLog == nil {
+                    if message.didFailSending {
+                        Button(AppLanguage.text("重新发送"), systemImage: "arrow.clockwise", action: resend)
+                            .disabled(model.sending)
+                    }
+                    if message.cpimID.flatMap(MQTTMessage.reference) != nil, !message.isSending, !message.didFailSending {
+                        Button(AppLanguage.text("引用"), systemImage: "quote.bubble", action: quoteMessage)
+                            .disabled(model.account == nil)
+                    }
+                    Button(AppLanguage.text("转发"), systemImage: "arrowshape.turn.up.right", action: forward)
+                        .disabled(model.account == nil || model.sending || message.pendingAttachmentName != nil)
+                    if message.attachment == nil && message.pendingAttachmentName == nil {
+                        Button(AppLanguage.text("复制"), systemImage: "doc.on.doc") {
+                            UIPasteboard.general.string = message.text
+                        }
                     }
                 }
                 Button(role: .destructive, action: delete) {

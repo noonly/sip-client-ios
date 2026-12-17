@@ -228,13 +228,13 @@ enum ShareInbox {
                     }
                 }
             }
-            let body = try attachment?.wireText(sentAt: job.createdAt) ?? text
+            let message = try MQTTMessage.chat(text: text, attachment: attachment)
             guard currentSession()?.key == snapshot.key else { throw CancellationError() }
             try history.insertSharedMessage(.init(id: id, recipient: recipient, text: text,
                                                   sentAt: job.createdAt, status: 0, attachment: attachment,
                                                   cpimID: id.uuidString.lowercased(), mqtt: true),
                                             account: historyKey)
-            try await mqtt.publishMessage(to: recipient, id: id, body: body)
+            try await mqtt.publishMessage(to: recipient, id: id, message: message)
             try history.markSharedMessageAccepted(id: id, account: historyKey)
             job.nextIndex += 1
             try saveJob(job, in: folder)
