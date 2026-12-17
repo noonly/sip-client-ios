@@ -1684,6 +1684,7 @@ private struct Dashboard: View {
                     }
 
                     Section {
+                        Link(AppLanguage.text("隐私政策"), destination: URL(string: "https://crocodile-call-policy.joey32083.workers.dev/")!)
                         LabeledContent(AppLanguage.text("App 版本号"), value: AppBuildInfo.appVersion ?? "—")
                         LabeledContent(AppLanguage.text("编译版本号"), value: AppBuildInfo.buildRevision ?? "—")
                     }

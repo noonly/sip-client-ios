@@ -1,5 +1,9 @@
 # 更新日志
 
+## 1.1.107 · 2026-12-17
+
+- Add a localized Privacy Policy link in Settings.
+
 ## 1.1.106 · 2026-12-17
 
 - Keep connected WebRTC calls and MQTT signaling active when the app is locked or backgrounded.
