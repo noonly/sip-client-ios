@@ -1,5 +1,10 @@
 # 更新日志
 
+## 1.1.111 · 2026-12-17
+
+- Allow consecutive chat sends with independent message IDs and delivery states, including while media uploads are in progress.
+- Preserve pending messages during history reloads and keep account changes and history deletion protected until active sends finish.
+
 ## 1.1.110 · 2026-12-17
 
 - Prevent concurrent outgoing chat messages across the app and share extension. Keep the send button busy until MQTT acknowledges the message or sending fails.

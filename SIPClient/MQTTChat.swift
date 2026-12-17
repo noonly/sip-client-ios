@@ -8,7 +8,7 @@ struct MQTTChatTicket: Decodable {
 }
 
 enum MQTTChatError: LocalizedError {
-    case unavailable, rejected, invalidPacket, invalidMessage, sendInProgress
+    case unavailable, rejected, invalidPacket, invalidMessage
 
     var errorDescription: String? {
         switch self {
@@ -16,7 +16,6 @@ enum MQTTChatError: LocalizedError {
         case .rejected: AppLanguage.text("消息服务器拒绝连接。")
         case .invalidPacket: AppLanguage.text("消息服务器响应无效。")
         case .invalidMessage: AppLanguage.text("消息格式无效或内容过长。")
-        case .sendInProgress: AppLanguage.text("发送中")
         }
     }
 }

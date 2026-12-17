@@ -186,8 +186,9 @@ final class PhoneModel: ObservableObject {
     @Published private(set) var account: SIPAccount?
     @Published fileprivate private(set) var rememberedLogin = RememberedSIPLogin.load()
     @Published private(set) var restoreError: String?
-    @Published private(set) var sending = false
-    private var processingSharedPhotos = false
+    @Published private var sendingMessageIDs: Set<UUID> = []
+    @Published private var processingSharedPhotos = false
+    var sending: Bool { !sendingMessageIDs.isEmpty || processingSharedPhotos }
     @Published private(set) var connecting = false
     @Published private(set) var history: [OutgoingMessage] = []
     @Published private(set) var preparingIncomingPhotos: Set<UUID> = []
@@ -298,7 +299,7 @@ final class PhoneModel: ObservableObject {
             var stored = try store.load(account: key, migrating: [])
             var changed: [OutgoingMessage] = []
             for index in stored.indices {
-                if !sending, stored[index].status == OutgoingMessage.sendingLocally {
+                if !sendingMessageIDs.contains(stored[index].id), stored[index].status == OutgoingMessage.sendingLocally {
                     stored[index].status = OutgoingMessage.sendFailed
                     changed.append(stored[index])
                 } else if stored[index].mqtt == true, stored[index].callLog == nil,
@@ -472,7 +473,7 @@ final class PhoneModel: ObservableObject {
             let deadline = ContinuousClock.now + .seconds(15)
             while !Task.isCancelled, ContinuousClock.now < deadline,
                   let self, self.account?.identity == account.identity {
-                if !self.sending, self.mqtt != nil {
+                if self.mqtt != nil {
                     _ = await self.send(to: recipient, text: reply)
                     return
                 }
@@ -485,23 +486,9 @@ final class PhoneModel: ObservableObject {
               messageID id: UUID = UUID(), sharedThumbnail: URL? = nil,
               uploadedAttachment: ChatAttachment? = nil, quote: ChatQuote? = nil,
               forwarded: Bool = false, onQueued: (() -> Void)? = nil) async -> Bool {
-        guard let key = storageAccountKey, !sending, !loggingOut else { return false }
-        let sendLock: Int32
-        do {
-            guard let lock = try ShareInbox.acquireMessageSendLock(accountKey: key) else {
-                error = MQTTChatError.sendInProgress.localizedDescription
-                return false
-            }
-            sendLock = lock
-        } catch {
-            self.error = error.localizedDescription
-            return false
-        }
-        sending = true
-        defer {
-            ShareInbox.releaseMessageSendLock(sendLock)
-            sending = false
-        }
+        guard let key = storageAccountKey, !loggingOut, !managingAccounts,
+              sendingMessageIDs.insert(id).inserted else { return false }
+        defer { sendingMessageIDs.remove(id) }
 
         let localService = storageAccount.map { AttachmentService(account: $0, session: accountSession) }
         var record = OutgoingMessage(id: id, recipient: recipient, text: text, sentAt: .now,
@@ -526,7 +513,7 @@ final class PhoneModel: ObservableObject {
         onQueued?()
         var sendError: Error?
         do {
-            guard let account, let mqtt else { throw MQTTChatError.unavailable }
+            guard let account, mqtt != nil else { throw MQTTChatError.unavailable }
             if uploadedAttachment == nil, let media {
                 guard let service = attachmentService else { throw AttachmentError.configuration }
                 let name = staged?.name ?? media.name
@@ -545,6 +532,7 @@ final class PhoneModel: ObservableObject {
                 }
                 record.pendingAttachmentName = nil
             }
+            guard self.account?.identity == account.identity, let mqtt else { throw MQTTChatError.unavailable }
             let message = try MQTTMessage.chat(text: text, attachment: record.attachment, replyTo: quote?.sourceID)
             voice.logActivity("MESSAGE Outgoing id=\(id) type=\(message.type.rawValue) from=\(account.user) to=\(recipient)")
             try await mqtt.publishMessage(to: recipient, id: id, message: message)
@@ -968,9 +956,7 @@ final class PhoneModel: ObservableObject {
         do {
             for (folder, pending) in ShareInbox.jobs(for: key) {
                 if pending.usesHTTPS == true {
-                    if let photoShareSession, !sending {
-                        sending = true
-                        defer { sending = false }
+                    if let photoShareSession {
                         do {
                             try await ShareInbox.sendHTTPSJob(in: folder, snapshot: snapshot,
                                                               session: photoShareSession, skipIfBusy: true)
@@ -1108,7 +1094,7 @@ final class PhoneModel: ObservableObject {
     }
 
     func deleteLocalMessage(_ id: UUID) {
-        guard let key = account.map(historyKey) ?? rememberedLogin?.historyKey else { return }
+        guard !sendingMessageIDs.contains(id), let key = account.map(historyKey) ?? rememberedLogin?.historyKey else { return }
         removeImageThumbnails(from: history.filter { $0.id == id })
         history.removeAll { $0.id == id }
         persistHistory(key: key)
@@ -2906,7 +2892,7 @@ struct Conversation: View {
                             pendingMedia = nil
                         }
                         .labelStyle(.iconOnly)
-                        .disabled(model.sending)
+                        .disabled(submittingDraft)
                     }
                     .padding(.horizontal)
                     .padding(.top, 8)
@@ -2954,7 +2940,7 @@ struct Conversation: View {
                             Image(systemName: "plus.circle").font(.title2).frame(width: 44, height: 44)
                         }
                         .accessibilityLabel(AppLanguage.text("添加附件"))
-                        .disabled(messageSendBusy || startingRecorder || openingCamera)
+                        .disabled(messageSendBusy || loadingMedia || startingRecorder || openingCamera)
 
                         HStack(alignment: .bottom, spacing: 0) {
                             TextField(AppLanguage.text("输入消息"), text: $draft, axis: .vertical)
@@ -3192,7 +3178,7 @@ struct Conversation: View {
     }
 
     private func openCamera() {
-        guard !openingCamera, !model.sending, !loadingMedia else { return }
+        guard !openingCamera, !messageSendBusy, !loadingMedia else { return }
         guard UIImagePickerController.isSourceTypeAvailable(.camera) else {
             model.error = AppLanguage.text("无法使用相机。")
             return
@@ -3214,24 +3200,26 @@ struct Conversation: View {
     }
 
     private func sendLibraryMedia(_ items: [LibraryMediaSelection]) {
-        guard !messageSendBusy else {
-            model.error = MQTTChatError.sendInProgress.localizedDescription
-            return
-        }
+        guard !loadingMedia, let key = model.storageAccountKey else { return }
         loadingMedia = true
+        let originalQuote = draftQuote
         Task {
-            defer {
-                loadingMedia = false
-            }
+            defer { loadingMedia = false }
             var failure: String?
+            var quote = originalQuote
             for item in items {
                 do {
                     let media = try await item.media()
-                    let quote = draftQuote
-                    guard await model.send(to: recipient, text: "", media: media, quote: quote, onQueued: {
-                        if draftQuote == quote { draftQuote = nil }
-                        returnToLatestMessage()
-                    }) else { break }
+                    guard model.storageAccountKey == key else { return }
+                    let messageQuote = quote
+                    quote = nil
+                    Task {
+                        guard model.storageAccountKey == key else { return }
+                        await model.send(to: recipient, text: "", media: media, quote: messageQuote, onQueued: {
+                            if let messageQuote, draftQuote == messageQuote { draftQuote = nil }
+                            returnToLatestMessage()
+                        })
+                    }
                 } catch {
                     if failure == nil { failure = error.localizedDescription }
                 }
@@ -3261,14 +3249,17 @@ struct Conversation: View {
             let quote = draftQuote
             submittingDraft = true
             Task {
-                defer { submittingDraft = false }
                 var queued = false
                 await model.send(to: recipient, text: "", media: media, quote: quote) {
                     queued = true
+                    submittingDraft = false
                     if draftQuote == quote { draftQuote = nil }
                     returnToLatestMessage()
                 }
-                if !queued { pendingMedia = media }
+                if !queued {
+                    submittingDraft = false
+                    pendingMedia = media
+                }
             }
         } catch { model.error = error.localizedDescription }
     }
@@ -3319,9 +3310,9 @@ struct Conversation: View {
     }
 
     private func resend(_ message: OutgoingMessage) {
-        guard message.didFailSending, !model.sending, let key = model.storageAccountKey else { return }
+        guard message.didFailSending, let key = model.storageAccountKey else { return }
         Task {
-            guard model.storageAccountKey == key, !model.sending else { return }
+            guard model.storageAccountKey == key else { return }
             do {
                 var media: DraftMedia?
                 if let attachment = message.attachment {
@@ -3333,7 +3324,7 @@ struct Conversation: View {
                 } else if message.pendingAttachmentName != nil {
                     throw AttachmentError.download
                 }
-                guard model.storageAccountKey == key, !model.sending else { return }
+                guard model.storageAccountKey == key else { return }
                 returnToLatestMessage()
                 await model.send(to: recipient, text: message.text, media: media, quote: message.quote)
             } catch {
@@ -3344,7 +3335,7 @@ struct Conversation: View {
     }
 
     private var messageSendBusy: Bool {
-        model.sending || loadingMedia || submittingDraft || pendingKeyboardSend != nil
+        submittingDraft || pendingKeyboardSend != nil
     }
 
     private var sendButtonLabel: some View {
@@ -3382,13 +3373,16 @@ struct Conversation: View {
         guard model.storageAccountKey != nil, !messageSendBusy, media != nil || !body.isEmpty else { return }
         submittingDraft = true
         Task {
-            defer { submittingDraft = false }
+            var queued = false
             await model.send(to: recipient, text: body, media: media, quote: quote) {
+                queued = true
+                submittingDraft = false
                 if media != nil { pendingMedia = nil }
                 if draft == originalDraft { draft = "" }
                 if draftQuote == quote { draftQuote = nil }
                 returnToLatestMessage()
             }
+            if !queued { submittingDraft = false }
         }
     }
 }
@@ -4678,7 +4672,6 @@ private struct ChatImageGallery: View {
                         .accessibilityLabel(Text("Share"))
                     Button { forwarding = ChatPhotoPreviewItem(id: selectedID, file: file) } label: { Image(systemName: "arrowshape.turn.up.right") }
                         .accessibilityLabel(AppLanguage.text("转发"))
-                        .disabled(model.sending)
                 }
             }
             .font(.title2)
@@ -5314,7 +5307,7 @@ private struct ChatPhotoForwardSheet: View {
                         failure = nil
                         Task { await forward(to: destinations) }
                     }
-                    .disabled(forwarding || model.sending || model.account == nil ||
+                    .disabled(forwarding || model.account == nil ||
                               selected.isEmpty)
                 }
             }
@@ -5625,14 +5618,13 @@ private struct MessageBubble: View {
                 if message.callLog == nil {
                     if message.didFailSending {
                         Button(AppLanguage.text("重新发送"), systemImage: "arrow.clockwise", action: resend)
-                            .disabled(model.sending)
                     }
                     if message.cpimID.flatMap(MQTTMessage.reference) != nil, !message.isSending, !message.didFailSending {
                         Button(AppLanguage.text("引用"), systemImage: "quote.bubble", action: quoteMessage)
                             .disabled(model.account == nil)
                     }
                     Button(AppLanguage.text("转发"), systemImage: "arrowshape.turn.up.right", action: forward)
-                        .disabled(model.account == nil || model.sending || message.pendingAttachmentName != nil)
+                        .disabled(model.account == nil || message.isSending || message.pendingAttachmentName != nil)
                     if message.attachment == nil && message.pendingAttachmentName == nil {
                         Button(AppLanguage.text("复制"), systemImage: "doc.on.doc") {
                             UIPasteboard.general.string = message.text

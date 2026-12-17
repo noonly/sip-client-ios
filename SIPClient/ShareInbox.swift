@@ -23,25 +23,6 @@ enum ShareInbox {
             .appendingPathComponent(digest, isDirectory: true)
     }
 
-    // The main app and share extension use the same account-scoped lock.
-    static func acquireMessageSendLock(accountKey: String) throws -> Int32? {
-        let directory = try accountDirectory(accountKey)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let fd = open(directory.appendingPathComponent(".message-send.lock").path,
-                      O_CREAT | O_RDWR, S_IRUSR | S_IWUSR)
-        guard fd >= 0 else { throw CocoaError(.fileWriteUnknown) }
-        if flock(fd, LOCK_EX | LOCK_NB) == 0 { return fd }
-        let busy = errno == EWOULDBLOCK
-        close(fd)
-        if busy { return nil }
-        throw CocoaError(.fileLocking)
-    }
-
-    static func releaseMessageSendLock(_ fd: Int32) {
-        flock(fd, LOCK_UN)
-        close(fd)
-    }
-
     static func messageText(_ value: String) throws -> String {
         let text = value.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { throw AttachmentError.download }
@@ -193,11 +174,6 @@ enum ShareInbox {
         while job.nextIndex < job.messageIDs.count {
             try Task.checkCancellation()
             guard currentSession()?.key == snapshot.key else { throw CancellationError() }
-            guard let sendLock = try acquireMessageSendLock(accountKey: snapshot.key) else {
-                if skipIfBusy { return }
-                throw MQTTChatError.sendInProgress
-            }
-            defer { releaseMessageSendLock(sendLock) }
             let index = job.nextIndex
             let id = job.messageIDs[index]
             let recipient = job.recipients[index / job.photos.count]
