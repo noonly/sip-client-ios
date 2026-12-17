@@ -67,6 +67,8 @@ struct MQTTMessage: Codable {
         let id: String
         let name: String
         var duration: Double?
+        var width: Int?
+        var height: Int?
     }
 
     let type: Kind
@@ -102,7 +104,9 @@ struct MQTTMessage: Codable {
         else if attachment.kind == .voice { kind = .voice }
         else { kind = .file }
         return Self(type: kind, content: text.isEmpty ? nil : text, replyTo: reference,
-                    attachment: File(id: id, name: ChatAttachment.fileName(attachment.name), duration: attachment.duration))
+                    attachment: File(id: id, name: ChatAttachment.fileName(attachment.name), duration: attachment.duration,
+                                     width: attachment.isImage && attachment.pixelSize != nil ? attachment.width : nil,
+                                     height: attachment.isImage && attachment.pixelSize != nil ? attachment.height : nil))
     }
 
     static func callRecord(_ record: MQTTCallRecord) -> Self {
@@ -121,9 +125,14 @@ struct MQTTMessage: Codable {
             guard let file = attachment, ChatAttachment.validID(file.id), !file.name.isEmpty else { return nil }
             let kind: MediaKind = type == .image ? .image : type == .voice ? .voice : .file
             let name = ChatAttachment.fileName(file.name)
-            let attachment = ChatAttachment(kind: kind, name: name,
+            var attachment = ChatAttachment(kind: kind, name: name,
                 url: AttachmentService.base(for: kind).appendingPathComponent("files").appendingPathComponent(file.id),
                 duration: file.duration.flatMap { $0.isFinite && $0 > 0 && $0 <= 86400 ? $0 : nil })
+            if attachment.isImage {
+                attachment.width = file.width
+                attachment.height = file.height
+                if attachment.pixelSize == nil { attachment.width = nil; attachment.height = nil }
+            }
             guard type != .video || attachment.isVideo else { return nil }
             return (content ?? "", attachment)
         case .call, .callLog:
@@ -196,6 +205,16 @@ final class MQTTChat {
         defer { timeout.cancel() }
         try await withTaskCancellationHandler {
             try Task.checkCancellation()
+            connection.stateUpdateHandler = { [weak self] state in
+                Task { @MainActor in
+                    guard let self, !self.closed else { return }
+                    switch state {
+                    case .failed, .cancelled: self.close()
+                    case .waiting where self.started: self.close()
+                    default: break
+                    }
+                }
+            }
             connection.start(queue: .main)
             var connect = Self.field("MQTT")
             connect.append(contentsOf: [4, 0xc2, 0, 60])
@@ -305,6 +324,7 @@ final class MQTTChat {
         guard !closed else { return }
         closed = true
         started = false
+        connection.stateUpdateHandler = nil
         connection.cancel()
         reader?.cancel()
         watchdog?.cancel()
@@ -373,7 +393,9 @@ final class MQTTChat {
                     do { try await self.refreshTicket() } catch { self.close(); return }
                 }
                 if self.lastPacket.duration(to: now) > .seconds(25) {
-                    do { try await self.send(0xc0, Data()) } catch { self.close(); return }
+                    self.connection.send(content: Self.frame(0xc0, Data()), completion: .contentProcessed { [weak self] error in
+                        if error != nil { Task { @MainActor in self?.close() } }
+                    })
                 }
             }
         }

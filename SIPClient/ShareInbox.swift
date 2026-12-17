@@ -210,6 +210,14 @@ enum ShareInbox {
                     }
                     try saveJob(job, in: folder)
                 }
+                if var attachment, attachment.isImage, attachment.pixelSize == nil {
+                    attachment.readImageDimensions(file: file)
+                    if job.sharedPhotos?[name] != nil { job.sharedPhotos?[name] = attachment }
+                    else { job.uploadedImages?[id] = attachment }
+                    try saveJob(job, in: folder)
+                    // The saved dimensions also apply when this upload is retried.
+                }
+                attachment = job.sharedPhotos?[name] ?? job.uploadedImages?[id] ?? attachment
                 if let attachment {
                     let original = try service.localFile(attachment, outgoing: true)
                     if !manager.fileExists(atPath: original.path) {

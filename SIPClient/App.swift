@@ -505,6 +505,11 @@ final class PhoneModel: ObservableObject {
                 record.pendingAttachmentName = nil
             }
         }
+        if var attachment = record.attachment, attachment.isImage, attachment.pixelSize == nil,
+           let file = try? localService?.localFile(attachment, outgoing: true) {
+            attachment.readImageDimensions(file: file)
+            record.attachment = attachment
+        }
         save(record, key: key)
         onQueued?()
         var sendError: Error?
@@ -829,6 +834,7 @@ final class PhoneModel: ObservableObject {
                     try await transport.start(ticket: ticket, cursor: cursor)
                     guard !Task.isCancelled, self.mqttGeneration == generation else { transport.close(); return }
                     self.mqtt = transport
+                    self.voice.logActivity("MQTT connected")
                     self.voice.attach(transport, account: account) { [weak self] in
                         guard let self, self.mqttGeneration == generation else { throw CancellationError() }
                         return try await self.accountSession.turnCredentials(for: account)
@@ -841,6 +847,7 @@ final class PhoneModel: ObservableObject {
                     transport.close()
                 }
                 guard !Task.isCancelled, self.mqttGeneration == generation else { return }
+                self.voice.logActivity("MQTT disconnected; reconnecting")
                 self.voice.disconnect(notify: false)
                 if self.messagesPaused {
                     self.stopMQTT()
@@ -2716,12 +2723,13 @@ struct Conversation: View {
         }, uniquingKeysWith: { first, _ in first })
         let localContacts = quoteReferences.isEmpty && unreadSenders.isEmpty
             ? [:] : SIPContact.byRecipient(model.contactsData, account: model.account)
-        let rows = messages.filter { !model.preparingIncomingPhotos.contains($0.id) }.map { message in
+        let rows = messages.filter { $0.attachment?.pixelSize != nil || !model.preparingIncomingPhotos.contains($0.id) }.map { message in
             let quoteSource = message.quote?.sourceID.flatMap { quoteSources[$0] }
             return ConversationRow(message: message, quoteSource: quoteSource,
                                    quoteSender: quotedSender(for: quoteSource, contacts: localContacts),
                                    highlighted: quoteHighlight?.messageID == message.id,
-                                   photoFailed: model.failedIncomingPhotos.contains(message.id))
+                                   photoFailed: message.attachment?.pixelSize == nil && model.failedIncomingPhotos.contains(message.id),
+                                   photoPreparing: model.preparingIncomingPhotos.contains(message.id))
         }
         return Group {
             if rows.isEmpty {
@@ -2746,7 +2754,7 @@ struct Conversation: View {
                     } else {
                         MessageBubble(model: model, message: row.message, playback: voicePlayback,
                                       quoteSource: row.quoteSource, quoteSender: row.quoteSender,
-                                      imageDisplaySize: size, preview: $attachmentPreview, quoteMessage: {
+                                      imageDisplaySize: size, photoPreparing: row.photoPreparing, preview: $attachmentPreview, quoteMessage: {
                             guard model.account != nil, let id = row.message.cpimID.flatMap(MQTTMessage.reference) else { return }
                             draftQuote = ChatQuote(summary: row.message.summary, sourceID: id)
                             composerFocus = .draft
@@ -3281,6 +3289,7 @@ struct Conversation: View {
 
     private func imageSize(for message: OutgoingMessage) -> CGSize? {
         guard let attachment = message.attachment, attachment.isImage else { return nil }
+        if let size = attachment.pixelSize { return ChatImageThumbnails.displaySize(for: size) }
         let cachedSize = MessageBubble.cachedThumbnail(for: message.id, account: model.account)?.size
             ?? ChatImageThumbnails.dimensions(for: attachment.localFileID, accountKey: model.storageAccountKey)
         let localFile = try? model.attachmentService(for: attachment)?.localFile(attachment, outgoing: message.incoming != true)
@@ -4485,12 +4494,8 @@ enum ChatImageThumbnails {
     }
 
     static func dimensions(at url: URL) -> CGSize? {
-        guard let source = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary),
-              let values = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
-              let width = values[kCGImagePropertyPixelWidth] as? CGFloat, width > 0,
-              let height = values[kCGImagePropertyPixelHeight] as? CGFloat, height > 0 else { return nil }
-        let orientation = values[kCGImagePropertyOrientation] as? Int ?? 1
-        return (5...8).contains(orientation) ? CGSize(width: height, height: width) : CGSize(width: width, height: height)
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary) else { return nil }
+        return ChatAttachment.imageDimensions(source)
     }
 
     static func size(for id: String, accountKey: String?) -> Int64 {
@@ -5420,6 +5425,7 @@ private struct MessageBubble: View {
     let quoteSource: OutgoingMessage?
     let quoteSender: String?
     let imageDisplaySize: CGSize?
+    let photoPreparing: Bool
     @Binding var preview: URL?
     let quoteMessage: () -> Void
     let jumpToQuote: () -> Void
@@ -5439,6 +5445,7 @@ private struct MessageBubble: View {
         let attachmentURL: URL?
         let retry: Int
         let cacheRevision: Int
+        let photoPreparing: Bool
     }
 
     private static let thumbnailCache: NSCache<NSString, UIImage> = {
@@ -5542,8 +5549,8 @@ private struct MessageBubble: View {
         .frame(maxWidth: .infinity, alignment: incoming ? .leading : .trailing)
         .padding(incoming ? .trailing : .leading, 42)
         .task(id: ThumbnailRequest(accountAndMessage: thumbnailKey as String, attachmentURL: message.attachment?.url,
-                                   retry: thumbnailRetry, cacheRevision: model.attachmentCacheRevision)) {
-            guard let attachment = message.attachment, hasVisualPreview || documentSuffix != nil else { return }
+                                   retry: thumbnailRetry, cacheRevision: model.attachmentCacheRevision, photoPreparing: photoPreparing)) {
+            guard !photoPreparing, let attachment = message.attachment, hasVisualPreview || documentSuffix != nil else { return }
             if thumbnailRevision != model.attachmentCacheRevision {
                 thumbnailRevision = model.attachmentCacheRevision
                 thumbnail = nil

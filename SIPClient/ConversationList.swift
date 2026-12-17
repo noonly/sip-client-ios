@@ -7,6 +7,7 @@ struct ConversationRow: Equatable, Identifiable {
     let quoteSender: String?
     let highlighted: Bool
     let photoFailed: Bool
+    let photoPreparing: Bool
 
     var id: UUID { message.id }
 

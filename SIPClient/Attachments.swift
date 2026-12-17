@@ -1,5 +1,6 @@
 import AVFoundation
 import CryptoKit
+import ImageIO
 import PhotosUI
 import SwiftUI
 import UniformTypeIdentifiers
@@ -31,6 +32,30 @@ struct ChatAttachment: Codable, Equatable {
     var duration: Double? = nil
     var sentAtUnix: Double? = nil
     var localStorageID: String? = nil
+    var width: Int? = nil
+    var height: Int? = nil
+
+    var pixelSize: CGSize? {
+        guard let width, let height, (1...100_000).contains(width), (1...100_000).contains(height) else { return nil }
+        return CGSize(width: width, height: height)
+    }
+
+    mutating func readImageDimensions(data: Data = Data(), file: URL? = nil) {
+        guard isImage, pixelSize == nil else { return }
+        let options = [kCGImageSourceShouldCache: false] as CFDictionary
+        let source = file.map { CGImageSourceCreateWithURL($0 as CFURL, options) } ?? CGImageSourceCreateWithData(data as CFData, options)
+        guard let source, let size = Self.imageDimensions(source) else { return }
+        width = Int(size.width)
+        height = Int(size.height)
+    }
+
+    static func imageDimensions(_ source: CGImageSource) -> CGSize? {
+        guard let values = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = values[kCGImagePropertyPixelWidth] as? Int, (1...100_000).contains(width),
+              let height = values[kCGImagePropertyPixelHeight] as? Int, (1...100_000).contains(height) else { return nil }
+        let orientation = values[kCGImagePropertyOrientation] as? Int ?? 1
+        return (5...8).contains(orientation) ? CGSize(width: height, height: width) : CGSize(width: width, height: height)
+    }
 
     var localFileID: String { localStorageID ?? url.lastPathComponent }
     var isLocalOnly: Bool { url.scheme == "sipclient-local" }
@@ -143,7 +168,9 @@ struct AttachmentService {
         guard status == 201, let id = String(data: result, encoding: .utf8),
               ChatAttachment.validID(id) else { throw AttachmentError.upload }
         if !retainLocalCopy {
-            return ChatAttachment(kind: kind, name: ChatAttachment.fileName(name), url: base.appendingPathComponent("files").appendingPathComponent(id))
+            var attachment = ChatAttachment(kind: kind, name: ChatAttachment.fileName(name), url: base.appendingPathComponent("files").appendingPathComponent(id))
+            attachment.readImageDimensions(data: data)
+            return attachment
         }
         return try saveOutgoing(id: id, name: name, kind: kind, base: base, data: data)
     }
@@ -227,9 +254,10 @@ struct AttachmentService {
                               data: Data = Data(), file: URL? = nil) throws -> ChatAttachment {
         let safeName = ChatAttachment.fileName(name)
         let duration = kind == .voice ? try? AVAudioPlayer(data: data).duration : nil
-        let attachment = ChatAttachment(kind: kind, name: safeName,
+        var attachment = ChatAttachment(kind: kind, name: safeName,
                                         url: base.appendingPathComponent("files").appendingPathComponent(id),
                                         duration: duration)
+        attachment.readImageDimensions(data: data, file: file)
         let destination = try localFile(attachment, outgoing: true)
         try FileManager.default.createDirectory(at: destination.deletingLastPathComponent(),
                                                 withIntermediateDirectories: true)

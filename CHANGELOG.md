@@ -1,5 +1,10 @@
 # 更新日志
 
+## 1.1.109 · 2026-12-17
+
+- Include orientation-correct image dimensions in MQTT attachments and reserve their display space before download.
+- Detect MQTT transport failures and reconnect automatically with bounded backoff and offline catch-up.
+
 ## 1.1.108 · 2026-12-17
 
 - Use typed JSON for MQTT text, links, attachments and system sharing.
