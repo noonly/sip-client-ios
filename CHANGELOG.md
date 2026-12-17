@@ -1,5 +1,10 @@
 # 更新日志
 
+## 1.1.113 · 2026-12-18
+
+- Never replace an uploadable original with larger compressed bytes, including high-resolution HEIC photos.
+- Use PNG compression only for images with real transparency; ordinary opaque photos use JPEG when re-encoding.
+
 ## 1.1.112 · 2026-12-18
 
 - Compress outgoing photos to a maximum 2560-pixel side at JPEG quality 85%, preserving orientation and avoiding unnecessary upscaling or size increases.

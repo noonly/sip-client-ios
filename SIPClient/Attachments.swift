@@ -158,7 +158,9 @@ struct PhotoUploadImage {
             kCGImageSourceThumbnailMaxPixelSize: min(maximumSide, Int(longest))
         ] as CFDictionary
         guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options) else { throw AttachmentError.download }
-        let hasAlpha = [.first, .last, .premultipliedFirst, .premultipliedLast].contains(image.alphaInfo)
+        let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
+        let sourceHasAlpha = properties?[kCGImagePropertyHasAlpha] as? Bool
+        let hasAlpha = identifier as String != UTType.jpeg.identifier && sourceHasAlpha != false && hasTransparency(image)
         let format: UTType = hasAlpha ? .png : .jpeg
         let output = NSMutableData()
         guard let destination = CGImageDestinationCreateWithData(output, format.identifier as CFString, 1, nil) else {
@@ -167,13 +169,34 @@ struct PhotoUploadImage {
         let settings = [kCGImageDestinationLossyCompressionQuality: jpegQuality] as CFDictionary
         CGImageDestinationAddImage(destination, image, settings)
         guard CGImageDestinationFinalize(destination), output.length > 0 else { throw AttachmentError.download }
-        // Avoid worsening a small, already efficiently encoded image.
-        if longest <= CGFloat(maximumSide), originalSize <= limit, originalSize <= output.length {
+        // The original may already be more efficiently encoded, even at a higher resolution.
+        if originalSize <= limit, originalSize <= output.length {
             return Self(data: try readOriginal(), fileExtension: ext)
         }
         guard output.length <= limit else { throw AttachmentError.size }
         return Self(data: output as Data, fileExtension: hasAlpha ? "png" : "jpg")
     }
+
+    private static func hasTransparency(_ image: CGImage) -> Bool {
+        guard [.first, .last, .premultipliedFirst, .premultipliedLast, .alphaOnly].contains(image.alphaInfo) else {
+            return false
+        }
+        // ImageIO can return an opaque photo in a bitmap with an alpha channel.
+        // Examine the actual pixel alpha values before choosing a lossless PNG.
+        guard let context = CGContext(data: nil, width: image.width, height: image.height,
+                                      bitsPerComponent: 8, bytesPerRow: image.width * 4,
+                                      space: CGColorSpaceCreateDeviceRGB(),
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue),
+              let data = context.data else { return true }
+        context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        let bytes = data.assumingMemoryBound(to: UInt8.self)
+        for row in 0..<image.height {
+            let pixels = bytes.advanced(by: row * context.bytesPerRow)
+            for column in 0..<image.width where pixels[column * 4 + 3] != 255 { return true }
+        }
+        return false
+    }
+
 }
 
 @MainActor
