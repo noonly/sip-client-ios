@@ -486,8 +486,20 @@ final class PhoneModel: ObservableObject {
               uploadedAttachment: ChatAttachment? = nil, quote: ChatQuote? = nil,
               forwarded: Bool = false, onQueued: (() -> Void)? = nil) async -> Bool {
         guard let key = storageAccountKey, !sending, !loggingOut else { return false }
+        let sendLock: Int32
+        do {
+            guard let lock = try ShareInbox.acquireMessageSendLock(accountKey: key) else {
+                error = MQTTChatError.sendInProgress.localizedDescription
+                return false
+            }
+            sendLock = lock
+        } catch {
+            self.error = error.localizedDescription
+            return false
+        }
         sending = true
         defer {
+            ShareInbox.releaseMessageSendLock(sendLock)
             sending = false
         }
 
@@ -956,7 +968,9 @@ final class PhoneModel: ObservableObject {
         do {
             for (folder, pending) in ShareInbox.jobs(for: key) {
                 if pending.usesHTTPS == true {
-                    if let photoShareSession {
+                    if let photoShareSession, !sending {
+                        sending = true
+                        defer { sending = false }
                         do {
                             try await ShareInbox.sendHTTPSJob(in: folder, snapshot: snapshot,
                                                               session: photoShareSession, skipIfBusy: true)
@@ -2658,6 +2672,7 @@ struct Conversation: View {
     }
     @FocusState private var composerFocus: ComposerFocus?
     @State private var pendingKeyboardSend: UUID?
+    @State private var submittingDraft = false
     @State private var scrollRequest: ConversationScrollRequest?
     @State private var historyBoundary: ChatHistoryStore.Cursor?
     @State private var historyPageRequest: ChatHistoryStore.Cursor?
@@ -2921,12 +2936,9 @@ struct Conversation: View {
                         }
                         .padding(.horizontal, 8)
                         .frame(height: 44)
-                        Button(action: finishRecording) {
-                            Image(systemName: "arrow.up.circle.fill")
-                                .font(.system(size: 30)).frame(width: 44, height: 44)
-                        }
-                        .accessibilityLabel(AppLanguage.text("发送"))
-                        .disabled(model.sending)
+                        Button(action: finishRecording) { sendButtonLabel }
+                        .accessibilityLabel(AppLanguage.text(messageSendBusy ? "发送中" : "发送"))
+                        .disabled(messageSendBusy)
                     } else {
                         Menu {
                             Button(AppLanguage.text("拍照"), systemImage: "camera", action: openCamera)
@@ -2942,7 +2954,7 @@ struct Conversation: View {
                             Image(systemName: "plus.circle").font(.title2).frame(width: 44, height: 44)
                         }
                         .accessibilityLabel(AppLanguage.text("添加附件"))
-                        .disabled(model.sending || loadingMedia || startingRecorder || openingCamera)
+                        .disabled(messageSendBusy || startingRecorder || openingCamera)
 
                         HStack(alignment: .bottom, spacing: 0) {
                             TextField(AppLanguage.text("输入消息"), text: $draft, axis: .vertical)
@@ -2969,7 +2981,7 @@ struct Conversation: View {
                                     .contentShape(Rectangle())
                             }
                             .accessibilityLabel(AppLanguage.text("录制语音"))
-                            .disabled(model.sending || loadingMedia || startingRecorder ||
+                            .disabled(messageSendBusy || startingRecorder ||
                                       pendingMedia != nil || model.voice.phase.active)
                         }
                         .background(Color(uiColor: .secondarySystemBackground),
@@ -2980,13 +2992,9 @@ struct Conversation: View {
                                 .allowsHitTesting(false)
                         }
 
-                        Button(action: send) {
-                            Image(systemName: "arrow.up.circle.fill")
-                                .font(.system(size: 30))
-                                .frame(width: 44, height: 44)
-                        }
-                        .accessibilityLabel(AppLanguage.text("发送"))
-                        .disabled(model.sending || loadingMedia || startingRecorder || pendingKeyboardSend != nil ||
+                        Button(action: send) { sendButtonLabel }
+                        .accessibilityLabel(AppLanguage.text(messageSendBusy ? "发送中" : "发送"))
+                        .disabled(messageSendBusy || startingRecorder ||
                                   (composerFocus != .draft && pendingMedia == nil &&
                                    draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
                     }
@@ -3206,7 +3214,10 @@ struct Conversation: View {
     }
 
     private func sendLibraryMedia(_ items: [LibraryMediaSelection]) {
-        guard !loadingMedia else { return }
+        guard !messageSendBusy else {
+            model.error = MQTTChatError.sendInProgress.localizedDescription
+            return
+        }
         loadingMedia = true
         Task {
             defer {
@@ -3243,16 +3254,21 @@ struct Conversation: View {
     }
 
     private func finishRecording() {
-        guard let url = recorder.stop() else { return }
+        guard !messageSendBusy, let url = recorder.stop() else { return }
         defer { try? FileManager.default.removeItem(at: url) }
         do {
             let media = try DraftMedia.read(url, kind: .voice, name: AppLanguage.text("语音消息.m4a"))
             let quote = draftQuote
+            submittingDraft = true
             Task {
-                _ = await model.send(to: recipient, text: "", media: media, quote: quote) {
+                defer { submittingDraft = false }
+                var queued = false
+                await model.send(to: recipient, text: "", media: media, quote: quote) {
+                    queued = true
                     if draftQuote == quote { draftQuote = nil }
                     returnToLatestMessage()
                 }
+                if !queued { pendingMedia = media }
             }
         } catch { model.error = error.localizedDescription }
     }
@@ -3327,8 +3343,20 @@ struct Conversation: View {
         }
     }
 
+    private var messageSendBusy: Bool {
+        model.sending || loadingMedia || submittingDraft || pendingKeyboardSend != nil
+    }
+
+    private var sendButtonLabel: some View {
+        Group {
+            if messageSendBusy { ProgressView() }
+            else { Image(systemName: "arrow.up.circle.fill").font(.system(size: 30)) }
+        }
+        .frame(width: 44, height: 44)
+    }
+
     private func send() {
-        guard pendingKeyboardSend == nil else { return }
+        guard !messageSendBusy else { return }
         model.stopComposing()
         if composerFocus == .draft {
             // Hand off to another text input so UIKit can end editing without leaving the keyboard.
@@ -3351,8 +3379,10 @@ struct Conversation: View {
         let body = originalDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         let media = pendingMedia
         let quote = draftQuote
-        guard model.storageAccountKey != nil, !model.sending, media != nil || !body.isEmpty else { return }
+        guard model.storageAccountKey != nil, !messageSendBusy, media != nil || !body.isEmpty else { return }
+        submittingDraft = true
         Task {
+            defer { submittingDraft = false }
             await model.send(to: recipient, text: body, media: media, quote: quote) {
                 if media != nil { pendingMedia = nil }
                 if draft == originalDraft { draft = "" }

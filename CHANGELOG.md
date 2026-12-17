@@ -1,5 +1,9 @@
 # 更新日志
 
+## 1.1.110 · 2026-12-17
+
+- Prevent concurrent outgoing chat messages across the app and share extension. Keep the send button busy until MQTT acknowledges the message or sending fails.
+
 ## 1.1.109 · 2026-12-17
 
 - Include orientation-correct image dimensions in MQTT attachments and reserve their display space before download.
