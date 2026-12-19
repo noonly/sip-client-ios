@@ -602,7 +602,8 @@ final class PhoneModel: ObservableObject {
         let sentAt = Date(timeIntervalSince1970: Double(event.brokerTimeMilliseconds ?? 0) / 1_000)
         let data = Data(event.payload.utf8)
         let payload = try? JSONDecoder().decode(MQTTMessage.self, from: data)
-        if payload?.type == .call {
+        if event.isCallSignal != (payload?.type == .call) { return true }
+        if event.isCallSignal {
             if let signal = try? JSONDecoder().decode(VoiceSignal.self, from: data) {
                 voice.receive(event, signal: signal, on: transport)
             }

@@ -1,5 +1,9 @@
 # 更新日志
 
+## 1.1.115 · 2026-12-19
+
+- Move MQTT call signaling from `chat/` to `call/`. Chat messages and call history stay on `chat/`.
+
 ## 1.1.114 · 2026-12-19
 
 - Refresh the push badge on foreground entry and when unread counts reach zero, bypassing the device registration cache.

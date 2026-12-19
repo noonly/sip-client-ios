@@ -157,6 +157,7 @@ final class MQTTChat {
         let id: UUID
         let payload: String
         let isReceipt: Bool
+        let isCallSignal: Bool
         let brokerTimeMilliseconds: Int64?
     }
 
@@ -227,9 +228,11 @@ final class MQTTChat {
             if let cursor {
                 self.cursor = cursor
                 let chat = "chat/\(account.user)/+/+"
+                let call = "call/\(account.user)/+/+"
                 let ack = "ack/\(account.user)/+/+"
                 let grants = try await subscribe([chat + "/+", ack + "/+", "$cursor",
-                                                  "typing/\(account.user)/+", "$token/result"], id: 1)
+                                                  "typing/\(account.user)/+", "$token/result",
+                                                  call, call + "/+"], id: 1)
                 guard grants[2] == 0, grants[4] == 0 else { throw MQTTChatError.rejected }
                 supportsTyping = grants[3] == 0
                 let legacy = zip([chat, ack], grants.prefix(2)).compactMap { topic, grant in
@@ -275,7 +278,7 @@ final class MQTTChat {
             throw MQTTChatError.unavailable
         }
         let id = UUID().uuidString.lowercased()
-        var body = Self.field("chat/\(recipient)/\(account.user)/\(id)")
+        var body = Self.field("call/\(recipient)/\(account.user)/\(id)")
         body.append(payload)
         try await send(0x30, body)
     }
@@ -283,7 +286,7 @@ final class MQTTChat {
     func enqueueCall(to recipient: String, payload: Data) {
         guard started, !closed, Self.validTopicUser(recipient), payload.count <= 15_500 else { return }
         let id = UUID().uuidString.lowercased()
-        var body = Self.field("chat/\(recipient)/\(account.user)/\(id)")
+        var body = Self.field("call/\(recipient)/\(account.user)/\(id)")
         body.append(payload)
         connection.send(content: Self.frame(0x30, body), completion: .contentProcessed { _ in })
     }
@@ -461,7 +464,8 @@ final class MQTTChat {
                 onTyping?(String(parts[2]), value == 0x31)
                 return
             }
-            guard parts.count == 4 || parts.count == 5, parts[0] == "chat" || parts[0] == "ack", parts[1] == account.user,
+            guard parts.count == 4 || parts.count == 5, parts[0] == "chat" || parts[0] == "ack" || parts[0] == "call",
+                  parts[1] == account.user,
                   Self.validTopicUser(String(parts[2])), let id = UUID(uuidString: String(parts[3])),
                   let text = String(data: payload, encoding: .utf8) else {
                 throw MQTTChatError.invalidPacket
@@ -476,7 +480,7 @@ final class MQTTChat {
                 if value > 0 { brokerTimeMilliseconds = value }
             }
             if let onEvent, !onEvent(Event(sender: String(parts[2]), id: id, payload: text,
-                                           isReceipt: parts[0] == "ack",
+                                           isReceipt: parts[0] == "ack", isCallSignal: parts[0] == "call",
                                            brokerTimeMilliseconds: brokerTimeMilliseconds)) {
                 throw MQTTChatError.unavailable
             }
