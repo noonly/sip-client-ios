@@ -87,10 +87,12 @@ struct ExtensionApp: App {
             }
             .onReceive(model.voice.$unreadMissedCalls) { unreadMissedCalls = $0 }
             .task(id: launching ? nil : badge) {
-                if !launching { await badge.apply() }
+                if !launching { await badge.apply { model.voice.logActivity($0) } }
             }
-            .onChange(of: badge) { _, update in
-                if update.isActive { Task { await model.publishMessageDevice() } }
+            .onChange(of: badge.count) { _, count in
+                if badge.isActive {
+                    Task { await model.publishMessageDevice(force: count == 0) }
+                }
             }
             .onChange(of: model.signedIn) { _, signedIn in
                 if !signedIn { tab = .messages }
@@ -170,14 +172,24 @@ private struct IconBadgeUpdate: Equatable {
     let count: Int
     let isActive: Bool
 
-    func apply() async {
+    @MainActor func apply(log: (String) -> Void) async {
         let center = UNUserNotificationCenter.current()
         if count > 0 && isActive, await center.notificationSettings().authorizationStatus == .notDetermined {
             guard !Task.isCancelled else { return }
             _ = try? await center.requestAuthorization(options: [.alert, .sound, .badge])
         }
         guard !Task.isCancelled else { return }
-        try? await center.setBadgeCount(count)
+        for attempt in 1...3 {
+            do {
+                try await center.setBadgeCount(count)
+                log("BADGE local count=\(count) active=\(isActive)")
+                return
+            } catch {
+                log("BADGE local failed count=\(count) attempt=\(attempt) code=\((error as NSError).code)")
+                guard attempt < 3, !Task.isCancelled else { return }
+                do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
+            }
+        }
     }
 }
 
@@ -208,6 +220,7 @@ final class PhoneModel: ObservableObject {
     private var publishedMessageDevice: (account: String, token: String, muted: String, sound: String, badge: Int, date: Date)?
     private var updatingMessageDevice = false
     private var retryMessageDevice = false
+    private var badgeRetry: Task<Void, Never>?
     private var attemptedMessageNotificationAuthorization = false
     private var lastMessageNotificationSettings: String?
     private var loggingOut = false
@@ -342,15 +355,18 @@ final class PhoneModel: ObservableObject {
         }
         let enabled = [.authorized, .provisional, .ephemeral].contains(settings.authorizationStatus)
         if enabled { UIApplication.shared.registerForRemoteNotifications() }
-        await publishMessageDevice(remove: !enabled)
+        await publishMessageDevice(remove: !enabled, force: true)
         #endif
     }
 
-    func publishMessageDevice(remove: Bool = false) async {
+    func publishMessageDevice(remove: Bool = false, force: Bool = false, attempt: Int = 0) async {
         if !remove { await switchPushCleanup?.value }
         guard let account, AccountSession.supports(account), let token = messagePushToken,
               let environment = Bundle.main.object(forInfoDictionaryKey: "VoIPPushEnvironment") as? String,
-              ["sandbox", "production"].contains(environment) else { return }
+              ["sandbox", "production"].contains(environment) else {
+            voice.logActivity("BADGE sync skipped missing account, token or environment")
+            return
+        }
         if remove {
             while updatingMessageDevice && !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(50))
@@ -370,15 +386,21 @@ final class PhoneModel: ObservableObject {
         let muted = NotificationPreferences.mutedSenders(account: account)
         let sound = NotificationPreferences.remoteMessageSound
         let badge = min(unreadMessageCount + voice.unreadMissedCalls, 9999)
-        if !remove, let sent = publishedMessageDevice, sent.account == account.identity,
+        if !remove, !force, let sent = publishedMessageDevice, sent.account == account.identity,
            sent.token == token, sent.muted == muted, sent.sound == sound, sent.badge == badge,
-           Date.now.timeIntervalSince(sent.date) < 3600 { return }
+           Date.now.timeIntervalSince(sent.date) < 3600 {
+            voice.logActivity("BADGE sync skipped cache count=\(badge)")
+            return
+        }
+        badgeRetry?.cancel()
+        badgeRetry = nil
         updatingMessageDevice = true
         defer {
             updatingMessageDevice = false
             if retryMessageDevice, !loggingOut {
                 retryMessageDevice = false
-                Task { await publishMessageDevice() }
+                // A forced refresh may have arrived during the previous request.
+                Task { await publishMessageDevice(force: true) }
             }
         }
         do {
@@ -386,9 +408,21 @@ final class PhoneModel: ObservableObject {
                                                      remove: remove, mutedSenders: muted, sound: sound, badge: badge)
             guard self.account?.identity == account.identity else { return }
             publishedMessageDevice = remove ? nil : (account.identity, token, muted, sound, badge, .now)
+            voice.logActivity("BADGE synced count=\(badge) forced=\(force) remove=\(remove)")
             voice.logActivity("PUSH message device=\(remove ? "removed" : "registered")")
         } catch {
-            voice.logActivity("PUSH message device update failed")
+            guard self.account?.identity == account.identity else { return }
+            publishedMessageDevice = nil
+            voice.logActivity("BADGE sync failed count=\(badge) attempt=\(attempt + 1) remove=\(remove)")
+            guard !remove, !loggingOut, !retryMessageDevice, attempt < 3 else { return }
+            let delay = [2, 5, 15][attempt]
+            badgeRetry = Task { [weak self] in
+                do { try await Task.sleep(for: .seconds(delay)) } catch { return }
+                guard let self, !Task.isCancelled, self.account?.identity == account.identity,
+                      self.messagePushToken == token, !self.loggingOut else { return }
+                self.badgeRetry = nil
+                await self.publishMessageDevice(force: true, attempt: attempt + 1)
+            }
         }
     }
 
@@ -1295,6 +1329,8 @@ final class PhoneModel: ObservableObject {
     private func detachLocalAccount(removeShareCredentials: Bool) {
         RememberedSIPLogin.clear()
         ShareInbox.clearSession(removeCredentials: removeShareCredentials)
+        badgeRetry?.cancel()
+        badgeRetry = nil
         retryMessageDevice = false
         publishedMessageDevice = nil
         messagePushDestination = nil

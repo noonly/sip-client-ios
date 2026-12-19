@@ -1,5 +1,10 @@
 # 更新日志
 
+## 1.1.114 · 2026-12-19
+
+- Refresh the push badge on foreground entry and when unread counts reach zero, bypassing the device registration cache.
+- Retry failed icon writes and push badge updates, and record badge counts and sync outcomes in diagnostics.
+
 ## 1.1.113 · 2026-12-18
 
 - Never replace an uploadable original with larger compressed bytes, including high-resolution HEIC photos.
