@@ -1,5 +1,9 @@
 # 更新日志
 
+## 1.1.119 · 2026-12-20
+
+- Send the visible chat draft immediately without dismissing the keyboard or waiting for dictation. Clear the unchanged input in place after local queueing.
+
 ## 1.1.118 · 2026-12-20
 
 - End keyboard editing on Send so iOS can finish dictation. Wait for the draft to settle and restore focus after keyboard dismissal, with a bounded wait if no dismissal event arrives.

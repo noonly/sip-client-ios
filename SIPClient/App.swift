@@ -2730,6 +2730,30 @@ struct DraftMedia {
     }
 }
 
+@MainActor
+private final class ComposerSnapshot: NSObject {
+    weak var editor: (any UITextInput)?
+    var text: String?
+
+    func clearIfUnchanged() {
+        guard let editor, let text,
+              let range = editor.textRange(from: editor.beginningOfDocument, to: editor.endOfDocument),
+              editor.text(in: range) == text else { return }
+        // End the current edit in place without resigning the keyboard responder.
+        editor.replace(range, withText: "")
+    }
+}
+
+private extension UIResponder {
+    @objc func captureChatDraft(_ snapshot: ComposerSnapshot) {
+        guard isFirstResponder, let editor = self as? any UITextInput else { return }
+        editor.unmarkText()
+        guard let range = editor.textRange(from: editor.beginningOfDocument, to: editor.endOfDocument) else { return }
+        snapshot.editor = editor
+        snapshot.text = editor.text(in: range)
+    }
+}
+
 struct Conversation: View {
     @ObservedObject var model: PhoneModel
     let recipient: String
@@ -2743,8 +2767,6 @@ struct Conversation: View {
     @State private var draft = ""
     @State private var conversationWidth: CGFloat = 0
     @FocusState private var composerFocused: Bool
-    @State private var keyboardHiddenForSend = false
-    @State private var pendingKeyboardSend: UUID?
     @State private var submittingDraft = false
     @State private var scrollRequest: ConversationScrollRequest?
     @State private var historyBoundary: ChatHistoryStore.Cursor?
@@ -2909,13 +2931,6 @@ struct Conversation: View {
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidShowNotification)) { _ in
             if composerFocused { returnToLatestMessage() }
         }
-        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidHideNotification)) { _ in
-            if pendingKeyboardSend != nil { keyboardHiddenForSend = true }
-        }
-        .task(id: pendingKeyboardSend) {
-            guard let request = pendingKeyboardSend else { return }
-            await finishKeyboardSend(request)
-        }
         .quickLookPreview($attachmentPreview)
         .fullScreenCover(item: $gallery) { selection in
             ChatImageGallery(model: model, selection: selection,
@@ -3006,8 +3021,8 @@ struct Conversation: View {
                         .padding(.horizontal, 8)
                         .frame(height: 44)
                         Button(action: finishRecording) { sendButtonLabel }
-                        .accessibilityLabel(AppLanguage.text(messageSendBusy ? "发送中" : "发送"))
-                        .disabled(messageSendBusy)
+                        .accessibilityLabel(AppLanguage.text(submittingDraft ? "发送中" : "发送"))
+                        .disabled(submittingDraft)
                     } else {
                         Menu {
                             Button(AppLanguage.text("拍照"), systemImage: "camera", action: openCamera)
@@ -3023,7 +3038,7 @@ struct Conversation: View {
                             Image(systemName: "plus.circle").font(.title2).frame(width: 44, height: 44)
                         }
                         .accessibilityLabel(AppLanguage.text("添加附件"))
-                        .disabled(messageSendBusy || loadingMedia || startingRecorder || openingCamera)
+                        .disabled(submittingDraft || loadingMedia || startingRecorder || openingCamera)
 
                         HStack(alignment: .bottom, spacing: 0) {
                             TextField(AppLanguage.text("输入消息"), text: $draft, axis: .vertical)
@@ -3033,7 +3048,6 @@ struct Conversation: View {
                                 .padding(.leading, 14)
                                 .padding(.vertical, 12)
                                 .frame(maxWidth: .infinity, minHeight: 48)
-                                .allowsHitTesting(pendingKeyboardSend == nil)
 
                             Button(action: beginRecording) {
                                 Image(systemName: "mic")
@@ -3042,7 +3056,7 @@ struct Conversation: View {
                                     .contentShape(Rectangle())
                             }
                             .accessibilityLabel(AppLanguage.text("录制语音"))
-                            .disabled(messageSendBusy || startingRecorder ||
+                            .disabled(submittingDraft || startingRecorder ||
                                       pendingMedia != nil || model.voice.phase.active)
                         }
                         .background(Color(uiColor: .secondarySystemBackground),
@@ -3054,8 +3068,8 @@ struct Conversation: View {
                         }
 
                         Button(action: send) { sendButtonLabel }
-                        .accessibilityLabel(AppLanguage.text(messageSendBusy ? "发送中" : "发送"))
-                        .disabled(messageSendBusy || startingRecorder ||
+                        .accessibilityLabel(AppLanguage.text(submittingDraft ? "发送中" : "发送"))
+                        .disabled(submittingDraft || startingRecorder ||
                                   (!composerFocused && pendingMedia == nil &&
                                    draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
                     }
@@ -3224,7 +3238,6 @@ struct Conversation: View {
             else { model.hideConversation(recipient) }
         }
         .onDisappear {
-            pendingKeyboardSend = nil
             voicePlayback.stop()
             model.hideConversation(recipient)
             recordingTask?.cancel()
@@ -3254,7 +3267,7 @@ struct Conversation: View {
     }
 
     private func openCamera() {
-        guard !openingCamera, !messageSendBusy, !loadingMedia else { return }
+        guard !openingCamera, !submittingDraft, !loadingMedia else { return }
         guard UIImagePickerController.isSourceTypeAvailable(.camera) else {
             model.error = AppLanguage.text("无法使用相机。")
             return
@@ -3318,7 +3331,7 @@ struct Conversation: View {
     }
 
     private func finishRecording() {
-        guard !messageSendBusy, let url = recorder.stop() else { return }
+        guard !submittingDraft, let url = recorder.stop() else { return }
         defer { try? FileManager.default.removeItem(at: url) }
         do {
             let media = try DraftMedia.read(url, kind: .voice, name: AppLanguage.text("语音消息.m4a"))
@@ -3410,61 +3423,29 @@ struct Conversation: View {
         }
     }
 
-    private var messageSendBusy: Bool {
-        submittingDraft || pendingKeyboardSend != nil
-    }
-
     private var sendButtonLabel: some View {
         Group {
-            if messageSendBusy { ProgressView() }
+            if submittingDraft { ProgressView() }
             else { Image(systemName: "arrow.up.circle.fill").font(.system(size: 30)) }
         }
         .frame(width: 44, height: 44)
     }
 
     private func send() {
-        guard !messageSendBusy else { return }
+        guard !submittingDraft else { return }
         model.stopComposing()
-        guard composerFocused else {
-            sendCurrentDraft()
-            return
+        // UIKit may already display dictated text that SwiftUI hasn't bound yet.
+        let snapshot = ComposerSnapshot()
+        if composerFocused {
+            UIApplication.shared.sendAction(#selector(UIResponder.captureChatDraft(_:)),
+                                            to: nil, from: snapshot, for: nil)
         }
-        // Moving between two text inputs can leave the keyboard dictation session alive.
-        keyboardHiddenForSend = false
-        pendingKeyboardSend = UUID()
-        composerFocused = false
-        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder),
-                                        to: nil, from: nil, for: nil)
-    }
-
-    private func finishKeyboardSend(_ request: UUID) async {
-        let start = ContinuousClock.now
-        var lastChange = start
-        var previousDraft = draft
-        // Hardware keyboards may never post keyboardDidHide. Bound the wait in both cases.
-        while true {
-            do { try await Task.sleep(for: .milliseconds(40)) } catch { return }
-            guard !Task.isCancelled, pendingKeyboardSend == request else { return }
-            let now = ContinuousClock.now
-            if previousDraft != draft {
-                previousDraft = draft
-                lastChange = now
-            }
-            let dismissed = keyboardHiddenForSend || now >= start + .milliseconds(500)
-            if dismissed && now >= lastChange + .milliseconds(160) { break }
-            if now >= start + .seconds(1) { break }
-        }
-        pendingKeyboardSend = nil
-        sendCurrentDraft()
-        if scenePhase == .active && keyboardHiddenForSend { composerFocused = true }
-    }
-
-    private func sendCurrentDraft() {
-        let originalDraft = draft
+        let originalDraft = snapshot.text ?? draft
+        if draft != originalDraft { draft = originalDraft }
         let body = originalDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         let media = pendingMedia
         let quote = draftQuote
-        guard model.storageAccountKey != nil, !messageSendBusy, media != nil || !body.isEmpty else { return }
+        guard model.storageAccountKey != nil, media != nil || !body.isEmpty else { return }
         submittingDraft = true
         Task {
             var queued = false
@@ -3472,7 +3453,10 @@ struct Conversation: View {
                 queued = true
                 submittingDraft = false
                 if media != nil { pendingMedia = nil }
-                if draft == originalDraft { draft = "" }
+                if draft == originalDraft {
+                    snapshot.clearIfUnchanged()
+                    draft = ""
+                }
                 if draftQuote == quote { draftQuote = nil }
                 returnToLatestMessage()
             }
