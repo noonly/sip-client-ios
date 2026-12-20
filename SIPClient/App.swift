@@ -1,6 +1,7 @@
 import AVFoundation
 import AVKit
 import ImageIO
+import Intents
 import Photos
 import PhotosUI
 import PushKit
@@ -65,6 +66,8 @@ struct ExtensionApp: App {
                     model.publishPhotoShareSession()
                 }
             }
+            .onContinueUserActivity("INStartCallIntent", perform: model.continueSystemCall)
+            .onContinueUserActivity("INStartAudioCallIntent", perform: model.continueSystemCall)
             .onReceive(messagePush.$token) { token in
                 model.messagePushToken = token
                 if token != nil { Task { await model.publishMessageDevice() } }
@@ -507,11 +510,56 @@ final class PhoneModel: NSObject, ObservableObject {
         }
     }
 
+    private var pendingRedial: (key: String, peer: String, deadline: ContinuousClock.Instant)?
+    private var redialTimeout: Task<Void, Never>?
+
+    fileprivate func continueSystemCall(_ activity: NSUserActivity) {
+        let contacts: [INPerson]?
+        switch activity.interaction?.intent {
+        case let intent as INStartCallIntent:
+            guard intent.callCapability != .videoCall else { return }
+            contacts = intent.contacts?.isEmpty == false ? intent.contacts : intent.callRecordToCallBack?.participants
+        case let intent as INStartAudioCallIntent:
+            contacts = intent.contacts
+        default: return
+        }
+        guard let contacts, contacts.count == 1, let peer = contacts.first?.personHandle?.value,
+              let account = storageAccount, VoiceCall.canDial(peer), peer != account.user,
+              voice.phase == .idle, !loggingOut, !managingAccounts, pendingRedial == nil else { return }
+        pendingRedial = (account.storageKey, peer, .now.advanced(by: .seconds(15)))
+        redialTimeout = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(15)) } catch { return }
+            guard let self, let request = self.pendingRedial else { return }
+            self.cancelRedial()
+            if self.storageAccountKey == request.key && self.voice.phase == .idle {
+                self.error = MQTTChatError.unavailable.localizedDescription
+            }
+        }
+        startMQTT()
+        resumeRedial()
+    }
+
+    private func cancelRedial() {
+        pendingRedial = nil
+        redialTimeout?.cancel()
+        redialTimeout = nil
+    }
+
+    private func resumeRedial() {
+        guard let request = pendingRedial else { return }
+        guard request.key == storageAccountKey, request.deadline > .now,
+              !loggingOut, !managingAccounts, voice.phase == .idle else { cancelRedial(); return }
+        guard !messagesPaused, account != nil, mqtt?.liveSince != nil else { return }
+        cancelRedial()
+        voice.dial(request.peer)
+    }
+
     func setRegistrationPaused(_ paused: Bool) {
         if messagesPaused && !paused { Task { await EdgeRouting.shared.foreground() } }
         messagesPaused = paused
         voice.logActivity("APP active=\(!paused)")
         if paused {
+            cancelRedial()
             if voice.phase == .connected || voice.needsCallTransport {
                 stopComposing()
                 clearTypingIndicator()
@@ -521,6 +569,7 @@ final class PhoneModel: NSObject, ObservableObject {
             }
         } else {
             startMQTT()
+            resumeRedial()
             syncVoIP()
         }
     }
@@ -962,6 +1011,7 @@ final class PhoneModel: NSObject, ObservableObject {
                     UserDefaults.standard.set(String(cursor), forKey: cursorKey)
                     if transport?.liveSince != nil {
                         self.voice.logActivity("MQTT caughtUp")
+                        self.resumeRedial()
                         self.clearReadNotifications()
                     }
                 }
@@ -987,6 +1037,7 @@ final class PhoneModel: NSObject, ObservableObject {
                         }
                     }
                     earlySignals.removeAll()
+                    self.resumeRedial()
                     self.flushReceipts()
                     await self.flushCallLogs()
                     delay = 1
@@ -1325,6 +1376,7 @@ final class PhoneModel: NSObject, ObservableObject {
     }
 
     fileprivate func switchAccount(to target: RememberedSIPLogin) async {
+        cancelRedial()
         guard canManageAccounts else { return }
         guard SavedSIPPassword.load(for: target.credentialKey) != nil else {
             error = AppLanguage.text("找不到已保存的密码，请重新登录。")
@@ -1431,6 +1483,7 @@ final class PhoneModel: NSObject, ObservableObject {
     }
 
     func logout() async {
+        cancelRedial()
         guard signedIn, !sending, !connecting else { return }
         loggingOut = true
         defer { loggingOut = false }
@@ -1985,7 +2038,7 @@ private struct Dashboard: View {
 
     private func dialContact(_ number: String) {
         guard model.voice.phase == .idle, VoiceCall.canDial(number) else { return }
-        Task { await model.voice.dial(number) }
+        model.voice.dial(number)
     }
 
     private func openConversation(_ number: String) {
@@ -2380,7 +2433,7 @@ private struct PhonePage: View {
 
     private func dial(_ number: String) {
         guard voiceCall.phase == .idle, VoiceCall.canDial(number) else { return }
-        Task { await voiceCall.dial(number) }
+        voiceCall.dial(number)
     }
 }
 
@@ -2621,7 +2674,7 @@ private struct DialPad: View {
 
     private func call() {
         let destination = number
-        Task { await voiceCall.dial(destination) }
+        voiceCall.dial(destination)
     }
 }
 
