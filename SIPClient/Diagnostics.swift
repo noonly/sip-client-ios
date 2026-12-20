@@ -206,15 +206,16 @@ final class AccountSession {
     private var mqttCache: (key: String, ticket: MQTTChatTicket, expiry: ContinuousClock.Instant)?
     private var generation = UUID()
     private var pendingToken: Task<String, Error>?
-    private var uploadingImage = false
+    static let imageUploadLimit = 3
+    private var activeImageUploads = 0
     private var imageWaiters: [(UUID, CheckedContinuation<Void, Error>)] = []
 
     // Acquire before requesting a token so time in the queue cannot age it.
     // Other requests, including text messages and calls, do not use this gate.
     func beginImageUpload() async throws {
         try Task.checkCancellation()
-        if !uploadingImage {
-            uploadingImage = true
+        if activeImageUploads < Self.imageUploadLimit {
+            activeImageUploads += 1
             return
         }
         let id = UUID()
@@ -231,7 +232,8 @@ final class AccountSession {
     }
 
     func finishImageUpload() {
-        if imageWaiters.isEmpty { uploadingImage = false }
+        // Transfer the slot directly to the oldest queued image.
+        if imageWaiters.isEmpty { activeImageUploads -= 1 }
         else { imageWaiters.removeFirst().1.resume() }
     }
 

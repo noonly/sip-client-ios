@@ -213,12 +213,13 @@ actor EdgeRouting {
     private var generation = UUID()
     private var measurement: Task<Void, Never>?
     private var observedPath = false
+    private var mainlandHosts = Set<String>()
     private var refreshAfter = Date.distantPast
     private var routes = [String: [String]]()
     private var sessions = [String: EdgeSession]()
     private var report: (@Sendable (String) -> Void)?
     private var cache: UserDefaults { UserDefaults(suiteName: ShareInbox.group) ?? .standard }
-    private var key: String { "https.edge.v1." + network }
+    private var key: String { "https.edge.cn.v2." + network }
     private struct Snapshot: Codable {
         let date: Date
         let routes: [String: [String]]
@@ -239,28 +240,23 @@ actor EdgeRouting {
     func foreground() {
         guard started else { start(); return }
         // VPN apps may switch exits without changing the Wi-Fi interface or proxy port.
-        if proxied || upstreams != Self.currentUpstreams() { changed(monitor.currentPath) }
+        if proxied || !mainlandHosts.isEmpty || upstreams != Self.currentUpstreams() { changed(monitor.currentPath) }
         else { refresh() }
     }
 
     private func changed(_ path: NWPath) {
-        let initial = !observedPath
         observedPath = true
         generation = UUID()
         measurement?.cancel()
         measurement = nil
         sessions.removeAll()
         routes.removeAll()
+        mainlandHosts.removeAll()
         refreshAfter = .distantPast
         network = ""
         upstreams = Self.currentUpstreams()
         guard path.status == .satisfied, !path.isConstrained else { return }
         network = path.usesInterfaceType(.wifi) ? "wifi" : path.usesInterfaceType(.cellular) ? "cell" : "other"
-        if !proxied, let data = cache.data(forKey: key), let snapshot = try? JSONDecoder().decode(Snapshot.self, from: data),
-           (0..<21600).contains(Date.now.timeIntervalSince(snapshot.date)) {
-            routes = snapshot.routes
-            if initial { refreshAfter = snapshot.date.addingTimeInterval(21600) }
-        }
         refresh()
     }
 
@@ -307,15 +303,28 @@ actor EdgeRouting {
         guard !network.isEmpty, measurement == nil, Date.now >= refreshAfter else { return }
         let epoch = generation
         let paths = upstreams
-        let order = proxied ? ["attach.amazonberry.win", "auth.amazonberry.win", "logs.amazonberry.win"] : Self.hosts
+        // Never use a previous network's decision while the system route is checked.
+        mainlandHosts.removeAll()
+        routes.removeAll()
+        sessions.removeAll()
         measurement = Task.detached(priority: .utility) {
-            // Coalesce the monitor and foreground callbacks during VPN transitions.
-            if paths.values.contains(where: { $0 != .direct }) {
-                do { try await Task.sleep(for: .milliseconds(300)) } catch { return }
-            }
-            for host in order {
-                guard await self.generation == epoch else { return }
-                guard let path = paths[host], path != .unsupported else { continue }
+            do { try await Task.sleep(for: .milliseconds(300)) } catch { return }
+            let first = "attach.amazonberry.win"
+            for host in [first] + Self.hosts.filter({ $0 != first }) {
+                guard !Task.isCancelled, await self.generation == epoch else { return }
+                let path = paths[host] ?? .unsupported
+                let region = path == .unsupported ? nil : await Self.systemRegion(host)
+                guard !Task.isCancelled, await self.generation == epoch else { return }
+                guard region == "CN" else {
+                    // Outside mainland China a single system request suffices. Do not
+                    // resolve candidates, open local tunnels, or read cached rankings.
+                    if host == first {
+                        await self.useSystem(epoch, known: region != nil)
+                        return
+                    }
+                    continue
+                }
+                if await self.restoreMainlandRoute(host, epoch: epoch) { continue }
                 let start = Date()
                 // Resolve through the system only for direct routes. For explicit proxies
                 // use known service IPs, avoiding local DNS leaks and synthetic VPN answers.
@@ -323,10 +332,9 @@ actor EdgeRouting {
                 guard await self.generation == epoch else { return }
                 let ms = Self.ms(start, Date())
                 var candidates = dns + Self.seeds.filter { !dns.contains($0) }
-                async let baseline = Self.systemRegion(host, path)
-                var results = [(String, Int, String)]()
+                var scores = [(String, Int)]()
                 candidates = Array(candidates.prefix(20))
-                await withTaskGroup(of: (String, Int, String)?.self) { group in
+                await withTaskGroup(of: (String, Int)?.self) { group in
                     var next = candidates.makeIterator()
                     func add() {
                         if !Task.isCancelled, let address = next.next() {
@@ -335,17 +343,34 @@ actor EdgeRouting {
                     }
                     for _ in 0..<4 { add() }
                     for await result in group {
-                        if let result { results.append(result) }
+                        if let result { scores.append(result) }
                         add()
                     }
                 }
-                let region = await baseline
-                let scores = results.compactMap { $0.2 == region ? ($0.0, $0.1) : nil }
                 guard await self.generation == epoch else { return }
                 await self.rank(host, scores: scores, dns: ms, epoch: epoch, region: region)
             }
             await self.save(epoch)
         }
+    }
+
+    private func useSystem(_ epoch: UUID, known: Bool) {
+        guard generation == epoch else { return }
+        measurement = nil
+        refreshAfter = Date.now.addingTimeInterval(known ? 21600 : 120)
+    }
+
+    private func restoreMainlandRoute(_ host: String, epoch: UUID) -> Bool {
+        guard generation == epoch, EdgeUpstream.current(host) == upstreams[host] else { return true }
+        mainlandHosts.insert(host)
+        guard !proxied, let data = cache.data(forKey: key),
+              let snapshot = try? JSONDecoder().decode(Snapshot.self, from: data),
+              (0..<21600).contains(Date.now.timeIntervalSince(snapshot.date)),
+              let saved = snapshot.routes[host], !saved.isEmpty, saved.count <= 3,
+              saved.allSatisfy(Self.eligible) else { return false }
+        routes[host] = saved
+        refreshAfter = snapshot.date.addingTimeInterval(21600)
+        return true
     }
 
     private static func ms(_ start: Date?, _ end: Date?) -> Int {
@@ -368,8 +393,7 @@ actor EdgeRouting {
         return String(line.suffix(2))
     }
 
-    private static func systemRegion(_ host: String, _ path: EdgeUpstream) async -> String? {
-        guard path != .direct else { return "" }
+    private static func systemRegion(_ host: String) async -> String? {
         let config = URLSessionConfiguration.ephemeral
         config.urlCache = nil
         config.timeoutIntervalForResource = 12
@@ -378,28 +402,21 @@ actor EdgeRouting {
         return try? await trace(host, session: session, requireTunnel: false)
     }
 
-    private static func probe(_ host: String, _ address: String, _ path: EdgeUpstream) async -> (String, Int, String)? {
+    private static func probe(_ host: String, _ address: String, _ path: EdgeUpstream) async -> (String, Int)? {
         do {
             let edge = try await EdgeSession(host: host, address: address, upstream: path, probe: true)
             defer { withExtendedLifetime(edge) {} }
             let start = Date()
-            if path != .direct {
-                guard let region = try await trace(host, session: edge.session, requireTunnel: true) else { return nil }
-                return (address, ms(start, Date()), region)
-            }
-            var request = URLRequest(url: URL(string: "https://\(host)/")!, timeoutInterval: 2)
-            request.httpMethod = "HEAD"
-            let delegate = EdgeMetrics()
-            let (_, result) = try await edge.session.data(for: request, delegate: delegate)
-            guard let response = result as? HTTPURLResponse, [200, 404].contains(response.statusCode),
-                  response.value(forHTTPHeaderField: "CF-Ray") != nil,
-                  delegate.metrics.last?.isProxyConnection == true else { return nil }
-            return (address, ms(start, Date()), "")
+            // The IP is only the TCP destination. URLSession negotiates TLS using
+            // the original URL hostname for both SNI and default trust evaluation.
+            guard try await trace(host, session: edge.session, requireTunnel: true) == "CN" else { return nil }
+            return (address, ms(start, Date()))
         } catch { return nil }
     }
 
     private func rank(_ host: String, scores: [(String, Int)], dns: Int, epoch: UUID, region: String?) {
-        guard generation == epoch else { return }
+        guard generation == epoch, mainlandHosts.contains(host), region == "CN",
+              EdgeUpstream.current(host) == upstreams[host] else { return }
         if upstreams[host] != .direct {
             // Local diagnostic only. Do not persist IPs, proxy settings or the trace body.
             report?("EDGE proxy \(host.prefix(while: { $0 != "." })) region=\(region ?? "unknown") matched=\(scores.count)")
@@ -416,6 +433,7 @@ actor EdgeRouting {
         guard generation == epoch else { return }
         measurement = nil
         let ready = Self.hosts.allSatisfy { routes[$0]?.isEmpty == false }
+        if ready && refreshAfter > Date.now { return } // A cache hit must not extend the original TTL.
         refreshAfter = Date.now.addingTimeInterval(ready ? 21600 : 120)
         if proxied {
             refreshAfter = Date.now.addingTimeInterval(ready ? 300 : 30)
@@ -445,7 +463,7 @@ actor EdgeRouting {
         if observedPath, upstreams[host] != path { changed(monitor.currentPath) }
         let epoch = generation
         let service = host.prefix(while: { $0 != "." })
-        let candidates = upstreams[host] == path && path != .unsupported ? (routes[host] ?? []).filter(Self.eligible) : []
+        let candidates = mainlandHosts.contains(host) && upstreams[host] == path && path != .unsupported ? (routes[host] ?? []).filter(Self.eligible) : []
         for address in candidates.prefix(3) {
             try Task.checkCancellation()
             guard epoch == generation, EdgeUpstream.current(host) == path else { break }
@@ -459,7 +477,12 @@ actor EdgeRouting {
                     guard epoch == generation, EdgeUpstream.current(host) == path else { break }
                     sessions[id] = edge
                 }
-            } catch { break }
+            } catch {
+                try Task.checkCancellation()
+                guard generation == epoch else { break }
+                discard(host, address, code: (error as NSError).code)
+                continue
+            }
             defer { withExtendedLifetime(edge) {} }
             do {
                 let result = try await send(edge.session, delegate)
