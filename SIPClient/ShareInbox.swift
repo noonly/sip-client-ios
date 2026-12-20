@@ -297,7 +297,8 @@ enum ShareInbox {
             let message = try MQTTMessage.chat(text: text, attachment: attachment)
             guard currentSession()?.key == snapshot.key else { throw CancellationError() }
             try history.insertSharedMessage(.init(id: id, recipient: recipient, text: text,
-                                                  sentAt: job.createdAt, status: 0, attachment: attachment,
+                                                  sentAt: job.createdAt.addingTimeInterval(Double(index % job.photos.count) / 1_000_000),
+                                                  status: 0, attachment: attachment,
                                                   cpimID: id.uuidString.lowercased(), mqtt: true),
                                             account: historyKey)
             try await mqtt.publishMessage(to: recipient, id: id, message: message)

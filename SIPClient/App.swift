@@ -545,13 +545,14 @@ final class PhoneModel: NSObject, ObservableObject {
     func send(to recipient: String, text: String, media: DraftMedia? = nil,
               messageID id: UUID = UUID(), sharedThumbnail: URL? = nil,
               uploadedAttachment: ChatAttachment? = nil, quote: ChatQuote? = nil,
-              forwarded: Bool = false, onQueued: (() -> Void)? = nil) async -> Bool {
+              forwarded: Bool = false, queuedAt: Date = .now,
+              publishAfter predecessor: Task<Void, Never>? = nil, onQueued: (() -> Void)? = nil) async -> Bool {
         guard let key = storageAccountKey, !loggingOut, !managingAccounts,
               sendingMessageIDs.insert(id).inserted else { return false }
         defer { sendingMessageIDs.remove(id) }
 
         let localService = storageAccount.map { AttachmentService(account: $0, session: accountSession) }
-        var record = OutgoingMessage(id: id, recipient: recipient, text: text, sentAt: .now,
+        var record = OutgoingMessage(id: id, recipient: recipient, text: text, sentAt: queuedAt,
                                      status: OutgoingMessage.sendingLocally, attachment: uploadedAttachment,
                                      cpimID: id.uuidString.lowercased(), quote: quote,
                                      pendingAttachmentName: media?.name, mqtt: true)
@@ -592,6 +593,7 @@ final class PhoneModel: NSObject, ObservableObject {
                 }
                 record.pendingAttachmentName = nil
             }
+            await predecessor?.value
             guard self.account?.identity == account.identity, let mqtt else { throw MQTTChatError.unavailable }
             let message = try MQTTMessage.chat(text: text, attachment: record.attachment, replyTo: quote?.sourceID)
             voice.logActivity("MESSAGE Outgoing id=\(id) type=\(message.type.rawValue) from=\(account.user) to=\(recipient)")
@@ -626,7 +628,14 @@ final class PhoneModel: NSObject, ObservableObject {
             return applyReceipt(id: wireID, state: event.payload == "read" ? .read : .received,
                                 from: sender, account: account)
         }
-        let sentAt = Date(timeIntervalSince1970: Double(event.brokerTimeMilliseconds ?? 0) / 1_000)
+        var sentAt = Date(timeIntervalSince1970: Double(event.brokerTimeMilliseconds ?? 0) / 1_000)
+        // History is newest first. Preserve MQTT arrival order within a broker millisecond.
+        if let milliseconds = event.brokerTimeMilliseconds,
+           let previous = history.first(where: {
+               $0.incoming == true && $0.recipient == sender && $0.brokerTimeMilliseconds == milliseconds
+           }) {
+            sentAt = Date(timeIntervalSince1970: previous.sentAt.timeIntervalSince1970.nextUp)
+        }
         let data = Data(event.payload.utf8)
         if event.callAction != nil {
             if let signal = try? JSONDecoder().decode(VoiceSignal.self, from: data) {
@@ -3451,18 +3460,27 @@ struct Conversation: View {
             defer { loadingMedia = false }
             var failure: String?
             var quote = originalQuote
+            var previous: Task<Void, Never>?
+            var lastTime = Date.distantPast
             for item in items {
                 do {
                     let media = try await item.media(original: original)
                     guard model.storageAccountKey == key else { return }
                     let messageQuote = quote
                     quote = nil
-                    Task {
-                        guard model.storageAccountKey == key else { return }
-                        await model.send(to: recipient, text: "", media: media, quote: messageQuote, onQueued: {
-                            if let messageQuote, draftQuote == messageQuote { draftQuote = nil }
-                            returnToLatestMessage()
-                        })
+                    let queuedAt = max(Date.now, lastTime.addingTimeInterval(0.000001))
+                    lastTime = queuedAt
+                    let predecessor = previous
+                    previous = Task { @MainActor in
+                        if model.storageAccountKey == key {
+                            await model.send(to: recipient, text: "", media: media, quote: messageQuote,
+                                             queuedAt: queuedAt, publishAfter: predecessor) {
+                                if let messageQuote, draftQuote == messageQuote { draftQuote = nil }
+                                returnToLatestMessage()
+                            }
+                        }
+                        // A skipped or failed upload must not let later items bypass the chain.
+                        await predecessor?.value
                     }
                 } catch {
                     if failure == nil { failure = error.localizedDescription }
