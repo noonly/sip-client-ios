@@ -231,9 +231,12 @@ struct AttachmentService {
     private func upload(_ data: Data, name: String, kind: MediaKind, route: String,
                         header: (name: String, value: String), retainLocalCopy: Bool) async throws -> ChatAttachment {
         guard !data.isEmpty, data.count <= Self.maxSize else { throw AttachmentError.size }
+        if kind == .image { try await session.beginImageUpload() }
+        defer { if kind == .image { session.finishImageUpload() } }
+        try Task.checkCancellation()
         let base = Self.base(for: kind)
         let (result, status) = try await session.authorized(account) { token in
-            var request = URLRequest(url: base.appendingPathComponent(route), timeoutInterval: 45)
+            var request = URLRequest(url: base.appendingPathComponent(route), timeoutInterval: kind == .image ? 180 : 45)
             request.httpMethod = "POST"
             request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
             request.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
@@ -245,7 +248,8 @@ struct AttachmentService {
         }
         if status == 422 { throw AttachmentError.recipient }
         if status == 413 { throw AttachmentError.size }
-        guard status == 201, let id = String(data: result, encoding: .utf8),
+        guard status == 201 else { throw AttachmentError.uploadHTTP(status) }
+        guard let id = String(data: result, encoding: .utf8),
               ChatAttachment.validID(id) else { throw AttachmentError.upload }
         if !retainLocalCopy {
             var attachment = ChatAttachment(kind: kind, name: ChatAttachment.fileName(name), url: base.appendingPathComponent("files").appendingPathComponent(id))
@@ -429,7 +433,7 @@ struct AttachmentService {
 enum AttachmentError: LocalizedError {
     case configuration, size, videoSize, upload, download, permission, recording, recipient
 
-    case downloadHTTP(Int)
+    case downloadHTTP(Int), uploadHTTP(Int)
 
     var errorDescription: String? {
         switch self {
@@ -437,6 +441,7 @@ enum AttachmentError: LocalizedError {
         case .recipient: AppLanguage.text("找不到可以接收附件的账号。")
         case .videoSize: AppLanguage.text("视频大小不能超过 500 MB。")
         case .size: AppLanguage.text("附件不能为空，且大小不能超过 10 MB。")
+        case .uploadHTTP(let status): AppLanguage.text("附件上传失败，请稍后再试。") + " (HTTP \(status))"
         case .upload: AppLanguage.text("附件上传失败，请稍后再试。")
         case .download: AppLanguage.text("无法下载附件，链接可能已失效。")
         case .downloadHTTP(let code):

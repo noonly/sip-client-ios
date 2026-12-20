@@ -384,9 +384,16 @@ actor EdgeRouting {
             }
         }
         let delegate = EdgeMetrics()
-        let result = try await send(.shared, delegate)
-        record(delegate, service: service, route: "dns")
-        return result
+        do {
+            let result = try await send(.shared, delegate)
+            record(delegate, service: service, route: "dns")
+            return result
+        } catch {
+            if let failure = error as? URLError, failure.code != .cancelled {
+                report?("EDGE \(network.isEmpty ? "other" : network) \(service) fail=\(failure.errorCode)")
+            }
+            throw error
+        }
     }
 
     private func discard(_ host: String, _ address: String, code: Int) {
@@ -400,6 +407,9 @@ actor EdgeRouting {
 
     private func record(_ delegate: EdgeMetrics, service: Substring, route: String) {
         guard let m = delegate.metrics.last else { return }
+        if let http = m.response as? HTTPURLResponse, http.statusCode >= 400 {
+            report?("EDGE \(network.isEmpty ? "other" : network) \(service) fail=\(http.statusCode)")
+        }
         let tcp = Self.ms(m.connectStartDate, m.secureConnectionStartDate ?? m.connectEndDate)
         let tls = Self.ms(m.secureConnectionStartDate, m.secureConnectionEndDate)
         let first = Self.ms(m.requestEndDate, m.responseStartDate)

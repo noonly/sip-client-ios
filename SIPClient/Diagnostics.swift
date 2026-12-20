@@ -206,6 +206,35 @@ final class AccountSession {
     private var mqttCache: (key: String, ticket: MQTTChatTicket, expiry: ContinuousClock.Instant)?
     private var generation = UUID()
     private var pendingToken: Task<String, Error>?
+    private var uploadingImage = false
+    private var imageWaiters: [(UUID, CheckedContinuation<Void, Error>)] = []
+
+    // Acquire before requesting a token so time in the queue cannot age it.
+    // Other requests, including text messages and calls, do not use this gate.
+    func beginImageUpload() async throws {
+        try Task.checkCancellation()
+        if !uploadingImage {
+            uploadingImage = true
+            return
+        }
+        let id = UUID()
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                imageWaiters.append((id, continuation))
+            }
+        } onCancel: {
+            Task { @MainActor in
+                guard let index = self.imageWaiters.firstIndex(where: { $0.0 == id }) else { return }
+                self.imageWaiters.remove(at: index).1.resume(throwing: CancellationError())
+            }
+        }
+    }
+
+    func finishImageUpload() {
+        if imageWaiters.isEmpty { uploadingImage = false }
+        else { imageWaiters.removeFirst().1.resume() }
+    }
+
     private let keychainGroup: String?
     private let keyPrefix: String
 
@@ -336,6 +365,8 @@ final class AccountSession {
 
     func end(_ account: SIPAccount?) async {
         generation = UUID()
+        for (_, waiter) in imageWaiters { waiter.resume(throwing: CancellationError()) }
+        imageWaiters.removeAll()
         mqttCache = nil
         access = nil
         pendingToken = nil
