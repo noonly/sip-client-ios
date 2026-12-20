@@ -508,6 +508,7 @@ final class PhoneModel: NSObject, ObservableObject {
     }
 
     func setRegistrationPaused(_ paused: Bool) {
+        if messagesPaused && !paused { Task { await EdgeRouting.shared.foreground() } }
         messagesPaused = paused
         voice.logActivity("APP active=\(!paused)")
         if paused {

@@ -2,6 +2,40 @@ import Foundation
 import Network
 import CFNetwork
 
+private enum EdgeUpstream: Equatable, Sendable {
+    case direct, connect(NWEndpoint), socks(NWEndpoint), unsupported
+
+    static func current(_ host: String) -> Self {
+        guard let settings = CFNetworkCopySystemProxySettings()?.takeRetainedValue(),
+              let url = URL(string: "https://\(host)/"),
+              let entries = CFNetworkCopyProxiesForURL(url as CFURL, settings).takeRetainedValue() as? [[String: Any]],
+              let entry = entries.first, let kind = entry[kCFProxyTypeKey as String] as? String else { return .unsupported }
+        if kind == kCFProxyTypeNone as String { return .direct }
+        guard let name = entry[kCFProxyHostNameKey as String] as? String, !name.isEmpty,
+              let number = entry[kCFProxyPortNumberKey as String] as? Int, (1...65535).contains(number),
+              let port = NWEndpoint.Port(rawValue: UInt16(number)) else { return .unsupported }
+        let endpoint = NWEndpoint.hostPort(host: NWEndpoint.Host(name), port: port)
+        if kind == kCFProxyTypeHTTP as String || kind == kCFProxyTypeHTTPS as String { return .connect(endpoint) }
+        if kind == kCFProxyTypeSOCKS as String { return .socks(endpoint) }
+        return .unsupported
+    }
+
+    func parameters() -> NWParameters? {
+        let parameters = NWParameters.tcp
+        var proxy: ProxyConfiguration
+        switch self {
+        case .direct: return parameters
+        case .unsupported: return nil
+        case .connect(let endpoint): proxy = ProxyConfiguration(httpCONNECTProxy: endpoint)
+        case .socks(let endpoint): proxy = ProxyConfiguration(socksv5Proxy: endpoint)
+        }
+        proxy.allowFailover = false
+        let context = NWParameters.PrivacyContext(description: "Cloudflare via system proxy")
+        context.proxyConfigurations = [proxy]
+        parameters.setPrivacyContext(context)
+        return parameters
+    }
+}
 // URLSession owns TLS, certificate validation, hostname, redirects and streaming.
 // This loopback-only CONNECT adapter changes just the TCP destination. It never
 // accepts a destination from the client other than the configured service.
@@ -13,9 +47,11 @@ private final class EdgeTunnel: @unchecked Sendable {
     private var streams: [ObjectIdentifier: NWConnection] = [:]
     private let host: String
     private let address: String
+    private let upstream: EdgeUpstream
     private var opening: CheckedContinuation<NWEndpoint.Port, Error>?
 
-    init(host: String, address: String) throws {
+    init(host: String, address: String, upstream: EdgeUpstream) throws {
+        self.upstream = upstream
         self.host = host
         self.address = address
         let parameters = NWParameters.tcp
@@ -43,7 +79,7 @@ private final class EdgeTunnel: @unchecked Sendable {
                     self.streams[ObjectIdentifier(client)] = client
                     client.start(queue: self.queue)
                     self.readHeader(client, Data())
-                    self.queue.asyncAfter(deadline: .now() + 2) { [weak self, weak client] in
+                    self.queue.asyncAfter(deadline: .now() + (self.upstream == .direct ? 2 : 8)) { [weak self, weak client] in
                         if let client, self?.streams[ObjectIdentifier(client)] != nil {
                             self?.close(client)
                         }
@@ -88,9 +124,13 @@ private final class EdgeTunnel: @unchecked Sendable {
                   header.starts(with: Data("CONNECT \(self.host):443 HTTP/1.".utf8)) else {
                 self.close(client); return
             }
-            let remote = NWConnection(host: NWEndpoint.Host(self.address), port: 443, using: .tcp)
+            guard self.upstream == EdgeUpstream.current(self.host), let parameters = self.upstream.parameters() else {
+                self.close(client)
+                return
+            }
+            let remote = NWConnection(host: NWEndpoint.Host(self.address), port: 443, using: parameters)
             self.streams[ObjectIdentifier(remote)] = remote
-            self.queue.asyncAfter(deadline: .now() + 2) { [weak self, weak remote] in
+            self.queue.asyncAfter(deadline: .now() + (self.upstream == .direct ? 2 : 8)) { [weak self, weak remote] in
                 if let remote, remote.state != .ready { self?.close(client, remote) }
             }
             remote.stateUpdateHandler = { [weak self, weak remote] state in
@@ -130,14 +170,14 @@ private final class EdgeSession: @unchecked Sendable {
     let session: URLSession
     private let tunnel: EdgeTunnel
     var neverConnected: Bool { tunnel.neverConnected }
-    init(host: String, address: String, probe: Bool = false) async throws {
-        let adapter = try EdgeTunnel(host: host, address: address)
+    init(host: String, address: String, upstream: EdgeUpstream, probe: Bool = false) async throws {
+        let adapter = try EdgeTunnel(host: host, address: address, upstream: upstream)
         let port = try await adapter.open()
         let config = URLSessionConfiguration.ephemeral
         var proxy = ProxyConfiguration(httpCONNECTProxy: .hostPort(host: "127.0.0.1", port: port))
         proxy.allowFailover = false
         config.proxyConfigurations = [proxy]
-        if probe { config.timeoutIntervalForResource = 2 }
+        if probe { config.timeoutIntervalForResource = upstream == .direct ? 2 : 12 }
         config.httpShouldSetCookies = false
         config.urlCache = nil
         config.urlCredentialStorage = nil
@@ -168,8 +208,10 @@ actor EdgeRouting {
     private let monitor = NWPathMonitor()
     private var started = false
     private var network = ""
+    private var upstreams = [String: EdgeUpstream]()
+    private var proxied: Bool { upstreams.values.contains { $0 != .direct } }
     private var generation = UUID()
-    private var measuring = false
+    private var measurement: Task<Void, Never>?
     private var observedPath = false
     private var refreshAfter = Date.distantPast
     private var routes = [String: [String]]()
@@ -190,24 +232,31 @@ actor EdgeRouting {
         monitor.start(queue: DispatchQueue(label: "sip.edge.path"))
     }
 
-    private static func usesProxy() -> Bool {
-        guard let settings = CFNetworkCopySystemProxySettings()?.takeRetainedValue() as? [String: Any] else { return true }
-        return ["HTTPEnable", "HTTPSEnable", "SOCKSEnable", "ProxyAutoConfigEnable", "ProxyAutoDiscoveryEnable"]
-            .contains { (settings[$0] as? NSNumber)?.boolValue == true }
+    private static func currentUpstreams() -> [String: EdgeUpstream] {
+        Dictionary(uniqueKeysWithValues: hosts.map { ($0, EdgeUpstream.current($0)) })
+    }
+
+    func foreground() {
+        guard started else { start(); return }
+        // VPN apps may switch exits without changing the Wi-Fi interface or proxy port.
+        if proxied || upstreams != Self.currentUpstreams() { changed(monitor.currentPath) }
+        else { refresh() }
     }
 
     private func changed(_ path: NWPath) {
         let initial = !observedPath
         observedPath = true
         generation = UUID()
-        measuring = false
+        measurement?.cancel()
+        measurement = nil
         sessions.removeAll()
         routes.removeAll()
         refreshAfter = .distantPast
         network = ""
-        guard path.status == .satisfied, !path.isConstrained, !Self.usesProxy() else { return }
+        upstreams = Self.currentUpstreams()
+        guard path.status == .satisfied, !path.isConstrained else { return }
         network = path.usesInterfaceType(.wifi) ? "wifi" : path.usesInterfaceType(.cellular) ? "cell" : "other"
-        if let data = cache.data(forKey: key), let snapshot = try? JSONDecoder().decode(Snapshot.self, from: data),
+        if !proxied, let data = cache.data(forKey: key), let snapshot = try? JSONDecoder().decode(Snapshot.self, from: data),
            (0..<21600).contains(Date.now.timeIntervalSince(snapshot.date)) {
             routes = snapshot.routes
             if initial { refreshAfter = snapshot.date.addingTimeInterval(21600) }
@@ -255,33 +304,45 @@ actor EdgeRouting {
     }
 
     private func refresh() {
-        guard !network.isEmpty, !measuring, Date.now >= refreshAfter else { return }
-        measuring = true
+        guard !network.isEmpty, measurement == nil, Date.now >= refreshAfter else { return }
         let epoch = generation
-        Task.detached(priority: .utility) {
-            for host in Self.hosts {
+        let paths = upstreams
+        let order = proxied ? ["attach.amazonberry.win", "auth.amazonberry.win", "logs.amazonberry.win"] : Self.hosts
+        measurement = Task.detached(priority: .utility) {
+            // Coalesce the monitor and foreground callbacks during VPN transitions.
+            if paths.values.contains(where: { $0 != .direct }) {
+                do { try await Task.sleep(for: .milliseconds(300)) } catch { return }
+            }
+            for host in order {
                 guard await self.generation == epoch else { return }
+                guard let path = paths[host], path != .unsupported else { continue }
                 let start = Date()
-                let dns = await Self.candidatesForHost(host)
+                // Resolve through the system only for direct routes. For explicit proxies
+                // use known service IPs, avoiding local DNS leaks and synthetic VPN answers.
+                let dns = path == .direct ? await Self.candidatesForHost(host) : []
                 guard await self.generation == epoch else { return }
                 let ms = Self.ms(start, Date())
                 var candidates = dns + Self.seeds.filter { !dns.contains($0) }
-                var scores = [(String, Int)]()
+                async let baseline = Self.systemRegion(host, path)
+                var results = [(String, Int, String)]()
                 candidates = Array(candidates.prefix(20))
-                await withTaskGroup(of: (String, Int?).self) { group in
+                await withTaskGroup(of: (String, Int, String)?.self) { group in
                     var next = candidates.makeIterator()
                     func add() {
-                        if let address = next.next() {
-                            group.addTask { (address, await Self.probe(host, address)) }
+                        if !Task.isCancelled, let address = next.next() {
+                            group.addTask { await Self.probe(host, address, path) }
                         }
                     }
                     for _ in 0..<4 { add() }
-                    for await (address, score) in group {
-                        if let score { scores.append((address, score)) }
+                    for await result in group {
+                        if let result { results.append(result) }
                         add()
                     }
                 }
-                await self.rank(host, scores: scores, dns: ms, epoch: epoch)
+                let region = await baseline
+                let scores = results.compactMap { $0.2 == region ? ($0.0, $0.1) : nil }
+                guard await self.generation == epoch else { return }
+                await self.rank(host, scores: scores, dns: ms, epoch: epoch, region: region)
             }
             await self.save(epoch)
         }
@@ -292,24 +353,57 @@ actor EdgeRouting {
         return max(0, min(999999, Int(end.timeIntervalSince(start) * 1000)))
     }
 
-    private static func probe(_ host: String, _ address: String) async -> Int? {
+    // Never store the trace body, which also contains the client IP.
+    private static func trace(_ host: String, session: URLSession, requireTunnel: Bool) async throws -> String? {
+        var request = URLRequest(url: URL(string: "https://\(host)/cdn-cgi/trace")!,
+                                 cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 12)
+        request.httpShouldHandleCookies = false
+        let delegate = EdgeMetrics()
+        let (data, result) = try await session.data(for: request, delegate: delegate)
+        guard let response = result as? HTTPURLResponse, response.statusCode == 200,
+              response.value(forHTTPHeaderField: "CF-Ray") != nil, data.count < 4096,
+              !requireTunnel || delegate.metrics.last?.isProxyConnection == true,
+              let line = String(decoding: data, as: UTF8.self).split(separator: "\n").first(where: { $0.hasPrefix("loc=") }),
+              line.count == 6, line.suffix(2).utf8.allSatisfy({ (65...90).contains($0) }) else { return nil }
+        return String(line.suffix(2))
+    }
+
+    private static func systemRegion(_ host: String, _ path: EdgeUpstream) async -> String? {
+        guard path != .direct else { return "" }
+        let config = URLSessionConfiguration.ephemeral
+        config.urlCache = nil
+        config.timeoutIntervalForResource = 12
+        let session = URLSession(configuration: config)
+        defer { session.invalidateAndCancel() }
+        return try? await trace(host, session: session, requireTunnel: false)
+    }
+
+    private static func probe(_ host: String, _ address: String, _ path: EdgeUpstream) async -> (String, Int, String)? {
         do {
-            let edge = try await EdgeSession(host: host, address: address, probe: true)
+            let edge = try await EdgeSession(host: host, address: address, upstream: path, probe: true)
             defer { withExtendedLifetime(edge) {} }
+            let start = Date()
+            if path != .direct {
+                guard let region = try await trace(host, session: edge.session, requireTunnel: true) else { return nil }
+                return (address, ms(start, Date()), region)
+            }
             var request = URLRequest(url: URL(string: "https://\(host)/")!, timeoutInterval: 2)
             request.httpMethod = "HEAD"
-            let start = Date()
             let delegate = EdgeMetrics()
             let (_, result) = try await edge.session.data(for: request, delegate: delegate)
             guard let response = result as? HTTPURLResponse, [200, 404].contains(response.statusCode),
                   response.value(forHTTPHeaderField: "CF-Ray") != nil,
                   delegate.metrics.last?.isProxyConnection == true else { return nil }
-            return ms(start, Date())
+            return (address, ms(start, Date()), "")
         } catch { return nil }
     }
 
-    private func rank(_ host: String, scores: [(String, Int)], dns: Int, epoch: UUID) {
+    private func rank(_ host: String, scores: [(String, Int)], dns: Int, epoch: UUID, region: String?) {
         guard generation == epoch else { return }
+        if upstreams[host] != .direct {
+            // Local diagnostic only. Do not persist IPs, proxy settings or the trace body.
+            report?("EDGE proxy \(host.prefix(while: { $0 != "." })) region=\(region ?? "unknown") matched=\(scores.count)")
+        }
         let best = scores.sorted { $0.1 < $1.1 }.prefix(3)
         routes[host] = best.map(\.0)
         sessions = sessions.filter { id, _ in
@@ -320,9 +414,13 @@ actor EdgeRouting {
 
     private func save(_ epoch: UUID) {
         guard generation == epoch else { return }
-        measuring = false
+        measurement = nil
         let ready = Self.hosts.allSatisfy { routes[$0]?.isEmpty == false }
         refreshAfter = Date.now.addingTimeInterval(ready ? 21600 : 120)
+        if proxied {
+            refreshAfter = Date.now.addingTimeInterval(ready ? 300 : 30)
+            return
+        }
         if ready {
             cache.set(try? JSONEncoder().encode(Snapshot(date: Date(), routes: routes)), forKey: key)
         } else { cache.removeObject(forKey: key) }
@@ -343,20 +441,22 @@ actor EdgeRouting {
         guard let url = request.url, url.scheme == "https", (url.port ?? 443) == 443,
               let host = url.host, Self.hosts.contains(host) else { return try await send(.shared, EdgeMetrics()) }
         start()
+        let path = EdgeUpstream.current(host)
+        if observedPath, upstreams[host] != path { changed(monitor.currentPath) }
         let epoch = generation
         let service = host.prefix(while: { $0 != "." })
-        let candidates = Self.usesProxy() ? [] : (routes[host] ?? []).filter(Self.eligible)
+        let candidates = upstreams[host] == path && path != .unsupported ? (routes[host] ?? []).filter(Self.eligible) : []
         for address in candidates.prefix(3) {
             try Task.checkCancellation()
-            guard epoch == generation else { break }
+            guard epoch == generation, EdgeUpstream.current(host) == path else { break }
             let id = host + "/" + address
             let delegate = EdgeMetrics()
             let edge: EdgeSession
             do {
                 if let cached = sessions[id] { edge = cached }
                 else {
-                    edge = try await EdgeSession(host: host, address: address)
-                    guard epoch == generation else { break }
+                    edge = try await EdgeSession(host: host, address: address, upstream: path)
+                    guard epoch == generation, EdgeUpstream.current(host) == path else { break }
                     sessions[id] = edge
                 }
             } catch { break }
@@ -399,7 +499,7 @@ actor EdgeRouting {
     private func discard(_ host: String, _ address: String, code: Int) {
         routes[host]?.removeAll { $0 == address }
         sessions[host + "/" + address] = nil
-        cache.removeObject(forKey: key)
+        if !proxied { cache.removeObject(forKey: key) }
         refreshAfter = min(refreshAfter, Date.now.addingTimeInterval(60))
         let service = host.prefix(while: { $0 != "." })
         report?("EDGE \(network) \(service) fail=\(code)")
