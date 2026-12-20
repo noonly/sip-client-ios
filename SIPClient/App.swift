@@ -3,6 +3,7 @@ import AVKit
 import ImageIO
 import Photos
 import PhotosUI
+import PushKit
 import QuickLook
 import QuickLookThumbnailing
 import Security
@@ -14,7 +15,7 @@ import UserNotifications
 @main
 struct ExtensionApp: App {
     @UIApplicationDelegateAdaptor(MessagePushDelegate.self) private var messagePush
-    @StateObject private var model = PhoneModel()
+    @StateObject private var model = PhoneModel.shared
     @AppStorage(AppLanguage.storageKey) private var language = AppLanguage.system
     @State private var launching = true
     @State private var tab = Page.messages
@@ -150,6 +151,7 @@ private final class MessagePushDelegate: NSObject, UIApplicationDelegate, @preco
     func application(_ application: UIApplication,
                      didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
         UNUserNotificationCenter.current().delegate = self
+        PhoneModel.shared.startVoIP()
         return true
     }
 
@@ -199,7 +201,12 @@ private struct IconBadgeUpdate: Equatable {
 }
 
 @MainActor
-final class PhoneModel: ObservableObject {
+final class PhoneModel: NSObject, ObservableObject {
+    static let shared = PhoneModel()
+    private var registry: PKPushRegistry?
+    private var voipToken: String?
+    private var voipSync: Task<Void, Never>?
+    private var voipRetry: Task<Void, Never>?
     @Published private(set) var account: SIPAccount?
     @Published fileprivate private(set) var rememberedLogin = RememberedSIPLogin.load()
     @Published private(set) var restoreError: String?
@@ -261,14 +268,19 @@ final class PhoneModel: ObservableObject {
 
     var signedIn: Bool { account != nil || rememberedLogin != nil }
 
-    init() {
+    override init() {
+        super.init()
         voice.onCallRecorded = { [weak self] recent, record in
             self?.saveCallRecord(recent, record: record)
         }
         voice.onCallEnded = { [weak self] in
             guard let self else { return }
+            // Keep a cold-launch connection alive long enough to send an early decline.
+            while self.voice.needsRejectDelivery {
+                do { try await Task.sleep(for: .milliseconds(100)) } catch { break }
+            }
             await self.flushCallLogs()
-            if self.messagesPaused, !self.voice.phase.active, self.mqttTask != nil {
+            if self.messagesPaused, !self.voice.hasSystemCall, !self.voice.phase.active, self.mqttTask != nil {
                 self.stopMQTT()
             }
         }
@@ -469,14 +481,15 @@ final class PhoneModel: ObservableObject {
                 rememberedLogin = nil
             }
             account = candidate
+            syncVoIP()
             history = loadHistory(key: historyKey(candidate))
             loadContacts(for: candidate.storageKey)
             voice.onUnansweredIncoming = { [weak self] recipient, declined, duration in
                 self?.replyToUnansweredCall(from: recipient, userDeclined: declined, ringingDuration: duration)
             }
             startMQTT()
-            Task {
-                await registerMessageNotifications()
+            if UIApplication.shared.applicationState == .active {
+                Task { await registerMessageNotifications() }
             }
             return true
         } catch {
@@ -493,7 +506,7 @@ final class PhoneModel: ObservableObject {
         messagesPaused = paused
         voice.logActivity("APP active=\(!paused)")
         if paused {
-            if voice.phase == .connected {
+            if voice.phase == .connected || voice.needsCallTransport {
                 stopComposing()
                 clearTypingIndicator()
                 voice.logActivity("WEBRTC background call retained")
@@ -502,6 +515,7 @@ final class PhoneModel: ObservableObject {
             }
         } else {
             startMQTT()
+            syncVoIP()
         }
     }
 
@@ -896,7 +910,7 @@ final class PhoneModel: ObservableObject {
     }
 
     private func startMQTT() {
-        guard mqttTask == nil, !messagesPaused, !loggingOut, let account, AccountSession.supports(account) else { return }
+        guard mqttTask == nil, (!messagesPaused || voice.needsCallTransport), !loggingOut, let account, AccountSession.supports(account) else { return }
         let generation = mqttGeneration
         let cursorKey = "mqtt.cursor.\(account.storageKey)"
         mqttTask = Task { [weak self] in
@@ -958,7 +972,7 @@ final class PhoneModel: ObservableObject {
                 guard !Task.isCancelled, self.mqttGeneration == generation else { return }
                 self.voice.logActivity("MQTT disconnected retrySeconds=\(delay)")
                 self.voice.disconnect(notify: false)
-                if self.messagesPaused {
+                if self.messagesPaused && !self.voice.needsCallTransport {
                     self.stopMQTT()
                     return
                 }
@@ -1315,6 +1329,8 @@ final class PhoneModel: ObservableObject {
         let oldShareSession = photoShareSession
         let remoteToken = messagePushToken
         let environment = Bundle.main.object(forInfoDictionaryKey: "VoIPPushEnvironment") as? String
+        syncVoIP(remove: true)
+        let removal = voipSync
         accountSession = AccountSession()
         photoShareSession = ShareInbox.attachmentSession()
 
@@ -1323,6 +1339,7 @@ final class PhoneModel: ObservableObject {
         loggingOut = false
         switchPushCleanup = Task { [weak self] in
             guard let self else { return }
+            await removal?.value
             // Finish older push requests before changing ownership of the token.
             while self.updatingMessageDevice {
                 try? await Task.sleep(for: .milliseconds(25))
@@ -1393,6 +1410,8 @@ final class PhoneModel: ObservableObject {
         loggingOut = true
         defer { loggingOut = false }
         retryMessageDevice = false
+        syncVoIP(remove: true)
+        await voipSync?.value
         await publishMessageDevice(remove: true)
         messagePushDestination = nil
         let previousAccount = account ?? storageAccount
@@ -6086,5 +6105,82 @@ private extension Date {
             return formatted(monthDayAndTime)
         }
         return formatted(monthDayAndTime.year())
+    }
+}
+
+extension PhoneModel: @preconcurrency PKPushRegistryDelegate {
+    func startVoIP() {
+        guard registry == nil else { return }
+        voice.configureProvider()
+        #if !targetEnvironment(simulator)
+        let registry = PKPushRegistry(queue: .main)
+        self.registry = registry
+        registry.delegate = self
+        registry.desiredPushTypes = [.voIP]
+        #endif
+    }
+
+    // Serialize token ownership changes across login, rotation and account switches.
+    private func syncVoIP(remove: Bool = false, attempt: Int = 0) {
+        voipRetry?.cancel()
+        guard let token = voipToken, let account = account ?? (remove ? storageAccount : nil),
+              AccountSession.supports(account), remove || !loggingOut,
+              let environment = Bundle.main.object(forInfoDictionaryKey: "VoIPPushEnvironment") as? String,
+              ["sandbox", "production"].contains(environment) else { return }
+        let previous = voipSync
+        let session = accountSession
+        voipSync = Task {
+            await previous?.value
+            do {
+                try await session.updateVoIPDevice(account, token: token, environment: environment, remove: remove)
+                voice.logActivity("PUSH voip device=\(remove ? "removed" : "registered") env=\(environment)")
+            } catch {
+                voice.logActivity("PUSH voip sync failed remove=\(remove) attempt=\(attempt + 1)")
+                guard !remove, attempt < 3, !loggingOut, self.account?.identity == account.identity,
+                      token == voipToken else { return }
+                voipRetry = Task {
+                    do { try await Task.sleep(for: .seconds(2 << attempt)) } catch { return }
+                    guard self.account?.identity == account.identity, token == voipToken else { return }
+                    syncVoIP(attempt: attempt + 1)
+                }
+            }
+        }
+    }
+
+    func pushRegistry(_ registry: PKPushRegistry, didUpdate credentials: PKPushCredentials, for type: PKPushType) {
+        guard type == .voIP else { return }
+        voipToken = credentials.token.map { String(format: "%02x", $0) }.joined()
+        syncVoIP()
+    }
+
+    func pushRegistry(_ registry: PKPushRegistry, didInvalidatePushTokenFor type: PKPushType) {
+        guard type == .voIP else { return }
+        syncVoIP(remove: true)
+        voipToken = nil
+    }
+
+    func pushRegistry(_ registry: PKPushRegistry, didReceiveIncomingPushWith payload: PKPushPayload,
+                      for type: PKPushType, completion: @escaping () -> Void) {
+        guard type == .voIP else { completion(); return }
+        receiveVoIP(payload, required: true, completion: completion)
+    }
+
+    @available(iOS 26.4, *)
+    func pushRegistry(_ registry: PKPushRegistry, didReceiveIncomingVoIPPushWith payload: PKPushPayload,
+                      metadata: PKVoIPPushMetadata, withCompletionHandler completion: @escaping () -> Void) {
+        receiveVoIP(payload, required: metadata.mustReport, completion: completion)
+    }
+
+    private func receiveVoIP(_ payload: PKPushPayload, required: Bool, completion: @escaping () -> Void) {
+        let user = loggingOut ? nil : account?.user ?? rememberedLogin?.user
+        guard voice.reportPush(payload.dictionaryPayload, user: user, required: required,
+                               completion: completion) else { return }
+        if UIApplication.shared.applicationState == .background { messagesPaused = true }
+        Task {
+            await restoreLogin()
+            guard voice.needsCallTransport else { return }
+            if account == nil && !connecting { voice.failPendingPush(); return }
+            startMQTT()
+        }
     }
 }

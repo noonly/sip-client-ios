@@ -44,7 +44,7 @@ npx wrangler secret put JWT_PUBLIC_KEY < public.pem
 
 在「电话」打开拨号键盘，输入分机号并点「拨号」。App 在前台且已注册时，来电会显示接听和拒接按钮。首次通话需要允许麦克风访问。接通后可以静音、切换扬声器和挂断。
 
-当前分支通过 MQTT 交换通话信令，通过 WebRTC 传输音频。接通后可在后台保留连接。新来电仍要求 App 位于前台，尚未接入 PushKit 和 CallKit。
+当前分支通过 MQTT 交换通话信令，通过 WebRTC 传输音频。接通后可在后台保留连接。从 1.1.125 起，真机通过 PushKit 注册独立的 VoIP Token（/voip-device）。后台来电用推送中的 id、caller、callee、expires 上报 CallKit，恢复 MQTT 后按同一 UUID 确认邀请，再通过 WebRTC 接听。锁屏冷启动需要保存登录信息、设备重启后至少解锁一次，并提前允许麦克风访问。模拟器仅验证 MQTT 前台通话。
 
 ## 提交 SIP 诊断日志
 

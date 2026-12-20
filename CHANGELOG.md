@@ -1,5 +1,10 @@
 # 更新日志
 
+## 1.1.125 · 2026-12-20
+
+- 真机启用 PushKit，登录时独立注册 VoIP 设备，切换账号、退出和令牌失效时清理绑定。
+- 后台来电上报 CallKit，按 UUID 合并 MQTT 邀请，支持锁屏恢复、接听、拒接、静音、远端取消及 WebRTC 音频会话交接。
+
 ## 1.1.124 · 2026-12-20
 
 - Use five-level MQTT call topics with one UUID per call and the action in the last segment. Send only media, expiry, SDP or ICE data as needed. Requires matching Broker and ACL updates.

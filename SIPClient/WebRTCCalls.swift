@@ -1,4 +1,5 @@
 import AVFoundation
+import CallKit
 import SwiftUI
 import UIKit
 import WebRTC
@@ -81,6 +82,17 @@ final class VoiceCall: NSObject, ObservableObject {
     private var peer: RTCPeerConnection?
     private var audioTrack: RTCAudioTrack?
     private var audioActive = false
+    private var provider: CXProvider?
+    private let controller = CXCallController()
+    private var systemID: UUID?
+    private var pendingAnswer: CXAnswerCallAction?
+    private var awaitingInvite = false
+    private var systemAudio = false
+    private var deferredReject: (user: String, peer: String, id: String, until: Date)?
+    private var pushUser: String?
+    var needsRejectDelivery: Bool { (deferredReject?.until ?? .distantPast) > .now }
+    var needsCallTransport: Bool { hasSystemCall || needsRejectDelivery }
+    var hasSystemCall: Bool { systemID != nil }
     private var ring: AVAudioPlayer?
     private var timeout: Task<Void, Never>?
     private var negotiation: Task<Void, Never>?
@@ -102,10 +114,15 @@ final class VoiceCall: NSObject, ObservableObject {
         self.transport = transport
         self.account = account
         self.credentials = credentials
+        if let reject = deferredReject, reject.user == account.user, reject.until > .now {
+            publish("reject", id: reject.id, to: reject.peer)
+        }
+        deferredReject = nil
+        if awaitingInvite && !transport.supportsCalls { failPendingPush() }
     }
 
     func disconnect(notify: Bool) {
-        finish(notify: notify, outcome: "hangup")
+        if notify || !awaitingInvite { finish(notify: notify, outcome: "hangup") }
         transport = nil
         credentials = nil
     }
@@ -119,6 +136,7 @@ final class VoiceCall: NSObject, ObservableObject {
 
     func stop() {
         disconnect(notify: true)
+        deferredReject = nil
         account = nil
         finished = [:]
         reset()
@@ -137,10 +155,22 @@ final class VoiceCall: NSObject, ObservableObject {
 
         if action == "invite" {
             // Broker replay can precede the chat cursor. Respect the invitation expiry.
-            guard acceptingInvites, signal.media == "audio",
+            let replay = awaitingInvite && session?.id == callID && session?.peer == event.sender
+            guard acceptingInvites || replay, signal.media == "audio",
                   event.payload.utf8.count <= 512, let expires = signal.expires,
                   Double(expires) > now.timeIntervalSince1970,
-                  Double(expires) <= now.timeIntervalSince1970 + 30 else { return }
+                  Double(expires) <= now.timeIntervalSince1970 + 30 else {
+                if replay { failPendingPush() }
+                return
+            }
+            if replay, let call = session {
+                awaitingInvite = false
+                setTimeout(min(25, Double(expires) - now.timeIntervalSince1970), serial: call.serial)
+                publish("ringing", id: callID, to: event.sender)
+                logActivity("PUSH voip confirmed id=\(callID.prefix(8))")
+                if let action = pendingAnswer { answerSystem(action) }
+                return
+            }
             if let session {
                 if session.id != callID || session.peer != event.sender {
                     publish("busy", id: callID, to: event.sender)
@@ -205,6 +235,14 @@ final class VoiceCall: NSObject, ObservableObject {
     }
 
     func answer() async {
+        if let systemID {
+            request(CXAnswerCallAction(call: systemID))
+            return
+        }
+        await acceptInvite()
+    }
+
+    private func acceptInvite() async {
         guard let call = session, !call.outgoing, call.stage == .ringing else { return }
         ring?.stop()
         ring = nil
@@ -224,12 +262,24 @@ final class VoiceCall: NSObject, ObservableObject {
     }
 
     func hangUp() {
+        if let systemID {
+            request(CXEndCallAction(call: systemID))
+            return
+        }
+        endLocal()
+    }
+
+    private func endLocal(fromProvider: Bool = false) {
         let outcome = session.map { !$0.outgoing && !$0.accepted } == true ? "reject" : "hangup"
-        finish(notify: true, outcome: outcome, showFailure: false)
+        finish(notify: true, outcome: outcome, showFailure: false, fromProvider: fromProvider)
     }
 
     func toggleMute() {
         guard let audioTrack, phase == .connected else { return }
+        if let systemID {
+            request(CXSetMutedCallAction(call: systemID, muted: !muted))
+            return
+        }
         muted.toggle()
         audioTrack.isEnabled = !muted
     }
@@ -309,7 +359,14 @@ final class VoiceCall: NSObject, ObservableObject {
         settings.categoryOptions = [.allowBluetoothHFP]
         audio.lockForConfiguration()
         defer { audio.unlockForConfiguration() }
-        try audio.setConfiguration(settings, active: true)
+        if hasSystemCall {
+            audio.useManualAudio = true
+            audio.isAudioEnabled = systemAudio
+            try audio.setConfiguration(settings)
+        } else {
+            audio.useManualAudio = false
+            try audio.setConfiguration(settings, active: true)
+        }
         audioActive = true
         let track = Self.factory.audioTrack(with: Self.factory.audioSource(with: constraints), trackId: "voice")
         guard peer.add(track, streamIds: ["audio"]) != nil else { throw MQTTChatError.unavailable }
@@ -425,7 +482,7 @@ final class VoiceCall: NSObject, ObservableObject {
         transport.enqueueCall(to: recipient, callID: id, action: action, payload: Data("{}".utf8))
     }
 
-    private func finish(notify: Bool, outcome: String, showFailure: Bool = true) {
+    private func finish(notify: Bool, outcome: String, showFailure: Bool = true, fromProvider: Bool = false) {
         guard let call = session else { return }
         // Keep the process runnable while the final signaling and call log are sent,
         // even after the active audio session is released on the lock screen.
@@ -435,11 +492,24 @@ final class VoiceCall: NSObject, ObservableObject {
             UIApplication.shared.endBackgroundTask(backgroundTask)
             backgroundTask = .invalid
         }
-        if UIApplication.shared.applicationState == .background, audioActive {
+        if UIApplication.shared.applicationState == .background {
             backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "Finish WebRTC call") {
                 endBackgroundTask()
             }
         }
+        if notify, outcome == "reject", transport == nil, let pushUser {
+            deferredReject = (pushUser, call.peer, call.id, Date.now.addingTimeInterval(8))
+        }
+        pushUser = nil
+        let managed = hasSystemCall
+        if let id = systemID, !fromProvider {
+            provider?.reportCall(with: id, endedAt: Date(), reason: outcome == "failed" ? .failed :
+                                 outcome == "timeout" ? .unanswered : .remoteEnded)
+        }
+        systemID = nil
+        awaitingInvite = false
+        pendingAnswer?.fail()
+        pendingAnswer = nil
         session = nil
         finished[call.peer + "/" + call.id] = Date.now.addingTimeInterval(90)
         if notify {
@@ -459,7 +529,7 @@ final class VoiceCall: NSObject, ObservableObject {
             let audio = RTCAudioSession.sharedInstance()
             audio.lockForConfiguration()
             try? audio.overrideOutputAudioPort(.none)
-            try? audio.setActive(false)
+            if managed { audio.isAudioEnabled = false } else { try? audio.setActive(false) }
             audio.unlockForConfiguration()
             audioActive = false
         }
@@ -583,5 +653,144 @@ extension VoiceCall: RTCPeerConnectionDelegate {
     nonisolated func peerConnection(_ peerConnection: RTCPeerConnection, didRemove candidates: [RTCIceCandidate]) {}
     nonisolated func peerConnection(_ peerConnection: RTCPeerConnection, didOpen dataChannel: RTCDataChannel) {
         dataChannel.close()
+    }
+}
+
+extension VoiceCall: @preconcurrency CXProviderDelegate {
+    func configureProvider() {
+        guard provider == nil else { return }
+        let config = CXProviderConfiguration()
+        config.maximumCallGroups = 1
+        config.maximumCallsPerCallGroup = 1
+        config.supportedHandleTypes = [.generic]
+        config.includesCallsInRecents = false
+        let provider = CXProvider(configuration: config)
+        provider.setDelegate(self, queue: .main)
+        self.provider = provider
+    }
+
+    // Report synchronously on PushKit's queue, before any authentication or network wait.
+    func reportPush(_ fields: [AnyHashable: Any], user: String?, required: Bool,
+                    completion: @escaping () -> Void) -> Bool {
+        configureProvider()
+        let parsed = (fields["id"] as? String).flatMap(UUID.init(uuidString:))
+        let uuid = parsed ?? UUID()
+        let id = uuid.uuidString.lowercased()
+        let caller = fields["caller"] as? String ?? ""
+        let remaining = ((fields["expires"] as? NSNumber)?.doubleValue ?? 0) - Date.now.timeIntervalSince1970
+        let matches = session?.id == id && session?.peer == caller && session?.outgoing == false
+        let valid = parsed != nil && user != nil && fields["callee"] as? String == user &&
+            caller != user && Self.canDial(caller) && remaining > 0 && remaining <= 35 &&
+            (finished[caller + "/" + id] ?? .distantPast) <= Date.now
+        let duplicate = systemID == uuid
+        let adopt = valid && !duplicate && (session == nil || (matches && phase == .incoming))
+        if !required && (!adopt || acceptingInvites) { completion(); return false }
+        let update = CXCallUpdate()
+        update.remoteHandle = CXHandle(type: .generic, value: valid ? caller : AppLanguage.text("来电"))
+        update.supportsHolding = false
+        update.supportsGrouping = false
+        update.supportsUngrouping = false
+        update.supportsDTMF = false
+        logActivity("PUSH voip id=\(id.prefix(8)) required=\(required) adopt=\(adopt) duplicate=\(duplicate)")
+        if adopt {
+            systemID = uuid
+            pushUser = user
+            if matches {
+                ring?.stop()
+                ring = nil
+            } else {
+                awaitingInvite = true
+                begin(Session(id: id, peer: caller, outgoing: false), phase: .incoming,
+                      seconds: min(remaining, 12))
+            }
+        }
+        provider!.reportNewIncomingCall(with: uuid, update: update) { [weak self] error in
+            Task { @MainActor in
+                defer { completion() }
+                guard let self else { return }
+                self.logActivity("CALLKIT report id=\(id.prefix(8)) status=\((error as NSError?)?.code ?? 0)")
+                if error != nil {
+                    if adopt && self.systemID == uuid { self.finish(notify: true, outcome: "failed") }
+                } else if self.systemID != uuid {
+                    self.provider?.reportCall(with: uuid, endedAt: Date(), reason: .remoteEnded)
+                }
+            }
+        }
+        return adopt
+    }
+
+    func failPendingPush() {
+        if awaitingInvite { finish(notify: false, outcome: "failed") }
+    }
+
+    private func request(_ action: CXCallAction) {
+        let id = action.callUUID
+        let ending = action is CXEndCallAction
+        controller.request(CXTransaction(action: action)) { [weak self] error in
+            guard error != nil else { return }
+            Task { @MainActor in
+                guard let self, self.systemID == id else { return }
+                self.logActivity("CALLKIT transaction failed")
+                if ending { self.endLocal() }
+            }
+        }
+    }
+
+    func providerDidReset(_ provider: CXProvider) {
+        if hasSystemCall { finish(notify: true, outcome: "failed") }
+        systemAudio = false
+    }
+
+    func provider(_ provider: CXProvider, perform action: CXAnswerCallAction) {
+        guard action.callUUID == systemID, phase == .incoming, pendingAnswer == nil else {
+            action.fail()
+            return
+        }
+        pendingAnswer = action
+        if !awaitingInvite { answerSystem(action) }
+    }
+
+    private func answerSystem(_ action: CXAnswerCallAction) {
+        Task {
+            guard pendingAnswer === action else { return }
+            await acceptInvite()
+            guard pendingAnswer === action else { return }
+            pendingAnswer = nil
+            if session?.accepted == true { action.fulfill() } else { action.fail() }
+        }
+    }
+
+    func provider(_ provider: CXProvider, timedOutPerforming action: CXAction) {
+        if pendingAnswer === action {
+            pendingAnswer = nil
+            finish(notify: true, outcome: "failed")
+        }
+    }
+
+    func provider(_ provider: CXProvider, perform action: CXEndCallAction) {
+        guard action.callUUID == systemID else { action.fail(); return }
+        endLocal(fromProvider: true)
+        action.fulfill()
+    }
+
+    func provider(_ provider: CXProvider, perform action: CXSetMutedCallAction) {
+        guard action.callUUID == systemID, let audioTrack else { action.fail(); return }
+        muted = action.isMuted
+        audioTrack.isEnabled = !muted
+        action.fulfill()
+    }
+
+    func provider(_ provider: CXProvider, didActivate audioSession: AVAudioSession) {
+        systemAudio = true
+        let rtc = RTCAudioSession.sharedInstance()
+        rtc.audioSessionDidActivate(audioSession)
+        rtc.isAudioEnabled = true
+    }
+
+    func provider(_ provider: CXProvider, didDeactivate audioSession: AVAudioSession) {
+        systemAudio = false
+        let rtc = RTCAudioSession.sharedInstance()
+        rtc.isAudioEnabled = false
+        rtc.audioSessionDidDeactivate(audioSession)
     }
 }
