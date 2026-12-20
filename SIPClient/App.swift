@@ -857,16 +857,14 @@ final class PhoneModel: ObservableObject {
                 }
                 transport.renewTicket = { [weak self] in
                     guard let self, self.mqttGeneration == generation else { throw CancellationError() }
-                    return try await self.accountSession.mqttTicket(for: account)
+                    return try await self.accountSession.mqttTicket(for: account, forceRefresh: true)
                 }
                 transport.onCursor = { cursor in
                     UserDefaults.standard.set(String(cursor), forKey: cursorKey)
                 }
                 do {
-                    let ticket = try await self.accountSession.mqttTicket(for: account)
-                    try Task.checkCancellation()
                     let cursor = UserDefaults.standard.string(forKey: cursorKey).flatMap(Int64.init) ?? 0
-                    try await transport.start(ticket: ticket, cursor: cursor)
+                    try await transport.start(session: self.accountSession, cursor: cursor)
                     guard !Task.isCancelled, self.mqttGeneration == generation else { transport.close(); return }
                     self.mqtt = transport
                     self.voice.logActivity("MQTT connected")

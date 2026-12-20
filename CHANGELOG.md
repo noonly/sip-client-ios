@@ -1,5 +1,10 @@
 # 更新日志
 
+## 1.1.116 · 2026-12-20
+
+- Reuse the login MQTT ticket on startup and reconnects while more than 30 seconds remain. Keep tickets in memory and clear them on logout or broker authentication rejection.
+- Use remaining validity for renewal scheduling and always exchange a fresh ticket for online renewal.
+
 ## 1.1.115 · 2026-12-19
 
 - Move MQTT call signaling from `chat/` to `call/`. Chat messages and call history stay on `chat/`.

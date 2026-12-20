@@ -166,6 +166,7 @@ final class AccountSession {
 
     private static let auth = URL(string: "https://auth.amazonberry.win/auth/token/")!
     private var access: (key: String, token: String, expiry: Date)?
+    private var mqttCache: (key: String, ticket: MQTTChatTicket, expiry: ContinuousClock.Instant)?
     private var generation = UUID()
     private var pendingToken: Task<String, Error>?
     private let keychainGroup: String?
@@ -246,7 +247,20 @@ final class AccountSession {
         return result
     }
 
-    func mqttTicket(for account: SIPAccount) async throws -> MQTTChatTicket {
+    func discardMQTTTicket(_ ticket: MQTTChatTicket) {
+        if mqttCache?.ticket.accessToken == ticket.accessToken { mqttCache = nil }
+    }
+
+    func mqttTicket(for account: SIPAccount, forceRefresh: Bool = false) async throws -> MQTTChatTicket {
+        let key = storageKey(account)
+        let now = ContinuousClock.now
+        if !forceRefresh, let cached = mqttCache, cached.key == key,
+           cached.expiry > now + .seconds(30) {
+            // The watchdog must use the remaining lifetime, not the original TTL.
+            return MQTTChatTicket(username: cached.ticket.username, accessToken: cached.ticket.accessToken,
+                                  expiresIn: Int(now.duration(to: cached.expiry).components.seconds))
+        }
+        let submission = generation
         let payload = Data(#"{"service":"emqx"}"#.utf8)
         let (data, status) = try await authorized(account) { token in
             var request = URLRequest(url: Self.auth.appendingPathComponent("exchange"), timeoutInterval: 15)
@@ -258,7 +272,14 @@ final class AccountSession {
         guard status == 200 else { throw DiagnosticSubmissionError.http("MQTT_TOKEN", status) }
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
-        return try decoder.decode(MQTTChatTicket.self, from: data)
+        let ticket = try decoder.decode(MQTTChatTicket.self, from: data)
+        try check(submission)
+        guard ticket.username == "\(account.user)@\(account.host.lowercased())",
+              ticket.expiresIn > 0, (1...4095).contains(ticket.accessToken.utf8.count) else {
+            throw DiagnosticSubmissionError.invalidTokenResponse
+        }
+        mqttCache = (key, ticket, now + .seconds(ticket.expiresIn))
+        return ticket
     }
 
     func authorized<Value>(_ account: SIPAccount,
@@ -278,6 +299,7 @@ final class AccountSession {
 
     func end(_ account: SIPAccount?) async {
         generation = UUID()
+        mqttCache = nil
         access = nil
         pendingToken = nil
         guard let account, Self.supports(account) else { return }

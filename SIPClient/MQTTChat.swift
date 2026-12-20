@@ -185,7 +185,8 @@ final class MQTTChat {
     var onCursor: ((Int64) -> Void)?
     var renewTicket: (() async throws -> MQTTChatTicket)?
     private var renewAt: ContinuousClock.Instant?
-    private var pendingRenewal: (deadline: ContinuousClock.Instant, expiresIn: Int)?
+    private weak var ticketSession: AccountSession?
+    private var pendingRenewal: (deadline: ContinuousClock.Instant, ticket: MQTTChatTicket)?
 
     init(account: SIPAccount, port: UInt16 = 8884) {
         self.account = account
@@ -193,7 +194,10 @@ final class MQTTChat {
                                   port: NWEndpoint.Port(rawValue: port)!, using: .tls)
     }
 
-    func start(ticket: MQTTChatTicket, cursor: Int64? = nil) async throws {
+    func start(session: AccountSession, cursor: Int64? = nil) async throws {
+        let ticket = try await session.mqttTicket(for: account)
+        try Task.checkCancellation()
+        ticketSession = session
         guard !closed, !started, Self.validTopicUser(account.user),
               ticket.username == "\(account.user)@\(account.host.lowercased())",
               (1...4095).contains(ticket.accessToken.utf8.count), ticket.expiresIn > 0 else {
@@ -224,7 +228,13 @@ final class MQTTChat {
             connect.append(Self.field(ticket.accessToken))
             try await send(0x10, connect)
             let (header, body) = try await nextPacket()
-            guard header == 0x20, body == Data([0, 0]) else { throw MQTTChatError.rejected }
+            guard header == 0x20, body == Data([0, 0]) else {
+                // Only CONNACK authentication failures invalidate the credential.
+                if header == 0x20, body == Data([0, 4]) || body == Data([0, 5]) {
+                    session.discardMQTTTicket(ticket)
+                }
+                throw MQTTChatError.rejected
+            }
             if let cursor {
                 self.cursor = cursor
                 let chat = "chat/\(account.user)/+/+"
@@ -415,7 +425,7 @@ final class MQTTChat {
               ticket.expiresIn > 0, (1...4095).contains(ticket.accessToken.utf8.count) else {
             throw MQTTChatError.rejected
         }
-        pendingRenewal = (.now + .seconds(8), ticket.expiresIn)
+        pendingRenewal = (.now + .seconds(8), ticket)
         var body = Self.field("$token")
         body.append(contentsOf: ticket.accessToken.utf8)
         try await send(0x30, body)
@@ -437,11 +447,13 @@ final class MQTTChat {
             }
             let payload = body.dropFirst(size + 2)
             if topic == "$token/result" {
-                guard let pendingRenewal, payload.elementsEqual("ok".utf8) else {
+                guard let pendingRenewal else { throw MQTTChatError.rejected }
+                guard payload.elementsEqual("ok".utf8) else {
+                    ticketSession?.discardMQTTTicket(pendingRenewal.ticket)
                     throw MQTTChatError.rejected
                 }
                 self.pendingRenewal = nil
-                scheduleRenewal(expiresIn: pendingRenewal.expiresIn)
+                scheduleRenewal(expiresIn: pendingRenewal.ticket.expiresIn)
                 return
             }
             if topic == "$cursor" {

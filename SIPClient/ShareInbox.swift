@@ -168,7 +168,7 @@ enum ShareInbox {
         let mqtt = MQTTChat(account: account)
         defer { mqtt.close() }
         if job.nextIndex < job.messageIDs.count {
-            try await mqtt.start(ticket: session.mqttTicket(for: account))
+            try await mqtt.start(session: session)
         }
 
         while job.nextIndex < job.messageIDs.count {
