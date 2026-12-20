@@ -76,8 +76,10 @@ struct OutgoingMessage: Codable, Identifiable, Equatable {
 
     var isUnread: Bool { callLog == nil && incoming == true && delivery == .received }
 
+    var receiptID: UUID? { remoteID ?? cpimID.flatMap(UUID.init(uuidString:)) }
+
     var receiptDue: DeliveryState? {
-        guard callLog == nil, incoming == true, cpimID != nil, let dispositions else { return nil }
+        guard callLog == nil, incoming == true, receiptID != nil, let dispositions else { return nil }
         let state = delivery ?? .received
         let requested: DeliveryState
         if state == .read, dispositions.contains("display") { requested = .read }

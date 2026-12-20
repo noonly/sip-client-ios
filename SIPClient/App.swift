@@ -786,17 +786,23 @@ final class PhoneModel: NSObject, ObservableObject {
         }
         let receipt = state == .read ? "Read" : "Delivered"
         voice.logActivity("RECEIPT Incoming id=\(id) from=\(sender) to=\(account.user) state=\(receipt)")
-        if let index = history.firstIndex(where: {
+        guard let index = history.firstIndex(where: {
             $0.incoming != true && $0.recipient == sender && ($0.id == UUID(uuidString: id) || $0.matchesReference(id))
-        }), state > (history[index].delivery ?? .submitted) {
+        }) else {
+            voice.logActivity("RECEIPT Unmatched id=\(id) state=\(receipt)")
+            return true
+        }
+        if state > (history[index].delivery ?? .submitted) {
             let previous = history[index]
             history[index].delivery = state
-            if history[index].status <= 0 { history[index].status = 202 }
+            history[index].status = 202
             persist(for: account)
             guard persistedHistory[previous.id] == history[index] else {
                 history[index] = previous
+                voice.logActivity("RECEIPT SaveFailed id=\(id) state=\(receipt)")
                 return false
             }
+            voice.logActivity("RECEIPT Applied id=\(id) state=\(receipt)")
         }
         return true
     }
@@ -1031,7 +1037,7 @@ final class PhoneModel: NSObject, ObservableObject {
             defer { if self?.mqtt === mqtt { self?.receiptTask = nil } }
             while !Task.isCancelled, let self, self.mqtt === mqtt,
                   let message = self.history.last(where: { $0.mqtt == true && $0.receiptDue != nil }),
-                  let due = message.receiptDue, let id = message.remoteID {
+                  let due = message.receiptDue, let id = message.receiptID {
                 let state = message.acknowledged == nil ? DeliveryState.received : due
                 do {
                     try await mqtt.publishReceipt(to: message.recipient, id: id, read: state == .read)

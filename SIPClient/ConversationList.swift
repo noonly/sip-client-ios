@@ -183,7 +183,7 @@ final class ConversationListController: UIViewController, UICollectionViewDataSo
         list.selfSizingInvalidation = .disabled
         list.dataSource = self
         list.delegate = self
-        list.register(UICollectionViewCell.self, forCellWithReuseIdentifier: "message")
+        list.register(MessageCell.self, forCellWithReuseIdentifier: "message")
         list.addSubview(olderStatus)
         NSLayoutConstraint.activate([
             olderStatus.topAnchor.constraint(equalTo: list.frameLayoutGuide.topAnchor, constant: 8),
@@ -470,12 +470,25 @@ final class ConversationListController: UIViewController, UICollectionViewDataSo
         return cell
     }
 
+    // UIKit can prepare cells offscreen before a receipt updates the visible rows.
+    func collectionView(_ collectionView: UICollectionView, willDisplay cell: UICollectionViewCell,
+                        forItemAt indexPath: IndexPath) {
+        guard displayed.indices.contains(indexPath.item) else { return }
+        let row = displayed[indexPath.item]
+        if (cell as? MessageCell)?.configuredRow != row { configure(cell, row: row) }
+    }
+
+    private final class MessageCell: UICollectionViewCell {
+        var configuredRow: ConversationRow?
+    }
+
     private func configure(_ cell: UICollectionViewCell, row: ConversationRow) {
         guard let makeRow else { return }
         let width = measuredWidth
         if row.message.attachment?.isImage == true, imageSizes[row.id] == nil {
             imageSizes[row.id] = imageSize?(row.message)
         }
+        (cell as? MessageCell)?.configuredRow = row
         cell.contentView.clipsToBounds = true
         cell.contentConfiguration = UIHostingConfiguration {
             makeRow(row, imageSizes[row.id])
