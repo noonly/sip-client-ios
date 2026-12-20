@@ -1,5 +1,9 @@
 # 更新日志
 
+## 1.1.118 · 2026-12-20
+
+- End keyboard editing on Send so iOS can finish dictation. Wait for the draft to settle and restore focus after keyboard dismissal, with a bounded wait if no dismissal event arrives.
+
 ## 1.1.117 · 2026-12-20
 
 - Clear delivered chat alerts for read conversations on foreground entry, conversation opening and unread count decreases. Wait for MQTT catch-up before clearing remote alerts, and keep other accounts, unread conversations and call alerts intact.
