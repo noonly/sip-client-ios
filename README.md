@@ -12,11 +12,11 @@ App 内发送、转发和 iOS 系统分享统一使用 `chat/<接收者>/<发送
 
 - `text` / `link` 使用 `content`。`reply_to` 可选，为原消息小写 UUID。引用只在同一会话内关联原消息，支持已有本地缩略图和定位原文。
 - `image` / `video` / `voice` / `file` 使用 `attachment: {"id":"R2 对象 ID","name":"文件名","duration":12.5}`，图片附件可包含实际显示方向的像素 `width`、`height`，接收方据此提前预留显示空间。`duration` 可选，`content` 和 `reply_to` 同样可选。文件 ID 为 48 位十六进制字符；客户端下载地址根据自己的附件服务器配置生成。
-- `call` 为实时通话信令，包含 `action`、`callId`，按需携带 `expires`、`sdp` 或 `candidate`，仍然使用 QoS 0，不保存到聊天历史。
+- 从 1.1.124 起，实时信令使用 `call/<接收方>/<发送方>/<callId>/<action>`，订阅 `call/<本人>/+/+/+`，QoS 0、retain=false。同一通电话的双向信令使用同一个小写 UUID。邀请携带 `media` 和 Unix 秒数 `expires`，offer 和 answer 携带 `sdp`，candidate 携带 `candidate` 对象，其他控制动作发送 `{}`。
 - `call_log` 为主叫发出的持久通话记录，Topic 的消息 UUID 等于 `callId`，例如 `{"type":"call_log","callId":"550e8400-e29b-41d4-a716-446655440000","result":"connected","duration":42}`。结果为 `connected`、`timeout`、`cancel`、`reject`、`busy` 或 `failed`；`duration` 是接通秒数，未接通为 0。双方立即记录本地通话，收到主叫记录后按 callId 合并，主叫未成功提交则在下次连接重试。
 - 投递及已读回执继续使用独立 `ack/<接收者>/<发送者>/<原消息UUID>` Topic，正文为 `delivered` 或 `read`。输入状态继续使用独立 `typing` Topic，正文为 `1` 或 `0`。通话记录本身不增加聊天未读数，也不发送消息已读回执。
 
-Broker 已支持识别 `type=call` 实时转发，其他 JSON 正文按普通消息保存，无需变更服务器。更新全部发送端和接收端后，均使用新 JSON 结构；旧 Broker 中等待补拉的纯文本和附件可继续读取，既有本地聊天历史无需清空。以下 SIP 部署说明保留供旧分支参考。
+五层信令需要同时更新 Broker、voip.conf 及通话双方客户端。未获通话订阅权限时聊天仍可使用。邀请可在过期前补发，不依赖聊天历史同步完成。以下 SIP 部署说明保留供旧分支参考。
 
 ## 语音、图片和文件
 
@@ -44,7 +44,7 @@ npx wrangler secret put JWT_PUBLIC_KEY < public.pem
 
 在「电话」打开拨号键盘，输入分机号并点「拨号」。App 在前台且已注册时，来电会显示接听和拒接按钮。首次通话需要允许麦克风访问。接通后可以静音、切换扬声器和挂断。
 
-语音通话使用项目固定版本的 Linphone SDK 5.5.47（无视频版）。首次构建时 Xcode 会下载 SDK。通话和消息共用 Linphone SDK 的 SIP 注册。当前支持前台来电，尚未接入后台推送和系统来电界面。
+当前分支通过 MQTT 交换通话信令，通过 WebRTC 传输音频。接通后可在后台保留连接。新来电仍要求 App 位于前台，尚未接入 PushKit 和 CallKit。
 
 ## 提交 SIP 诊断日志
 

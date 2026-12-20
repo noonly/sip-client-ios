@@ -157,7 +157,7 @@ final class MQTTChat {
         let id: UUID
         let payload: String
         let isReceipt: Bool
-        let isCallSignal: Bool
+        let callAction: String?
         let brokerTimeMilliseconds: Int64?
     }
 
@@ -239,14 +239,14 @@ final class MQTTChat {
             if let cursor {
                 self.cursor = cursor
                 let chat = "chat/\(account.user)/+/+"
-                let call = "call/\(account.user)/+/+"
+                let call = "call/\(account.user)/+/+/+"
                 let ack = "ack/\(account.user)/+/+"
                 let grants = try await subscribe([chat + "/+", ack + "/+", "$cursor",
                                                   "typing/\(account.user)/+", "$token/result",
-                                                  call, call + "/+"], id: 1)
+                                                  call], id: 1)
                 guard grants[2] == 0, grants[4] == 0 else { throw MQTTChatError.rejected }
                 supportsTyping = grants[3] == 0
-                supportsCalls = grants[5] == 0 || grants[6] == 0
+                supportsCalls = grants[5] == 0
                 let legacy = zip([chat, ack], grants.prefix(2)).compactMap { topic, grant in
                     grant == 0x80 ? topic : nil
                 }
@@ -285,21 +285,28 @@ final class MQTTChat {
         }
     }
 
-    func publishCall(to recipient: String, payload: Data) async throws {
-        guard started, !closed, Self.validTopicUser(recipient), payload.count <= 15_500 else {
+    private static let callActions: Set<String> = [
+        "invite", "ringing", "accept", "reject", "busy", "cancel", "offer", "answer", "candidate", "hangup"
+    ]
+
+    private func callFrame(to recipient: String, callID: String, action: String, payload: Data) throws -> Data {
+        guard started, !closed, supportsCalls, Self.validTopicUser(recipient),
+              UUID(uuidString: callID)?.uuidString.lowercased() == callID,
+              Self.callActions.contains(action), (1...15_500).contains(payload.count) else {
             throw MQTTChatError.unavailable
         }
-        let id = UUID().uuidString.lowercased()
-        var body = Self.field("call/\(recipient)/\(account.user)/\(id)")
+        var body = Self.field("call/\(recipient)/\(account.user)/\(callID)/\(action)")
         body.append(payload)
+        return body
+    }
+
+    func publishCall(to recipient: String, callID: String, action: String, payload: Data) async throws {
+        let body = try callFrame(to: recipient, callID: callID, action: action, payload: payload)
         try await send(0x30, body)
     }
 
-    func enqueueCall(to recipient: String, payload: Data) {
-        guard started, !closed, Self.validTopicUser(recipient), payload.count <= 15_500 else { return }
-        let id = UUID().uuidString.lowercased()
-        var body = Self.field("call/\(recipient)/\(account.user)/\(id)")
-        body.append(payload)
+    func enqueueCall(to recipient: String, callID: String, action: String, payload: Data) {
+        guard let body = try? callFrame(to: recipient, callID: callID, action: action, payload: payload) else { return }
         connection.send(content: Self.frame(0x30, body), completion: .contentProcessed { _ in })
     }
 
@@ -484,8 +491,13 @@ final class MQTTChat {
                   let text = String(data: payload, encoding: .utf8) else {
                 throw MQTTChatError.invalidPacket
             }
+            var callAction: String?
             var brokerTimeMilliseconds: Int64?
-            if parts.count == 5 {
+            if parts[0] == "call" {
+                guard parts.count == 5, parts[3] == id.uuidString.lowercased(),
+                      Self.callActions.contains(String(parts[4])) else { return }
+                callAction = String(parts[4])
+            } else if parts.count == 5 {
                 let stamp = parts[4]
                 guard !stamp.isEmpty, stamp.utf8.allSatisfy({ (48...57).contains($0) }),
                       let value = Int64(stamp), value <= 9_007_199_254_740_991 else {
@@ -494,7 +506,7 @@ final class MQTTChat {
                 if value > 0 { brokerTimeMilliseconds = value }
             }
             if let onEvent, !onEvent(Event(sender: String(parts[2]), id: id, payload: text,
-                                           isReceipt: parts[0] == "ack", isCallSignal: parts[0] == "call",
+                                           isReceipt: parts[0] == "ack", callAction: callAction,
                                            brokerTimeMilliseconds: brokerTimeMilliseconds)) {
                 throw MQTTChatError.unavailable
             }

@@ -608,14 +608,14 @@ final class PhoneModel: ObservableObject {
         }
         let sentAt = Date(timeIntervalSince1970: Double(event.brokerTimeMilliseconds ?? 0) / 1_000)
         let data = Data(event.payload.utf8)
-        let payload = try? JSONDecoder().decode(MQTTMessage.self, from: data)
-        if event.isCallSignal != (payload?.type == .call) { return true }
-        if event.isCallSignal {
+        if event.callAction != nil {
             if let signal = try? JSONDecoder().decode(VoiceSignal.self, from: data) {
                 voice.receive(event, signal: signal, on: transport)
             }
             return true
         }
+        let payload = try? JSONDecoder().decode(MQTTMessage.self, from: data)
+        if payload?.type == .call { return true }
         if payload?.type == .callLog {
             guard let record = payload?.callRecord(messageID: event.id) else { return true }
             return receiveCallRecord(record, event: event, account: account, sentAt: sentAt)
@@ -903,8 +903,15 @@ final class PhoneModel: ObservableObject {
             var delay = 1
             while !Task.isCancelled, let self, self.mqttGeneration == generation {
                 let transport = MQTTChat(account: account)
+                // SUBACK can be followed by replay while start() is still awaiting I/O.
+                var earlySignals: [MQTTChat.Event] = []
                 transport.onEvent = { [weak self, weak transport] event in
                     guard let self, let transport, self.mqttGeneration == generation else { return false }
+                    if event.callAction != nil && self.mqtt !== transport {
+                        guard earlySignals.count < 64 else { return false }
+                        earlySignals.append(event)
+                        return true
+                    }
                     return self.receiveMQTT(event, account: account, transport: transport)
                 }
                 transport.onTyping = { [weak self] sender, active in
@@ -935,6 +942,12 @@ final class PhoneModel: ObservableObject {
                         guard let self, self.mqttGeneration == generation else { throw CancellationError() }
                         return try await self.accountSession.turnCredentials(for: account)
                     }
+                    if transport.supportsCalls {
+                        for event in earlySignals {
+                            _ = self.receiveMQTT(event, account: account, transport: transport)
+                        }
+                    }
+                    earlySignals.removeAll()
                     self.flushReceipts()
                     await self.flushCallLogs()
                     delay = 1

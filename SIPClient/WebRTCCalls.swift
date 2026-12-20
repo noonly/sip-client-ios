@@ -10,9 +10,7 @@ struct VoiceSignal: Codable {
         let sdpMLineIndex: Int32
     }
 
-    let type: String
-    let action: String
-    let callId: String
+    var media: String? = nil
     var expires: Int64? = nil
     var sdp: String? = nil
     var candidate: Candidate? = nil
@@ -92,7 +90,6 @@ final class VoiceCall: NSObject, ObservableObject {
     var onCallRecorded: ((RecentCall, MQTTCallRecord) -> Void)?
     var onCallEnded: (() async -> Void)?
     var onUnansweredIncoming: ((String, Bool, Duration) -> Void)?
-    private var seenEvents: [String: Date] = [:]
     private var finished: [String: Date] = [:]
 
     var connectedSeconds: Int64 {
@@ -123,56 +120,53 @@ final class VoiceCall: NSObject, ObservableObject {
     func stop() {
         disconnect(notify: true)
         account = nil
-        seenEvents = [:]
         finished = [:]
         reset()
     }
 
     func receive(_ event: MQTTChat.Event, signal: VoiceSignal, on connection: MQTTChat) {
         guard transport === connection, event.sender != account?.user,
-              Self.canDial(event.sender), let uuid = UUID(uuidString: signal.callId),
-              uuid.uuidString.lowercased() == signal.callId else { return }
+              Self.canDial(event.sender), let action = event.callAction else { return }
+        let callID = event.id.uuidString.lowercased()
         let now = Date.now
-        seenEvents = seenEvents.filter { $0.value > now }
+        // All actions share a call ID. Stages handle retransmissions and enqueue()
+        // deduplicates ICE by candidate content, not by MQTT topic.
         finished = finished.filter { $0.value > now }
-        let eventKey = event.sender + "/" + event.id.uuidString
-        guard seenEvents[eventKey] == nil, seenEvents.count < 2048 else { return }
-        seenEvents[eventKey] = now.addingTimeInterval(90)
-        let key = event.sender + "/" + signal.callId
+        let key = event.sender + "/" + callID
         guard finished[key] == nil else { return }
 
-        if signal.action == "invite" {
-            guard acceptingInvites, let live = connection.liveSince,
-                  event.brokerTimeMilliseconds.map({ Double($0) / 1000 >= floor(live.timeIntervalSince1970 * 1000) / 1000 }) ?? true,
+        if action == "invite" {
+            // Broker replay can precede the chat cursor. Respect the invitation expiry.
+            guard acceptingInvites, signal.media == "audio",
                   event.payload.utf8.count <= 512, let expires = signal.expires,
                   Double(expires) > now.timeIntervalSince1970,
                   Double(expires) <= now.timeIntervalSince1970 + 30 else { return }
             if let session {
-                if session.id != signal.callId || session.peer != event.sender {
-                    publish("busy", id: signal.callId, to: event.sender)
+                if session.id != callID || session.peer != event.sender {
+                    publish("busy", id: callID, to: event.sender)
                 }
                 return
             }
-            let call = Session(id: signal.callId, peer: event.sender, outgoing: false)
+            let call = Session(id: callID, peer: event.sender, outgoing: false)
             begin(call, phase: .incoming, seconds: min(25, Double(expires) - now.timeIntervalSince1970))
             publish("ringing", id: call.id, to: call.peer)
             startRing()
             return
         }
 
-        guard let call = session, call.id == signal.callId, call.peer == event.sender else {
-            if signal.action == "cancel", connection.liveSince != nil {
+        guard let call = session, call.id == callID, call.peer == event.sender else {
+            if (action == "cancel" || action == "hangup"), finished.count < 2048 {
                 finished[key] = now.addingTimeInterval(90)
             }
             return
         }
-        switch signal.action {
+        switch action {
         case "cancel" where !call.outgoing:
             finish(notify: false, outcome: "cancel")
         case "hangup":
             finish(notify: false, outcome: "hangup")
         case "reject", "busy":
-            if call.outgoing && !call.accepted { finish(notify: false, outcome: signal.action) }
+            if call.outgoing && !call.accepted { finish(notify: false, outcome: action) }
         case "ringing" where call.outgoing && call.stage == .ringing:
             phase = .ringing
         case "accept" where call.outgoing && call.stage == .ringing:
@@ -197,7 +191,7 @@ final class VoiceCall: NSObject, ObservableObject {
     }
 
     func dial(_ number: String) async {
-        guard session == nil, Self.canDial(number), number != account?.user, transport?.liveSince != nil else {
+        guard session == nil, Self.canDial(number), number != account?.user, transport?.supportsCalls == true, transport?.liveSince != nil else {
             if session == nil { error = MQTTChatError.unavailable.localizedDescription }
             return
         }
@@ -386,9 +380,9 @@ final class VoiceCall: NSObject, ObservableObject {
     }
 
     private func publishCandidate(_ candidate: VoiceSignal.Candidate, call: Session) {
-        let frame = VoiceSignal(type: "call", action: "candidate", callId: call.id, candidate: candidate)
+        let frame = VoiceSignal(candidate: candidate)
         if let data = try? JSONEncoder().encode(frame) {
-            transport?.enqueueCall(to: call.peer, payload: data)
+            transport?.enqueueCall(to: call.peer, callID: call.id, action: "candidate", payload: data)
         }
     }
 
@@ -422,16 +416,13 @@ final class VoiceCall: NSObject, ObservableObject {
 
     private func send(_ action: String, call: Session, expires: Int64? = nil, sdp: String? = nil) async throws {
         guard let transport else { throw MQTTChatError.unavailable }
-        let frame = VoiceSignal(type: "call", action: action, callId: call.id, expires: expires, sdp: sdp)
-        try await transport.publishCall(to: call.peer, payload: JSONEncoder().encode(frame))
+        let frame = VoiceSignal(media: action == "invite" ? "audio" : nil, expires: expires, sdp: sdp)
+        try await transport.publishCall(to: call.peer, callID: call.id, action: action, payload: JSONEncoder().encode(frame))
     }
 
     private func publish(_ action: String, id: String, to recipient: String) {
         guard let transport else { return }
-        let frame = VoiceSignal(type: "call", action: action, callId: id)
-        if let payload = try? JSONEncoder().encode(frame) {
-            transport.enqueueCall(to: recipient, payload: payload)
-        }
+        transport.enqueueCall(to: recipient, callID: id, action: action, payload: Data("{}".utf8))
     }
 
     private func finish(notify: Bool, outcome: String, showFailure: Bool = true) {

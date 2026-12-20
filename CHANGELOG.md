@@ -1,5 +1,10 @@
 # 更新日志
 
+## 1.1.124 · 2026-12-20
+
+- Use five-level MQTT call topics with one UUID per call and the action in the last segment. Send only media, expiry, SDP or ICE data as needed. Requires matching Broker and ACL updates.
+- Accept unexpired invite replay before chat catch-up and retain distinct ICE candidates on the same topic. Leave chat, receipts, typing and call logs unchanged.
+
 ## 1.1.123 · 2026-12-20
 
 - Trace keyboard focus, visibility, marked input, send attempts, local queueing and the first subsequent edit without storing draft text or audio. Correlate send events by message UUID.
