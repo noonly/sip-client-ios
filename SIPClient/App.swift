@@ -2734,22 +2734,43 @@ struct DraftMedia {
 private final class ComposerSnapshot: NSObject {
     weak var responder: UIResponder?
     var text: String?
+    let expectedDraft: String
+    let focused: Bool
 
-    func clearForSend() {
+    init(draft: String, focused: Bool) {
+        expectedDraft = draft
+        self.focused = focused
+    }
+
+    func clearForSend() -> String {
         guard let responder, responder.isFirstResponder,
-              let input = responder as? any UITextInput,
-              let range = input.textRange(from: input.beginningOfDocument, to: input.endOfDocument),
-              !range.isEmpty, input.text(in: range) == text else { return }
-        // Perform a keyboard edit in the current session. Never resign or refocus
-        // the editor, including when the network send completes.
+              let input = responder as? any UITextInput else { return "noEditor" }
+        guard let range = input.textRange(from: input.beginningOfDocument, to: input.endOfDocument),
+              !range.isEmpty else { return "empty" }
+        guard input.text(in: range) == text else { return "changed" }
+        // Keep the same input session. Never retry deletion after the next edit.
         input.selectedTextRange = range
+        guard let selection = input.selectedTextRange,
+              input.compare(selection.start, to: range.start) == .orderedSame,
+              input.compare(selection.end, to: range.end) == .orderedSame else {
+            input.replace(range, withText: "")
+            return "replaced"
+        }
         input.deleteBackward()
+        return "deleted"
     }
 }
 
 private extension UIResponder {
     @objc func captureChatDraft(_ snapshot: ComposerSnapshot) {
         guard isFirstResponder, let editor = self as? any UITextInput else { return }
+        // UIKit can still be editing while SwiftUI's focus binding is changing.
+        // Only accept that fallback when the live text matches this exact draft.
+        if !snapshot.focused {
+            guard !snapshot.expectedDraft.isEmpty,
+                  let current = editor.textRange(from: editor.beginningOfDocument, to: editor.endOfDocument),
+                  editor.text(in: current) == snapshot.expectedDraft else { return }
+        }
         editor.unmarkText()
         guard let range = editor.textRange(from: editor.beginningOfDocument, to: editor.endOfDocument) else { return }
         snapshot.responder = self
@@ -3438,19 +3459,20 @@ struct Conversation: View {
         guard !submittingDraft else { return }
         model.stopComposing()
         // UIKit may already display dictated text that SwiftUI hasn't bound yet.
-        let snapshot = ComposerSnapshot()
-        if composerFocused {
-            UIApplication.shared.sendAction(#selector(UIResponder.captureChatDraft(_:)),
-                                            to: nil, from: snapshot, for: nil)
-        }
+        let snapshot = ComposerSnapshot(draft: draft, focused: composerFocused)
+        UIApplication.shared.sendAction(#selector(UIResponder.captureChatDraft(_:)),
+                                        to: nil, from: snapshot, for: nil)
         let originalDraft = snapshot.text ?? draft
         let body = originalDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         let media = pendingMedia
         let quote = draftQuote
         guard model.storageAccountKey != nil, media != nil || !body.isEmpty else { return }
         submittingDraft = true
-        snapshot.clearForSend()
+        let edit = snapshot.clearForSend()
         draft = ""
+        if snapshot.focused || snapshot.responder != nil {
+            model.voice.logActivity("COMPOSER send focused=\(snapshot.focused) edit=\(edit)")
+        }
         Task {
             var queued = false
             await model.send(to: recipient, text: body, media: media, quote: quote) {

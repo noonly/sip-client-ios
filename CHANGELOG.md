@@ -1,5 +1,10 @@
 # 更新日志
 
+## 1.1.122 · 2026-12-20
+
+- Check the active UIKit editor even when the chat focus binding lags, requiring a matching draft before using that fallback. Clear the sent range in place if the selection does not cover it.
+- Log focus and edit paths for keyboard troubleshooting without logging draft content.
+
 ## 1.1.121 · 2026-12-20
 
 - Clear sent chat text with a synchronous keyboard edit. Keep the same first responder throughout Send without waiting for keyboard dismissal.
