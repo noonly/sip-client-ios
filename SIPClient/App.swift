@@ -1747,7 +1747,6 @@ private struct Dashboard: View {
     @State private var dismissedChatReminders = Set<UUID>()
     @State private var composing = false
     @State private var recipient = ""
-    @State private var showCall = false
     @State private var historyToDelete: HistoryDeletion?
     @State private var conversationToDelete: String?
 
@@ -1958,25 +1957,7 @@ private struct Dashboard: View {
                 }
             }.tabItem { Label(AppLanguage.text("设置"), systemImage: "gearshape") }.tag(Page.settings)
         }
-        .onReceive(model.voice.$phase) { phase in
-            if phase == .idle {
-                showCall = false
-            } else if model.voice.shouldPresentIncomingCall(for: phase) {
-                if tab == .phone { return }
-                showCall = true
-            }
-        }
-        .fullScreenCover(isPresented: $showCall) {
-            NavigationStack {
-                CallControls(voiceCall: model.voice, contacts: contacts) {
-                    model.voice.reset()
-                    showCall = false
-                }
-                .navigationTitle(AppLanguage.text("语音通话"))
-                .navigationBarTitleDisplayMode(.inline)
-            }
-            .interactiveDismissDisabled()
-        }
+        .background { CallPresentation(voice: model.voice, contacts: contacts).frame(width: 0, height: 0) }
         .onChange(of: model.messagePushDestination, initial: true) { _, destination in
             guard let destination,
                   destination.recipient == (model.account?.user ?? model.rememberedLogin?.user) else { return }
@@ -2004,7 +1985,6 @@ private struct Dashboard: View {
 
     private func dialContact(_ number: String) {
         guard model.voice.phase == .idle, VoiceCall.canDial(number) else { return }
-        showCall = true
         Task { await model.voice.dial(number) }
     }
 
@@ -2304,7 +2284,6 @@ private struct PhonePage: View {
     let contacts: [String: SIPContact]
     let openMessages: (String) -> Void
     @State private var showingDialPad = false
-    @State private var openedForIncomingCall = false
     @State private var selectedNumber: String?
     @Environment(\.scenePhase) private var scenePhase
 
@@ -2394,23 +2373,13 @@ private struct PhonePage: View {
         .onReceive(voiceCall.$recentCalls) { calls in
             if isHistoryVisible { voiceCall.markMissedCallsSeen(in: calls) }
         }
-        .onReceive(voiceCall.$phase) { phase in
-            if phase == .idle && openedForIncomingCall {
-                openedForIncomingCall = false
-                showingDialPad = false
-            } else if isSelected && !showingDialPad && voiceCall.shouldPresentIncomingCall(for: phase) {
-                openedForIncomingCall = true
-                showingDialPad = true
-            }
-        }
-        .sheet(isPresented: $showingDialPad, onDismiss: { openedForIncomingCall = false }) {
-            NavigationStack { DialPad(voiceCall: voiceCall, contacts: contacts) }
+        .sheet(isPresented: $showingDialPad) {
+            NavigationStack { DialPad(voiceCall: voiceCall) }
         }
     }
 
     private func dial(_ number: String) {
         guard voiceCall.phase == .idle, VoiceCall.canDial(number) else { return }
-        showingDialPad = true
         Task { await voiceCall.dial(number) }
     }
 }
@@ -2580,7 +2549,6 @@ private struct CallDetails: View {
 
 private struct DialPad: View {
     @ObservedObject var voiceCall: VoiceCall
-    let contacts: [String: SIPContact]
     @Environment(\.dismiss) private var dismiss
     @State private var number = ""
 
@@ -2589,36 +2557,17 @@ private struct DialPad: View {
 
     var body: some View {
         ScrollView {
-            VStack(spacing: 20) {
-                if voiceCall.phase != .idle {
-                    CallControls(voiceCall: voiceCall, contacts: contacts) {
-                        voiceCall.reset()
-                        if number.isEmpty { dismiss() }
-                    }
-                } else {
-                    keypad
-                }
-            }
-            .frame(maxWidth: 340)
-            .padding(24)
-            .frame(maxWidth: .infinity)
+            keypad.frame(maxWidth: 340).padding(24).frame(maxWidth: .infinity)
         }
-        .navigationTitle(voiceCall.phase == .idle ? AppLanguage.text("拨号键盘") : AppLanguage.text("语音通话"))
+        .navigationTitle(AppLanguage.text("拨号键盘"))
         .navigationBarTitleDisplayMode(.inline)
-        .interactiveDismissDisabled(voiceCall.phase.active)
-        .onDisappear { voiceCall.reset() }
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {
-                Button(AppLanguage.text("关闭")) {
-                    voiceCall.reset()
-                    dismiss()
-                }.disabled(voiceCall.phase.active)
+                Button(AppLanguage.text("关闭")) { dismiss() }
             }
         }
-        .alert(AppLanguage.text("语音通话"), isPresented: Binding(get: { voiceCall.error != nil }, set: { if !$0 { voiceCall.error = nil } })) {
-            Button(AppLanguage.text("好"), role: .cancel) { voiceCall.error = nil }
-        } message: {
-            Text(voiceCall.error ?? "")
+        .onChange(of: voiceCall.phase) { _, phase in
+            if phase.active { dismiss() }
         }
     }
 
@@ -2655,7 +2604,7 @@ private struct DialPad: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(.green)
-                .disabled(number.isEmpty)
+                .disabled(number.isEmpty || voiceCall.phase != .idle)
 
                 Button {
                     if !number.isEmpty { number.removeLast() }
@@ -2673,6 +2622,171 @@ private struct DialPad: View {
     private func call() {
         let destination = number
         Task { await voiceCall.dial(destination) }
+    }
+}
+
+// A non-key scene window keeps call controls above sheets without taking over text input.
+private struct CallPresentation: UIViewRepresentable {
+    @ObservedObject var voice: VoiceCall
+    let contacts: [String: SIPContact]
+    @Environment(\.locale) var locale
+
+    final class Anchor: UIView {
+        weak var attachedScene: UIWindowScene?
+        var overlay: CallWindow?
+        var content: CallPresentation?
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            if let window { attachedScene = window.windowScene }
+            refresh()
+        }
+
+        func refresh() {
+            guard let content, content.voice.phase != .idle || content.voice.error != nil else {
+                overlay?.isHidden = true
+                overlay = nil
+                return
+            }
+            if overlay == nil, let scene = attachedScene {
+                window?.endEditing(true)
+                let call = CallWindow(windowScene: scene)
+                call.windowLevel = .normal + 1
+                call.backgroundColor = .clear
+                call.rootViewController = CallContainer()
+                overlay = call
+            }
+            (overlay?.rootViewController as? CallContainer)?.update(content)
+            overlay?.isHidden = false
+        }
+    }
+
+    func makeUIView(context: Context) -> Anchor { Anchor() }
+    func updateUIView(_ view: Anchor, context: Context) {
+        view.content = self
+        view.refresh()
+    }
+    static func dismantleUIView(_ view: Anchor, coordinator: ()) {
+        view.content = nil
+        view.refresh()
+    }
+
+    final class CallWindow: UIWindow {
+        override var canBecomeKey: Bool { false }
+        override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+            if let controller = rootViewController as? CallContainer,
+               !controller.host.view.frame.contains(controller.view.convert(point, from: self)) { return nil }
+            return super.hitTest(point, with: event)
+        }
+    }
+
+    final class CallContainer: UIViewController {
+        let host = UIHostingController(rootView: AnyView(EmptyView()))
+        private var content: CallPresentation?
+        private var compact = false
+        private var position: CGPoint?
+        private lazy var pan = UIPanGestureRecognizer(target: self, action: #selector(moveBar))
+
+        override func viewDidLoad() {
+            super.viewDidLoad()
+            view.backgroundColor = .clear
+            addChild(host)
+            host.view.backgroundColor = .clear
+            view.addSubview(host.view)
+            host.didMove(toParent: self)
+            host.view.addGestureRecognizer(pan)
+        }
+
+        func update(_ value: CallPresentation) {
+            content = value
+            if !value.voice.phase.active { compact = false }
+            render()
+        }
+
+        private func render() {
+            guard let content else { return }
+            loadViewIfNeeded()
+            let voice = content.voice
+            pan.isEnabled = compact
+            view.accessibilityViewIsModal = !compact
+            if compact {
+                host.rootView = AnyView(CallBar(voice: voice) { [weak self] in
+                    self?.view.window?.windowScene?.keyWindow?.endEditing(true)
+                    self?.compact = false
+                    self?.render()
+                }.environment(\.locale, content.locale))
+            } else {
+                host.rootView = AnyView(NavigationStack {
+                    ScrollView {
+                        CallControls(voiceCall: voice, contacts: content.contacts) { voice.reset() }
+                            .frame(maxWidth: .infinity)
+                    }
+                    .navigationTitle(AppLanguage.text("语音通话"))
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        if voice.phase.active {
+                            ToolbarItem(placement: .topBarLeading) {
+                                Button { [weak self] in
+                                    self?.compact = true
+                                    self?.render()
+                                } label: { Image(systemName: "chevron.down") }
+                                .accessibilityLabel(AppLanguage.text("最小化通话"))
+                            }
+                        }
+                    }
+                }.environment(\.locale, content.locale))
+            }
+            view.setNeedsLayout()
+        }
+
+        override func viewDidLayoutSubviews() {
+            super.viewDidLayoutSubviews()
+            guard compact else { host.view.frame = view.bounds; return }
+            let area = view.safeAreaLayoutGuide.layoutFrame.insetBy(dx: 10, dy: 6)
+            let origin = position ?? CGPoint(x: area.maxX - 128, y: area.minY + 50)
+            host.view.frame = CGRect(x: max(area.minX, min(origin.x, area.maxX - 128)),
+                                     y: max(area.minY, min(origin.y, area.maxY - 48)),
+                                     width: 128, height: 48)
+        }
+
+        @objc private func moveBar(_ gesture: UIPanGestureRecognizer) {
+            let delta = gesture.translation(in: view)
+            position = CGPoint(x: host.view.frame.minX + delta.x, y: host.view.frame.minY + delta.y)
+            gesture.setTranslation(.zero, in: view)
+            view.setNeedsLayout()
+            view.layoutIfNeeded()
+        }
+    }
+}
+
+private struct CallBar: View {
+    @ObservedObject var voice: VoiceCall
+    let restore: () -> Void
+
+    var body: some View {
+        Button(action: restore) {
+            HStack(spacing: 6) {
+                Image(systemName: voice.muted ? "mic.slash.fill" : "phone.fill")
+                if voice.phase == .connected {
+                    TimelineView(.periodic(from: .now, by: 1)) { _ in
+                        let seconds = voice.connectedSeconds
+                        Text(Duration.seconds(seconds), format: .time(pattern: seconds >= 3600 ? .hourMinuteSecond : .minuteSecond(padMinuteToLength: 2)))
+                            .monospacedDigit()
+                    }
+                } else {
+                    Text(voice.phase.label)
+                }
+            }
+            .font(.subheadline.bold())
+            .lineLimit(1)
+            .minimumScaleFactor(0.65)
+            .foregroundStyle(.white)
+            .padding(.horizontal, 10)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Color(red: 0.02, green: 0.47, blue: 0.29), in: Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(AppLanguage.text("返回通话"))
+        .accessibilityValue(voice.phase.label)
     }
 }
 

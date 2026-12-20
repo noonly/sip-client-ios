@@ -592,8 +592,6 @@ final class VoiceCall: NSObject, ObservableObject {
         }
     }
 
-    func shouldPresentIncomingCall(for phase: Phase) -> Bool { phase == .incoming }
-
     func prepareActivityLog(user: String, host: String, port: UInt16) {
         activityLog = try? SIPActivityLog(accountKey: ShareInbox.accountKey(user: user, host: host))
     }

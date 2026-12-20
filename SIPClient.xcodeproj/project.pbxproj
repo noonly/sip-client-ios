@@ -326,7 +326,7 @@
 			buildSettings = {
 				SDKROOT = iphoneos;
 				CURRENT_PROJECT_VERSION = 1;
-				MARKETING_VERSION = 1.1.132;
+				MARKETING_VERSION = 1.1.133;
 			};
 			name = Debug;
 		};
@@ -335,7 +335,7 @@
 			buildSettings = {
 				SDKROOT = iphoneos;
 				CURRENT_PROJECT_VERSION = 1;
-				MARKETING_VERSION = 1.1.132;
+				MARKETING_VERSION = 1.1.133;
 			};
 			name = Release;
 		};
