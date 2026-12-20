@@ -2782,52 +2782,108 @@ struct DraftMedia {
 }
 
 @MainActor
-private final class ComposerSnapshot: NSObject {
-    weak var responder: UIResponder?
-    var text: String?
-    var marked = false
-    let expectedDraft: String
-    let focused: Bool
+private final class ChatInputHandle {
+    weak var view: ChatInputView?
+}
 
-    init(draft: String, focused: Bool) {
-        expectedDraft = draft
-        self.focused = focused
+private struct ChatInput: UIViewRepresentable {
+    let handle: ChatInputHandle
+    @Binding var draft: String
+    @Binding var focused: Bool
+    let placeholder: String
+
+    func makeUIView(context: Context) -> ChatInputView {
+        let view = ChatInputView()
+        handle.view = view
+        return view
     }
 
-    func clearForSend() -> String {
-        guard let responder, responder.isFirstResponder,
-              let input = responder as? any UITextInput else { return "noEditor" }
-        guard let range = input.textRange(from: input.beginningOfDocument, to: input.endOfDocument),
-              !range.isEmpty else { return "empty" }
-        guard input.text(in: range) == text else { return "changed" }
-        // Keep the same input session. Never retry deletion after the next edit.
-        input.selectedTextRange = range
-        guard let selection = input.selectedTextRange,
-              input.compare(selection.start, to: range.start) == .orderedSame,
-              input.compare(selection.end, to: range.end) == .orderedSame else {
-            input.replace(range, withText: "")
-            return "replaced"
+    func updateUIView(_ view: ChatInputView, context: Context) {
+        view.onChange = { draft = $0 }
+        view.onFocus = { if focused != $0 { focused = $0 } }
+        view.editor.accessibilityLabel = placeholder
+        // Respect active IME composition. Emoji insertion and failed-send recovery
+        // are the only external draft changes while the editor is mounted.
+        if view.editor.markedTextRange == nil, view.editor.text != draft {
+            view.editor.text = draft
         }
-        input.deleteBackward()
-        return "deleted"
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: ChatInputView, context: Context) -> CGSize? {
+        guard let width = proposal.width, width > 0 else { return nil }
+        let editor = uiView.editor
+        let line = ceil((editor.font ?? UIFont.preferredFont(forTextStyle: .body)).lineHeight)
+        let height = editor.sizeThatFits(CGSize(width: width, height: CGFloat.greatestFiniteMagnitude)).height
+        return CGSize(width: width, height: min(line * 5, max(line, ceil(height))))
+    }
+
+    static func dismantleUIView(_ view: ChatInputView, coordinator: ()) {
+        view.editor.delegate = nil
+        view.onChange = nil
+        view.onFocus = nil
     }
 }
 
-private extension UIResponder {
-    @objc func captureChatDraft(_ snapshot: ComposerSnapshot) {
-        guard isFirstResponder, let editor = self as? any UITextInput else { return }
-        // UIKit can still be editing while SwiftUI's focus binding is changing.
-        // Only accept that fallback when the live text matches this exact draft.
-        if !snapshot.focused {
-            guard !snapshot.expectedDraft.isEmpty,
-                  let current = editor.textRange(from: editor.beginningOfDocument, to: editor.endOfDocument),
-                  editor.text(in: current) == snapshot.expectedDraft else { return }
+@MainActor
+private final class ChatInputView: UIView, UITextViewDelegate {
+    private(set) var editor = UITextView()
+    var onChange: ((String) -> Void)?
+    var onFocus: ((Bool) -> Void)?
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        install(editor)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    private func install(_ input: UITextView) {
+        input.frame = bounds
+        input.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        input.backgroundColor = .clear
+        input.font = .preferredFont(forTextStyle: .body)
+        input.adjustsFontForContentSizeCategory = true
+        input.textContainerInset = .zero
+        input.textContainer.lineFragmentPadding = 0
+        input.showsVerticalScrollIndicator = false
+        input.delegate = self
+        addSubview(input)
+    }
+
+    // Move directly to the real editor for the next message. Never hand focus
+    // back to the old input, including when MQTT finishes or dictation finalizes.
+    func advance() -> String {
+        let previous = editor
+        let active = previous.isFirstResponder
+        let next = UITextView()
+        next.accessibilityLabel = previous.accessibilityLabel
+        previous.delegate = nil
+        editor = next
+        install(next)
+        if active && !next.becomeFirstResponder() {
+            // If UIKit refuses a transfer, keep the visible keyboard and avoid
+            // scheduling any focus change that could interrupt the next utterance.
+            next.removeFromSuperview()
+            editor = previous
+            previous.text = ""
+            previous.delegate = self
+            return "changed"
         }
-        snapshot.marked = editor.markedTextRange != nil
-        editor.unmarkText()
-        guard let range = editor.textRange(from: editor.beginningOfDocument, to: editor.endOfDocument) else { return }
-        snapshot.responder = self
-        snapshot.text = editor.text(in: range)
+        previous.removeFromSuperview()
+        return "replaced"
+    }
+
+    func textViewDidChange(_ textView: UITextView) {
+        guard textView === editor else { return }
+        onChange?(textView.text ?? "")
+    }
+
+    func textViewDidBeginEditing(_ textView: UITextView) {
+        if textView === editor { onFocus?(true) }
+    }
+
+    func textViewDidEndEditing(_ textView: UITextView) {
+        if textView === editor { onFocus?(false) }
     }
 }
 
@@ -2843,7 +2899,8 @@ struct Conversation: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var draft = ""
     @State private var conversationWidth: CGFloat = 0
-    @FocusState private var composerFocused: Bool
+    @State private var composerFocused = false
+    @State private var chatInput = ChatInputHandle()
     @State private var submittingDraft = false
     @State private var lastComposerSend: (id: UUID, time: ContinuousClock.Instant)?
     @State private var scrollRequest: ConversationScrollRequest?
@@ -2946,7 +3003,7 @@ struct Conversation: View {
                                       imageDisplaySize: size, photoPreparing: row.photoPreparing, preview: $attachmentPreview, quoteMessage: {
                             guard model.account != nil, let id = row.message.cpimID.flatMap(MQTTMessage.reference) else { return }
                             draftQuote = ChatQuote(summary: row.message.summary, sourceID: id)
-                            composerFocused = true
+                            chatInput.view?.editor.becomeFirstResponder()
                         }, jumpToQuote: {
                             jumpToOriginal(of: row.message)
                         }, forward: {
@@ -3126,10 +3183,14 @@ struct Conversation: View {
                         .disabled(submittingDraft || loadingMedia || startingRecorder || openingCamera)
 
                         HStack(alignment: .bottom, spacing: 0) {
-                            TextField(AppLanguage.text("输入消息"), text: $draft, axis: .vertical)
-                                .focused($composerFocused)
-                                .lineLimit(1...5)
-                                .textFieldStyle(.plain)
+                            ChatInput(handle: chatInput, draft: $draft, focused: $composerFocused,
+                                      placeholder: AppLanguage.text("输入消息"))
+                                .overlay(alignment: .leading) {
+                                    if draft.isEmpty {
+                                        Text(AppLanguage.text("输入消息")).foregroundStyle(.placeholder)
+                                            .allowsHitTesting(false).accessibilityHidden(true)
+                                    }
+                                }
                                 .padding(.leading, 14)
                                 .padding(.vertical, 12)
                                 .frame(maxWidth: .infinity, minHeight: 48)
@@ -3367,7 +3428,7 @@ struct Conversation: View {
             return
         }
         openingCamera = true
-        composerFocused = false
+        chatInput.view?.editor.resignFirstResponder()
         Task {
             defer { openingCamera = false }
             let status = AVCaptureDevice.authorizationStatus(for: .video)
@@ -3413,7 +3474,7 @@ struct Conversation: View {
 
     private func beginRecording() {
         voicePlayback.stop()
-        composerFocused = false
+        chatInput.view?.editor.resignFirstResponder()
         showingEmoji = false
         startingRecorder = true
         recordingTask = Task {
@@ -3528,25 +3589,26 @@ struct Conversation: View {
     private func send() {
         guard !submittingDraft else { return }
         model.stopComposing()
-        // UIKit may already display dictated text that SwiftUI hasn't bound yet.
-        let snapshot = ComposerSnapshot(draft: draft, focused: composerFocused)
-        UIApplication.shared.sendAction(#selector(UIResponder.captureChatDraft(_:)),
-                                        to: nil, from: snapshot, for: nil)
-        let originalDraft = snapshot.text ?? draft
+        let input = chatInput.view
+        let editor = input?.editor
+        let focused = editor?.isFirstResponder == true
+        let marked = editor?.markedTextRange != nil
+        if marked { editor?.unmarkText() }
+        let originalDraft = focused ? (editor?.text ?? draft) : draft
         let body = originalDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         let media = pendingMedia
         let quote = draftQuote
         let id = UUID()
-        model.voice.logActivity("COMPOSER tap id=\(id) focused=\(snapshot.focused) editor=\(snapshot.responder != nil) marked=\(snapshot.marked) media=\(media != nil)")
+        model.voice.logActivity("COMPOSER tap id=\(id) focused=\(focused) editor=\(editor != nil) marked=\(marked) media=\(media != nil)")
         guard model.storageAccountKey != nil, media != nil || !body.isEmpty else {
             model.voice.logActivity("COMPOSER skipped id=\(id)")
             return
         }
         submittingDraft = true
-        let edit = snapshot.clearForSend()
+        let edit = input?.advance() ?? "noEditor"
         draft = ""
         lastComposerSend = (id, .now)
-        model.voice.logActivity("COMPOSER send id=\(id) focused=\(snapshot.focused) edit=\(edit)")
+        model.voice.logActivity("COMPOSER send id=\(id) focused=\(focused) edit=\(edit)")
         Task {
             var queued = false
             await model.send(to: recipient, text: body, media: media, messageID: id, quote: quote) {
