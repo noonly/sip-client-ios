@@ -152,6 +152,11 @@ private final class MessagePushDelegate: NSObject, UIApplicationDelegate, @preco
                      didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
         UNUserNotificationCenter.current().delegate = self
         PhoneModel.shared.startVoIP()
+        Task {
+            await EdgeRouting.shared.start { event in
+                Task { @MainActor in PhoneModel.shared.voice.logActivity(event) }
+            }
+        }
         return true
     }
 
@@ -947,8 +952,12 @@ final class PhoneModel: NSObject, ObservableObject {
                 do {
                     let cursor = UserDefaults.standard.string(forKey: cursorKey).flatMap(Int64.init) ?? 0
                     self.voice.logActivity("MQTT connecting")
+                    let start = ContinuousClock.now
                     try await transport.start(session: self.accountSession, cursor: cursor)
                     guard !Task.isCancelled, self.mqttGeneration == generation else { transport.close(); return }
+                    let elapsed = start.duration(to: .now).components
+                    let ms = elapsed.seconds * 1000 + elapsed.attoseconds / 1_000_000_000_000_000
+                    self.voice.logActivity("MQTT connectMs=\(ms)")
                     self.mqtt = transport
                     if transport.liveSince != nil { self.clearReadNotifications() }
                     self.voice.logActivity("MQTT connected typing=\(transport.supportsTyping) calls=\(transport.supportsCalls)")

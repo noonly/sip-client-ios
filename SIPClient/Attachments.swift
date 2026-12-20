@@ -238,8 +238,8 @@ struct AttachmentService {
             request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
             request.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
             request.setValue(header.value, forHTTPHeaderField: header.name)
-            let (result, response) = try await URLSession.shared.upload(
-                for: request, from: data, delegate: RejectRedirects()
+            let (result, response) = try await EdgeRouting.shared.upload(
+                for: request, from: data
             )
             return (result, (response as? HTTPURLResponse)?.statusCode ?? 0)
         }
@@ -306,7 +306,7 @@ struct AttachmentService {
             request.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
             for (name, value) in headers { request.setValue(value, forHTTPHeaderField: name) }
             request.httpBody = body
-            let (data, response) = try await URLSession.shared.data(for: request, delegate: RejectRedirects())
+            let (data, response) = try await EdgeRouting.shared.data(for: request)
             return (data, (response as? HTTPURLResponse)?.statusCode ?? 0)
         }
         if status == 422 { throw AttachmentError.recipient }
@@ -406,7 +406,7 @@ struct AttachmentService {
         let (source, status) = try await session.authorized(account) { token in
             var request = URLRequest(url: url, timeoutInterval: attachment.isVideo ? 120 : 30)
             request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
-            let (source, response) = try await URLSession.shared.download(for: request, delegate: RejectRedirects())
+            let (source, response) = try await EdgeRouting.shared.download(for: request)
             let status = (response as? HTTPURLResponse)?.statusCode ?? 0
             guard status == 200 else {
                 try? FileManager.default.removeItem(at: source)
@@ -423,14 +423,6 @@ struct AttachmentService {
         if !FileManager.default.fileExists(atPath: destination.path) {
             try FileManager.default.moveItem(at: source, to: destination)
         }
-    }
-}
-
-final class RejectRedirects: NSObject, URLSessionTaskDelegate {
-    func urlSession(_ session: URLSession, task: URLSessionTask,
-                    willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
-                    completionHandler: @escaping (URLRequest?) -> Void) {
-        completionHandler(nil)
     }
 }
 

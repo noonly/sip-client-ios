@@ -32,6 +32,8 @@ struct DiagnosticReport: Sendable {
         "^\(date) COMPOSER next id=[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12} elapsedMs=[0-9]{1,5} focused=(?:true|false)$",
         "^\(date) MESSAGE Failed id=[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12} mqtt=(?:true|false)$",
         "^\(date) MQTT (?:connecting|caughtUp|connected|disconnected; reconnecting)$",
+        "^\(date) MQTT connectMs=[0-9]{1,9}$",
+        "^\(date) EDGE (?:wifi|cell|other) (?:auth|attach|logs) (?:dns=[0-9]{1,6} best=[0-9]{1,6} count=[0-3]|(?:edge|dns) tcp=[0-9]{1,6} tls=[0-9]{1,6} first=[0-9]{1,6}|fail=-?[0-9]{1,6})$",
         "^\(date) MQTT connected typing=(?:true|false) calls=(?:true|false)$",
         "^\(date) MQTT disconnected retrySeconds=[0-9]{1,2}$",
         "^\(date) PUSH message device=(?:registered|removed)$",
@@ -433,8 +435,8 @@ final class AccountSession {
 
     private func send(_ request: URLRequest, body: Data, stage: String) async throws -> (Data, Int) {
         do {
-            let (data, response) = try await URLSession.shared.upload(
-                for: request, from: body, delegate: RejectRedirects()
+            let (data, response) = try await EdgeRouting.shared.upload(
+                for: request, from: body
             )
             guard let response = response as? HTTPURLResponse else {
                 throw DiagnosticSubmissionError.network(stage, URLError.badServerResponse.rawValue)

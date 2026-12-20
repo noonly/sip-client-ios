@@ -2,6 +2,14 @@
 
 用 Xcode 打开 `SIPClient.xcodeproj`。运行在 iOS 17 或更高版本上。用 SIP 分机账号登录后，可发送文字和表情。聊天记录保存在当前设备，按 SIP 账号区分。
 
+## HTTPS 自动优选
+
+1.1.126 起，主 App 和分享扩展只对 auth、attach、logs 三个 amazonberry.win 域名的 HTTPS 443 请求启用优选。后台对每个域名的 DNS 返回地址和 4 个已核实的备用地址去重，最多检查 20 个，每批最多 4 个。探测使用无账号信息的 HEAD /，2 秒超时，验证 TLS、HTTP 状态和 CF-Ray。按总耗时选出前 3 个，Wi-Fi、蜂窝及其他网络分别缓存 6 小时。首次启动没有缓存时业务请求可直接使用系统 DNS。切网重新测速。低数据模式或检测到系统代理时沿用系统网络。
+
+URLSession 通过仅绑定 127.0.0.1 的 CONNECT 转发器连接指定地址，转发器只允许对应域名的 443 端口，TLS 仍由 URLSession 处理。下载可以切换地址重试，写请求只有确认尚未发送时才自动重试。自定义服务器、MQTT 及 WebRTC 保持原线路。
+
+诊断日志中 EDGE 的 dns、best、tcp、tls、first 和 MQTT connectMs 单位均为毫秒。复用连接或系统缺少时间戳时对应值可为 0。每次提交仍由用户预览和确认。需同步部署 cloudflare/diagnostics 下的 Worker 以接收新字段。
+
 ## MQTT 聊天协议（feature/mqtt-chat）
 
 App 内发送、转发和 iOS 系统分享统一使用 `chat/<接收者>/<发送者>/<消息UUID>`，QoS 1、`retain=false`，Broker 在下行 Topic 末尾附加 Unix 毫秒时间。消息正文为 UTF-8 JSON，身份和消息 ID 只从已认证的 Topic 取得，不从正文中读取时间、发送者或接收者。

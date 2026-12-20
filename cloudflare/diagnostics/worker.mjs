@@ -28,6 +28,8 @@ const reportLine = new RegExp([
   `^${TIME} COMPOSER next id=[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12} elapsedMs=[0-9]{1,5} focused=(?:true|false)$`,
   `^${TIME} MESSAGE Failed id=[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12} mqtt=(?:true|false)$`,
   `^${TIME} MQTT (?:connecting|caughtUp|connected|disconnected; reconnecting)$`,
+  `^${TIME} MQTT connectMs=[0-9]{1,9}$`,
+  `^${TIME} EDGE (?:wifi|cell|other) (?:auth|attach|logs) (?:dns=[0-9]{1,6} best=[0-9]{1,6} count=[0-3]|(?:edge|dns) tcp=[0-9]{1,6} tls=[0-9]{1,6} first=[0-9]{1,6}|fail=-?[0-9]{1,6})$`,
   `^${TIME} MQTT connected typing=(?:true|false) calls=(?:true|false)$`,
   `^${TIME} MQTT disconnected retrySeconds=[0-9]{1,2}$`,
   `^${TIME} PUSH message device=(?:registered|removed)$`,
