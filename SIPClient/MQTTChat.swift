@@ -179,6 +179,7 @@ final class MQTTChat {
     private var closed = false
     private var started = false
     private(set) var supportsTyping = false
+    private(set) var supportsCalls = false
     private(set) var liveSince: Date?
     var onTyping: ((String, Bool) -> Void)?
     var onEvent: ((Event) -> Bool)?
@@ -245,6 +246,7 @@ final class MQTTChat {
                                                   call, call + "/+"], id: 1)
                 guard grants[2] == 0, grants[4] == 0 else { throw MQTTChatError.rejected }
                 supportsTyping = grants[3] == 0
+                supportsCalls = grants[5] == 0 || grants[6] == 0
                 let legacy = zip([chat, ack], grants.prefix(2)).compactMap { topic, grant in
                     grant == 0x80 ? topic : nil
                 }

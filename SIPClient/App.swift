@@ -491,6 +491,7 @@ final class PhoneModel: ObservableObject {
 
     func setRegistrationPaused(_ paused: Bool) {
         messagesPaused = paused
+        voice.logActivity("APP active=\(!paused)")
         if paused {
             if voice.phase == .connected {
                 stopComposing()
@@ -591,6 +592,7 @@ final class PhoneModel: ObservableObject {
         if record.didFailSending, let delivery = record.delivery, delivery > .submitted { record.status = 202 }
         save(record, key: key)
         if record.didFailSending, let sendError {
+            voice.logActivity("MESSAGE Failed id=\(id) mqtt=\(mqtt != nil)")
             error = AppLanguage.text("发送失败") + "\n" + sendError.localizedDescription
         }
         return !record.didFailSending
@@ -810,7 +812,10 @@ final class PhoneModel: ObservableObject {
                       message.callLog == nil, message.delivery == .read else { return nil }
                 return request.identifier
             }
-            if !ids.isEmpty { center.removeDeliveredNotifications(withIdentifiers: ids) }
+            if !ids.isEmpty {
+                center.removeDeliveredNotifications(withIdentifiers: ids)
+                self.voice.logActivity("PUSH removed count=\(ids.count) synced=\(synced)")
+            }
         }
     }
 
@@ -913,15 +918,19 @@ final class PhoneModel: ObservableObject {
                 transport.onCursor = { [weak self, weak transport] cursor in
                     guard let self, self.mqttGeneration == generation else { return }
                     UserDefaults.standard.set(String(cursor), forKey: cursorKey)
-                    if transport?.liveSince != nil { self.clearReadNotifications() }
+                    if transport?.liveSince != nil {
+                        self.voice.logActivity("MQTT caughtUp")
+                        self.clearReadNotifications()
+                    }
                 }
                 do {
                     let cursor = UserDefaults.standard.string(forKey: cursorKey).flatMap(Int64.init) ?? 0
+                    self.voice.logActivity("MQTT connecting")
                     try await transport.start(session: self.accountSession, cursor: cursor)
                     guard !Task.isCancelled, self.mqttGeneration == generation else { transport.close(); return }
                     self.mqtt = transport
                     if transport.liveSince != nil { self.clearReadNotifications() }
-                    self.voice.logActivity("MQTT connected")
+                    self.voice.logActivity("MQTT connected typing=\(transport.supportsTyping) calls=\(transport.supportsCalls)")
                     self.voice.attach(transport, account: account) { [weak self] in
                         guard let self, self.mqttGeneration == generation else { throw CancellationError() }
                         return try await self.accountSession.turnCredentials(for: account)
@@ -934,7 +943,7 @@ final class PhoneModel: ObservableObject {
                     transport.close()
                 }
                 guard !Task.isCancelled, self.mqttGeneration == generation else { return }
-                self.voice.logActivity("MQTT disconnected; reconnecting")
+                self.voice.logActivity("MQTT disconnected retrySeconds=\(delay)")
                 self.voice.disconnect(notify: false)
                 if self.messagesPaused {
                     self.stopMQTT()
@@ -2734,6 +2743,7 @@ struct DraftMedia {
 private final class ComposerSnapshot: NSObject {
     weak var responder: UIResponder?
     var text: String?
+    var marked = false
     let expectedDraft: String
     let focused: Bool
 
@@ -2771,6 +2781,7 @@ private extension UIResponder {
                   let current = editor.textRange(from: editor.beginningOfDocument, to: editor.endOfDocument),
                   editor.text(in: current) == snapshot.expectedDraft else { return }
         }
+        snapshot.marked = editor.markedTextRange != nil
         editor.unmarkText()
         guard let range = editor.textRange(from: editor.beginningOfDocument, to: editor.endOfDocument) else { return }
         snapshot.responder = self
@@ -2792,6 +2803,7 @@ struct Conversation: View {
     @State private var conversationWidth: CGFloat = 0
     @FocusState private var composerFocused: Bool
     @State private var submittingDraft = false
+    @State private var lastComposerSend: (id: UUID, time: ContinuousClock.Instant)?
     @State private var scrollRequest: ConversationScrollRequest?
     @State private var historyBoundary: ChatHistoryStore.Cursor?
     @State private var historyPageRequest: ChatHistoryStore.Cursor?
@@ -2949,11 +2961,18 @@ struct Conversation: View {
             quoteHighlight = nil
         }
         .onChange(of: composerFocused) { _, focused in
+            model.voice.logActivity("COMPOSER focus=\(focused)")
             if focused { returnToLatestMessage() }
             else { model.stopComposing() }
         }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidShowNotification)) { _ in
-            if composerFocused { returnToLatestMessage() }
+            if composerFocused {
+                model.voice.logActivity("COMPOSER keyboard=shown")
+                returnToLatestMessage()
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidHideNotification)) { _ in
+            model.voice.logActivity("COMPOSER keyboard=hidden")
         }
         .quickLookPreview($attachmentPreview)
         .fullScreenCover(item: $gallery) { selection in
@@ -3246,6 +3265,15 @@ struct Conversation: View {
             }
         }
         .onChange(of: draft) { _, value in
+            // Observe only the first nonempty change, never the text or individual keystrokes.
+            if !value.isEmpty, let last = lastComposerSend {
+                lastComposerSend = nil
+                let elapsed = last.time.duration(to: .now)
+                if elapsed < .seconds(10) {
+                    let ms = elapsed.components.seconds * 1000 + elapsed.components.attoseconds / 1_000_000_000_000_000
+                    model.voice.logActivity("COMPOSER next id=\(last.id) elapsedMs=\(ms) focused=\(composerFocused)")
+                }
+            }
             if scenePhase == .active, composerFocused,
                !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 model.composing(to: recipient)
@@ -3466,23 +3494,30 @@ struct Conversation: View {
         let body = originalDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         let media = pendingMedia
         let quote = draftQuote
-        guard model.storageAccountKey != nil, media != nil || !body.isEmpty else { return }
+        let id = UUID()
+        model.voice.logActivity("COMPOSER tap id=\(id) focused=\(snapshot.focused) editor=\(snapshot.responder != nil) marked=\(snapshot.marked) media=\(media != nil)")
+        guard model.storageAccountKey != nil, media != nil || !body.isEmpty else {
+            model.voice.logActivity("COMPOSER skipped id=\(id)")
+            return
+        }
         submittingDraft = true
         let edit = snapshot.clearForSend()
         draft = ""
-        if snapshot.focused || snapshot.responder != nil {
-            model.voice.logActivity("COMPOSER send focused=\(snapshot.focused) edit=\(edit)")
-        }
+        lastComposerSend = (id, .now)
+        model.voice.logActivity("COMPOSER send id=\(id) focused=\(snapshot.focused) edit=\(edit)")
         Task {
             var queued = false
-            await model.send(to: recipient, text: body, media: media, quote: quote) {
+            await model.send(to: recipient, text: body, media: media, messageID: id, quote: quote) {
                 queued = true
+                model.voice.logActivity("COMPOSER queued id=\(id)")
                 submittingDraft = false
                 if media != nil { pendingMedia = nil }
                 if draftQuote == quote { draftQuote = nil }
                 returnToLatestMessage()
             }
             if !queued {
+                lastComposerSend = nil
+                model.voice.logActivity("COMPOSER notQueued id=\(id)")
                 if draft.isEmpty { draft = originalDraft }
                 submittingDraft = false
             }

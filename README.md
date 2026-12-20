@@ -50,6 +50,10 @@ npx wrangler secret put JWT_PUBLIC_KEY < public.pem
 
 诊断服务使用独立 Worker 和私有 R2 桶。App 只提交预览中的诊断字段，包括消息编号、SIP 状态、回执与通话事件。设备按本地日期保留最近 30 天，可多选日期合并上传。报告超过 1 MiB 时按日保留最新记录。
 
+从 1.1.123 起，`COMPOSER` 记录输入焦点、键盘显示与隐藏、发送时是否有待确认文字、清空方式和入队结果。同一个消息 UUID 可关联 `MESSAGE` 记录。`next` 只记录发送后 10 秒内第一次非空草稿变化的间隔，无法判定内容来自听写还是打字。日志时间为 UTC。扩展报告还包含 MQTT、推送、角标和部分 WebRTC 状态，不含正文、音频或令牌。
+
+部署新版诊断 Worker 后才能上传完整扩展报告。旧 Worker 返回 HTTP 400 时，可在预览中复制完整报告或选择仅提交基础日志。后者不含扩展事件。
+
 在 `cloudflare/diagnostics/` 配置 Worker。上传端点 `POST /diagnostics` 使用账号服务签发的 RS256 JWT，验证签发方、密钥 ID、用途、有效期和 `diagnostics:submit` 权限。报告提交者使用 JWT 的 `sub`，存入 R2 对象元数据。
 
 设置 `wrangler.toml` 中的签发方和密钥 ID，再部署 Worker。已有桶和管理令牌可以继续使用。首次部署时创建私有桶及三天的过期规则，并为管理端生成独立读取令牌（`openssl rand -hex 24`）。

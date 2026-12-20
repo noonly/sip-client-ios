@@ -1,5 +1,10 @@
 # 更新日志
 
+## 1.1.123 · 2026-12-20
+
+- Trace keyboard focus, visibility, marked input, send attempts, local queueing and the first subsequent edit without storing draft text or audio. Correlate send events by message UUID.
+- Include MQTT subscription results, connection state, push, badge and selected WebRTC events in sanitized reports. Update the diagnostics Worker allowlist before rollout. Older Workers can still accept a user-selected basic report.
+
 ## 1.1.122 · 2026-12-20
 
 - Check the active UIKit editor even when the chat focus binding lags, requiring a matching draft before using that fallback. Clear the sent range in place if the selection does not cover it.
