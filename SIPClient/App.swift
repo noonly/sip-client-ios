@@ -2735,17 +2735,15 @@ private final class ComposerSnapshot: NSObject {
     weak var responder: UIResponder?
     var text: String?
 
-    func finishEditingForSend() {
-        guard let responder, responder.isFirstResponder else { return }
-        // Finish the old input session before another utterance can start. Reacquire
-        // the same editor in this event, without scheduling a later focus change.
-        UIView.performWithoutAnimation {
-            guard responder.resignFirstResponder() else { return }
-            // Start the next session with empty text, even before SwiftUI redraws.
-            if let view = responder as? UITextView { view.text = "" }
-            if let field = responder as? UITextField { field.text = "" }
-            responder.becomeFirstResponder()
-        }
+    func clearForSend() {
+        guard let responder, responder.isFirstResponder,
+              let input = responder as? any UITextInput,
+              let range = input.textRange(from: input.beginningOfDocument, to: input.endOfDocument),
+              !range.isEmpty, input.text(in: range) == text else { return }
+        // Perform a keyboard edit in the current session. Never resign or refocus
+        // the editor, including when the network send completes.
+        input.selectedTextRange = range
+        input.deleteBackward()
     }
 }
 
@@ -3451,7 +3449,7 @@ struct Conversation: View {
         let quote = draftQuote
         guard model.storageAccountKey != nil, media != nil || !body.isEmpty else { return }
         submittingDraft = true
-        snapshot.finishEditingForSend()
+        snapshot.clearForSend()
         draft = ""
         Task {
             var queued = false

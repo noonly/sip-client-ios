@@ -1,5 +1,9 @@
 # 更新日志
 
+## 1.1.121 · 2026-12-20
+
+- Clear sent chat text with a synchronous keyboard edit. Keep the same first responder throughout Send without waiting for keyboard dismissal.
+
 ## 1.1.120 · 2026-12-20
 
 - Reset the active editor synchronously on Send to interrupt keyboard dictation. Clear the draft immediately and avoid changing the next input when the message enters local history.
