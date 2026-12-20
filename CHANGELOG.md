@@ -1,5 +1,10 @@
 # 更新日志
 
+## 1.1.120 · 2026-12-20
+
+- Reset the active editor synchronously on Send to interrupt keyboard dictation. Clear the draft immediately and avoid changing the next input when the message enters local history.
+- Restore an unqueued draft if the user has not started another message.
+
 ## 1.1.119 · 2026-12-20
 
 - Send the visible chat draft immediately without dismissing the keyboard or waiting for dictation. Clear the unchanged input in place after local queueing.

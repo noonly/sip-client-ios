@@ -2732,15 +2732,20 @@ struct DraftMedia {
 
 @MainActor
 private final class ComposerSnapshot: NSObject {
-    weak var editor: (any UITextInput)?
+    weak var responder: UIResponder?
     var text: String?
 
-    func clearIfUnchanged() {
-        guard let editor, let text,
-              let range = editor.textRange(from: editor.beginningOfDocument, to: editor.endOfDocument),
-              editor.text(in: range) == text else { return }
-        // End the current edit in place without resigning the keyboard responder.
-        editor.replace(range, withText: "")
+    func finishEditingForSend() {
+        guard let responder, responder.isFirstResponder else { return }
+        // Finish the old input session before another utterance can start. Reacquire
+        // the same editor in this event, without scheduling a later focus change.
+        UIView.performWithoutAnimation {
+            guard responder.resignFirstResponder() else { return }
+            // Start the next session with empty text, even before SwiftUI redraws.
+            if let view = responder as? UITextView { view.text = "" }
+            if let field = responder as? UITextField { field.text = "" }
+            responder.becomeFirstResponder()
+        }
     }
 }
 
@@ -2749,7 +2754,7 @@ private extension UIResponder {
         guard isFirstResponder, let editor = self as? any UITextInput else { return }
         editor.unmarkText()
         guard let range = editor.textRange(from: editor.beginningOfDocument, to: editor.endOfDocument) else { return }
-        snapshot.editor = editor
+        snapshot.responder = self
         snapshot.text = editor.text(in: range)
     }
 }
@@ -3441,26 +3446,26 @@ struct Conversation: View {
                                             to: nil, from: snapshot, for: nil)
         }
         let originalDraft = snapshot.text ?? draft
-        if draft != originalDraft { draft = originalDraft }
         let body = originalDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         let media = pendingMedia
         let quote = draftQuote
         guard model.storageAccountKey != nil, media != nil || !body.isEmpty else { return }
         submittingDraft = true
+        snapshot.finishEditingForSend()
+        draft = ""
         Task {
             var queued = false
             await model.send(to: recipient, text: body, media: media, quote: quote) {
                 queued = true
                 submittingDraft = false
                 if media != nil { pendingMedia = nil }
-                if draft == originalDraft {
-                    snapshot.clearIfUnchanged()
-                    draft = ""
-                }
                 if draftQuote == quote { draftQuote = nil }
                 returnToLatestMessage()
             }
-            if !queued { submittingDraft = false }
+            if !queued {
+                if draft.isEmpty { draft = originalDraft }
+                submittingDraft = false
+            }
         }
     }
 }
