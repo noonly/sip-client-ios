@@ -82,6 +82,7 @@ final class VoiceCall: NSObject, ObservableObject {
     private var peer: RTCPeerConnection?
     private var audioTrack: RTCAudioTrack?
     private var audioActive = false
+    var callNames: [String: String] = [:]
     private var provider: CXProvider?
     private let controller = CXCallController()
     private var systemID: UUID?
@@ -769,6 +770,7 @@ extension VoiceCall: @preconcurrency CXProviderDelegate {
     private func callUpdate(_ peer: String) -> CXCallUpdate {
         let update = CXCallUpdate()
         update.remoteHandle = CXHandle(type: .generic, value: peer)
+        update.localizedCallerName = callNames[peer] ?? peer
         update.supportsHolding = false
         update.supportsGrouping = false
         update.supportsUngrouping = false

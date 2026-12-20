@@ -305,7 +305,15 @@ final class PhoneModel: NSObject, ObservableObject {
     private var persistedHistoryKey: String?
     private var persistedHistory: [UUID: OutgoingMessage] = [:]
 
-    @Published private(set) var contactsData = Data()
+    @Published private(set) var contactsData = Data() {
+        didSet {
+            // Keep PushKit reporting synchronous without decoding contacts or avatars on arrival.
+            voice.callNames = SIPContact.byRecipient(contactsData, account: storageAccount).compactMapValues {
+                let name = $0.name.trimmingCharacters(in: .whitespacesAndNewlines)
+                return name.isEmpty ? nil : name
+            }
+        }
+    }
 
     private var storageAccount: SIPAccount? {
         account ?? rememberedLogin.map { SIPAccount(host: $0.host, port: $0.port, user: $0.user, password: "") }
@@ -1386,11 +1394,11 @@ final class PhoneModel: NSObject, ObservableObject {
         defer { managingAccounts = false }
         if signedIn { beginAccountSwitch() }
         history = loadHistory(key: target.historyKey)
-        loadContacts(for: target.historyKey)
         voice.prepareActivityLog(user: target.user, host: target.host, port: target.port)
         voice.restoreMissedCallBadge(user: target.user, host: target.host, port: target.port)
         target.store()
         rememberedLogin = target
+        loadContacts(for: target.historyKey)
         let start = ContinuousClock.now
         await restoreLogin()
         let elapsed = ContinuousClock.now - start
