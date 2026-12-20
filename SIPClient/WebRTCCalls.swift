@@ -94,6 +94,19 @@ final class VoiceCall: NSObject, ObservableObject {
     var needsCallTransport: Bool { hasSystemCall || needsRejectDelivery }
     var hasSystemCall: Bool { systemID != nil }
     private var pendingStart: UUID?
+    #if targetEnvironment(simulator)
+    // Simulator callservicesd ends calls with reason 55 when it cannot host the system UI.
+    private var ring: AVAudioPlayer?
+
+    private func startRing() {
+        guard NotificationPreferences.rings else { return }
+        let filename = NotificationPreferences.ringtone.filename ?? "AlertSoft.wav"
+        guard let url = Bundle.main.url(forResource: filename, withExtension: nil) else { return }
+        ring = try? AVAudioPlayer(contentsOf: url)
+        ring?.numberOfLoops = -1
+        ring?.play()
+    }
+    #endif
     private var timeout: Task<Void, Never>?
     private var negotiation: Task<Void, Never>?
     private var recovery: Task<Void, Never>?
@@ -178,10 +191,16 @@ final class VoiceCall: NSObject, ObservableObject {
                 return
             }
             let call = Session(id: callID, peer: event.sender, outgoing: false)
+            #if !targetEnvironment(simulator)
             configureProvider()
             systemID = event.id
+            #endif
             begin(call, phase: .incoming, seconds: min(25, Double(expires) - now.timeIntervalSince1970))
+            #if targetEnvironment(simulator)
+            startRing()
+            #else
             reportIncoming(event.id, caller: call.peer, adopted: true) {}
+            #endif
             publish("ringing", id: call.id, to: call.peer)
             return
         }
@@ -227,15 +246,20 @@ final class VoiceCall: NSObject, ObservableObject {
             if session == nil { error = MQTTChatError.unavailable.localizedDescription }
             return
         }
-        configureProvider()
         let uuid = UUID()
         let call = Session(id: uuid.uuidString.lowercased(), peer: number, outgoing: true)
+        #if targetEnvironment(simulator)
+        begin(call, phase: .connecting, seconds: 25)
+        sendInvite(call)
+        #else
+        configureProvider()
         systemID = uuid
         pendingStart = uuid
         begin(call, phase: .connecting, seconds: 25)
         let action = CXStartCallAction(call: uuid, handle: CXHandle(type: .generic, value: number))
         action.isVideo = false
         request(action)
+        #endif
     }
 
     func answer() async {
@@ -248,6 +272,10 @@ final class VoiceCall: NSObject, ObservableObject {
 
     private func acceptInvite() async {
         guard let call = session, !call.outgoing, call.stage == .ringing else { return }
+        #if targetEnvironment(simulator)
+        ring?.stop()
+        ring = nil
+        #endif
         session?.stage = .preparing
         session?.answeredAt = .now
         phase = .connecting
@@ -515,6 +543,10 @@ final class VoiceCall: NSObject, ObservableObject {
         recovery?.cancel()
         candidateDrain?.cancel()
         candidateDrain = nil
+        #if targetEnvironment(simulator)
+        ring?.stop()
+        ring = nil
+        #endif
         peer?.close()
         peer = nil
         audioTrack = nil
@@ -770,6 +802,10 @@ extension VoiceCall: @preconcurrency CXProviderDelegate {
         provider.reportCall(with: id, updated: callUpdate(call.peer))
         provider.reportOutgoingCall(with: id, startedConnectingAt: Date())
         action.fulfill()
+        sendInvite(call)
+    }
+
+    private func sendInvite(_ call: Session) {
         Task {
             guard self.session?.serial == call.serial else { return }
             do {

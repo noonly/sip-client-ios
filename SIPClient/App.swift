@@ -6374,8 +6374,8 @@ private extension Date {
 extension PhoneModel: @preconcurrency PKPushRegistryDelegate {
     func startVoIP() {
         guard registry == nil else { return }
-        voice.configureProvider()
         #if !targetEnvironment(simulator)
+        voice.configureProvider()
         let registry = PKPushRegistry(queue: .main)
         self.registry = registry
         registry.delegate = self
