@@ -94,7 +94,7 @@ enum NotificationPreferences {
         UserDefaults.standard.bool(forKey: conversationMutedKey(account: account, recipient: recipient))
     }
 
-    static func receivedMessage(id: UUID, duringCall: Bool) {
+    static func receivedMessage(id: UUID, sender: String, recipient: String, duringCall: Bool) {
         let messageTone = tone(messageToneKey)
         if UIApplication.shared.applicationState == .active {
             if !duringCall, enabled(inAppSoundKey, fallback: inAppSoundDefault) { play(messageTone) }
@@ -105,6 +105,7 @@ enum NotificationPreferences {
         }
         let content = UNMutableNotificationContent()
         content.title = Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String ?? "Crocodile Call"
+        content.userInfo = ["kind": "chat", "sender": sender, "recipient": recipient]
         content.body = AppLanguage.text("收到新消息")
         content.sound = messageTone.filename.map {
             UNNotificationSound(named: UNNotificationSoundName(rawValue: $0))

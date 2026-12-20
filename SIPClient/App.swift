@@ -25,8 +25,9 @@ struct ExtensionApp: App {
 
     var body: some Scene {
         WindowGroup {
+            let unreadMessages = model.unreadMessageCount
             let badge = IconBadgeUpdate(
-                count: model.signedIn ? model.unreadMessageCount + unreadMissedCalls : 0,
+                count: model.signedIn ? unreadMessages + unreadMissedCalls : 0,
                 isActive: scenePhase == .active
             )
             Group {
@@ -55,6 +56,7 @@ struct ExtensionApp: App {
                     launching = false
                     await model.registerMessageNotifications()
                     model.reloadSharedHistory()
+                    model.clearReadNotifications()
                     model.importSharedSends()
                     showSharedPhotos()
                     await model.processSharedPhotoQueue()
@@ -93,6 +95,9 @@ struct ExtensionApp: App {
                 if badge.isActive {
                     Task { await model.publishMessageDevice(force: count == 0) }
                 }
+            }
+            .onChange(of: unreadMessages) { previous, count in
+                if count < previous { model.clearReadNotifications() }
             }
             .onChange(of: model.signedIn) { _, signedIn in
                 if !signedIn { tab = .messages }
@@ -652,7 +657,8 @@ final class PhoneModel: ObservableObject {
         let state = message.delivery == .read ? "Read" : "Delivered"
         voice.logActivity("MESSAGE Incoming id=\(logID) type=\(messageType) from=\(sender) to=\(account.user) state=\(state)")
         if !NotificationPreferences.conversationIsMuted(account: account, recipient: sender) {
-            NotificationPreferences.receivedMessage(id: message.id, duringCall: voice.phase.active)
+            NotificationPreferences.receivedMessage(id: message.id, sender: sender, recipient: account.user,
+                                                      duringCall: voice.phase.active)
         }
         flushReceipts()
         return true
@@ -764,6 +770,50 @@ final class PhoneModel: ObservableObject {
         return true
     }
 
+    private var notificationCleanup: Task<Void, Never>?
+
+    fileprivate func clearReadNotifications() {
+        guard let key = storageAccountKey, !messagesPaused else { return }
+        notificationCleanup?.cancel()
+        let cutoff = Date.now
+        notificationCleanup = Task { [weak self] in
+            let center = UNUserNotificationCenter.current()
+            let delivered = await center.deliveredNotifications()
+            guard !Task.isCancelled, let self, !self.messagesPaused, !self.loggingOut,
+                  self.storageAccountKey == key, self.persistedHistoryKey == key,
+                  let user = self.storageAccount?.user, !delivered.isEmpty else { return }
+
+            // APNs supplies only the two peers. Wait for the last cursor page before
+            // treating an empty conversation as read, including after a cold start.
+            let synced = self.mqtt?.liveSince != nil
+            let unread = Set(self.history.lazy.filter(\.isUnread).map(\.recipient))
+            let ids = delivered.compactMap { notification -> String? in
+                guard notification.date <= cutoff else { return nil }
+                let request = notification.request
+                let info = request.content.userInfo
+                if request.trigger is UNPushNotificationTrigger {
+                    guard synced, info["recipient"] as? String == user,
+                          let sender = info["sender"] as? String, SIPAccount.validUser(sender),
+                          !unread.contains(sender), let aps = info["aps"] as? [String: Any],
+                          let alert = aps["alert"] as? [String: Any],
+                          alert["loc-key"] as? String == "收到新消息" else { return nil }
+                    return request.identifier
+                }
+                if info["kind"] as? String == "chat" {
+                    guard info["recipient"] as? String == user,
+                          let sender = info["sender"] as? String else { return nil }
+                    if synced && !unread.contains(sender) { return request.identifier }
+                }
+                // Older local alerts used the local message UUID without metadata.
+                guard request.trigger == nil, let id = UUID(uuidString: request.identifier),
+                      let message = self.persistedHistory[id], message.incoming == true,
+                      message.callLog == nil, message.delivery == .read else { return nil }
+                return request.identifier
+            }
+            if !ids.isEmpty { center.removeDeliveredNotifications(withIdentifiers: ids) }
+        }
+    }
+
     func showConversation(_ recipient: String) {
         if visibleConversation != recipient {
             stopComposing()
@@ -782,6 +832,7 @@ final class PhoneModel: ObservableObject {
             history[index].delivery = .read
         }
         if !unread.isEmpty { persistHistory(key: key) }
+        clearReadNotifications()
         flushReceipts()
     }
 
@@ -859,14 +910,17 @@ final class PhoneModel: ObservableObject {
                     guard let self, self.mqttGeneration == generation else { throw CancellationError() }
                     return try await self.accountSession.mqttTicket(for: account, forceRefresh: true)
                 }
-                transport.onCursor = { cursor in
+                transport.onCursor = { [weak self, weak transport] cursor in
+                    guard let self, self.mqttGeneration == generation else { return }
                     UserDefaults.standard.set(String(cursor), forKey: cursorKey)
+                    if transport?.liveSince != nil { self.clearReadNotifications() }
                 }
                 do {
                     let cursor = UserDefaults.standard.string(forKey: cursorKey).flatMap(Int64.init) ?? 0
                     try await transport.start(session: self.accountSession, cursor: cursor)
                     guard !Task.isCancelled, self.mqttGeneration == generation else { transport.close(); return }
                     self.mqtt = transport
+                    if transport.liveSince != nil { self.clearReadNotifications() }
                     self.voice.logActivity("MQTT connected")
                     self.voice.attach(transport, account: account) { [weak self] in
                         guard let self, self.mqttGeneration == generation else { throw CancellationError() }

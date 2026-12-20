@@ -1,5 +1,9 @@
 # 更新日志
 
+## 1.1.117 · 2026-12-20
+
+- Clear delivered chat alerts for read conversations on foreground entry, conversation opening and unread count decreases. Wait for MQTT catch-up before clearing remote alerts, and keep other accounts, unread conversations and call alerts intact.
+
 ## 1.1.116 · 2026-12-20
 
 - Reuse the login MQTT ticket on startup and reconnects while more than 30 seconds remain. Keep tickets in memory and clear them on logout or broker authentication rejection.
