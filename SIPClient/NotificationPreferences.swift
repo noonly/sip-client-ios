@@ -65,7 +65,14 @@ enum NotificationPreferences {
     }
 
     static func play(_ tone: NotificationTone) {
-        let name = tone.filename ?? "AlertSoft.wav"
+        playSound(named: tone.filename ?? "AlertSoft.wav")
+    }
+
+    static func playCallEnd() {
+        playSound(named: "CallEnd.wav")
+    }
+
+    private static func playSound(named name: String) {
         if let sound = systemSounds[name] {
             AudioServicesPlaySystemSound(sound)
             return

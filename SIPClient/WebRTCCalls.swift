@@ -94,6 +94,32 @@ final class VoiceCall: NSObject, ObservableObject {
     var needsCallTransport: Bool { hasSystemCall || needsRejectDelivery }
     var hasSystemCall: Bool { systemID != nil }
     private var pendingStart: UUID?
+    private var ringback: AVAudioPlayer?
+
+    // Ringing and CallKit audio activation may arrive in either order.
+    private func startRingbackIfReady() {
+        guard phase == .ringing, session?.outgoing == true, session?.accepted == false,
+              !hasSystemCall || systemAudio, ringback?.isPlaying != true,
+              let url = Bundle.main.url(forResource: "CallRingback", withExtension: "wav") else { return }
+        do {
+            let player = try AVAudioPlayer(contentsOf: url)
+            player.numberOfLoops = -1
+            guard player.play() else {
+                logActivity("WEBRTC call=\(serialLabel) ringback=unavailable")
+                return
+            }
+            ringback = player
+            logActivity("WEBRTC call=\(serialLabel) ringback=started")
+        } catch {
+            logActivity("WEBRTC call=\(serialLabel) ringbackError=\((error as NSError).code)")
+        }
+    }
+
+    private func stopRingback() {
+        ringback?.stop()
+        ringback = nil
+    }
+
     #if targetEnvironment(simulator)
     // Simulator callservicesd ends calls with reason 55 when it cannot host the system UI.
     private var ring: AVAudioPlayer?
@@ -220,7 +246,9 @@ final class VoiceCall: NSObject, ObservableObject {
             if call.outgoing && !call.accepted { finish(notify: false, outcome: action) }
         case "ringing" where call.outgoing && call.stage == .ringing:
             phase = .ringing
+            startRingbackIfReady()
         case "accept" where call.outgoing && call.stage == .ringing:
+            stopRingback()
             session?.accepted = true
             session?.stage = .awaitingAnswer
             phase = .connecting
@@ -505,6 +533,7 @@ final class VoiceCall: NSObject, ObservableObject {
 
     private func finish(notify: Bool, outcome: String, showFailure: Bool = true, fromProvider: Bool = false) {
         guard let call = session else { return }
+        stopRingback()
         // Keep the process runnable while the final signaling and call log are sent,
         // even after the active audio session is released on the lock screen.
         var backgroundTask = UIBackgroundTaskIdentifier.invalid
@@ -558,6 +587,8 @@ final class VoiceCall: NSObject, ObservableObject {
             audio.unlockForConfiguration()
             audioActive = false
         }
+        // The call session has been cleared, so duplicate end events cannot replay this cue.
+        NotificationPreferences.playCallEnd()
         muted = false
         speaker = false
         let seconds = call.connectedAt.map { $0.duration(to: .now).components.seconds }
@@ -862,9 +893,11 @@ extension VoiceCall: @preconcurrency CXProviderDelegate {
         let rtc = RTCAudioSession.sharedInstance()
         rtc.audioSessionDidActivate(audioSession)
         rtc.isAudioEnabled = true
+        startRingbackIfReady()
     }
 
     func provider(_ provider: CXProvider, didDeactivate audioSession: AVAudioSession) {
+        stopRingback()
         systemAudio = false
         let rtc = RTCAudioSession.sharedInstance()
         rtc.isAudioEnabled = false
