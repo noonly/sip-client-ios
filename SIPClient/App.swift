@@ -2692,6 +2692,12 @@ private struct CallPresentation: UIViewRepresentable {
     let contacts: [String: SIPContact]
     @Environment(\.locale) var locale
 
+    private var shouldShowControls: Bool {
+        // CallKit owns the answer and decline controls until the user accepts.
+        if voice.phase == .incoming && voice.hasSystemCall { return false }
+        return voice.phase != .idle || voice.error != nil
+    }
+
     final class Anchor: UIView {
         weak var attachedScene: UIWindowScene?
         var overlay: CallWindow?
@@ -2703,7 +2709,7 @@ private struct CallPresentation: UIViewRepresentable {
         }
 
         func refresh() {
-            guard let content, content.voice.phase != .idle || content.voice.error != nil else {
+            guard let content, content.shouldShowControls else {
                 overlay?.isHidden = true
                 overlay = nil
                 return
