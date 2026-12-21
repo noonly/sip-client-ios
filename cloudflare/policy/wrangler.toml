@@ -1,0 +1,6 @@
+name = "crocodile-call-policy"
+main = "worker.mjs"
+compatibility_date = "2026-12-17"
+workers_dev = true
+preview_urls = false
+routes = [{ pattern = "crocodile-call-policy.amazonberry.win", custom_domain = true }]

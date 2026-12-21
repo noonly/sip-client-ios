@@ -4,6 +4,21 @@ import Foundation
 import Security
 import UniformTypeIdentifiers
 
+enum LegalConsent {
+    // Change whenever either published document requires renewed consent.
+    static let version = "2026-12-21.1"
+    private static var defaults: UserDefaults { UserDefaults(suiteName: ShareInbox.group) ?? .standard }
+    private static func key(_ account: String) -> String {
+        "legalConsent." + SHA256.hash(data: Data(account.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+    static func accepted(_ account: String) -> Bool {
+        defaults.string(forKey: key(account)) == version
+    }
+    static func accept(_ account: String) {
+        defaults.set(version, forKey: key(account))
+    }
+}
+
 enum ShareInbox {
     static let group = "group.win.amazonberry.sipclient"
     static let maxPhotoRecipients = 50
@@ -332,6 +347,11 @@ enum ShareInbox {
     }
 
     static func currentSession() -> Session? {
+        guard let session = storedSession(), LegalConsent.accepted(session.key) else { return nil }
+        return session
+    }
+
+    private static func storedSession() -> Session? {
         guard let url = try? sessionURL(), let data = try? Data(contentsOf: url) else { return nil }
         return try? JSONDecoder().decode(Session.self, from: data)
     }
@@ -339,7 +359,7 @@ enum ShareInbox {
     static func publish(_ account: SIPAccount, recipients: [Recipient]) {
         guard let url = try? sessionURL() else { return }
         let snapshot = Session(host: account.host, port: account.port, user: account.user, recipients: recipients)
-        if let previous = currentSession(), previous.key != snapshot.key { clearSession() }
+        if let previous = storedSession(), previous.key != snapshot.key { clearSession() }
         if let group = keychainGroup { SavedSIPPassword.remove(for: snapshot.legacyCredentialKey, accessGroup: group) }
         if let data = try? JSONEncoder().encode(snapshot) {
             try? data.write(to: url, options: [.atomic, .completeFileProtection])
@@ -355,7 +375,7 @@ enum ShareInbox {
     }
 
     static func clearSession(removeCredentials: Bool = true) {
-        if removeCredentials, let previous = currentSession(), let group = keychainGroup {
+        if removeCredentials, let previous = storedSession(), let group = keychainGroup {
             SavedSIPPassword.remove(for: previous.legacyCredentialKey, accessGroup: group)
             SavedSIPPassword.remove(for: "share-attachment-session:" + previous.user + "@" + previous.host.lowercased(),
                                     accessGroup: group)

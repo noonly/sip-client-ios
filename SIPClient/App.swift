@@ -35,6 +35,9 @@ struct ExtensionApp: App {
             Group {
                 if launching {
                     StartupView()
+                } else if let saved = model.rememberedLogin, !LegalConsent.accepted(saved.historyKey) {
+                    ConsentPrompt(model: model, language: $language, saved: saved)
+                        .id(saved.historyKey)
                 } else if model.signedIn {
                     Dashboard(model: model, tab: $tab, language: $language, unreadMissedCalls: unreadMissedCalls)
                         .id(DashboardIdentity(language: language, accountKey: model.storageAccountKey))
@@ -464,9 +467,18 @@ final class PhoneModel: NSObject, ObservableObject {
 
     enum LoginMode { case remember, once, restore }
 
+    fileprivate func confirmAndRestore(_ saved: RememberedSIPLogin) async {
+        guard rememberedLogin?.historyKey == saved.historyKey else { return }
+        LegalConsent.accept(saved.historyKey)
+        objectWillChange.send()
+        await restoreLogin()
+        publishPhotoShareSession()
+        await processSharedPhotoQueue()
+    }
+
     func restoreLogin() async {
         guard account == nil, !connecting, !loggingOut,
-              let saved = rememberedLogin,
+              let saved = rememberedLogin, LegalConsent.accepted(saved.historyKey),
               let password = SavedSIPPassword.load(for: saved.credentialKey) else { return }
         _ = await login(host: saved.host, port: saved.port, user: saved.user,
                         password: password, mode: .restore)
@@ -480,8 +492,10 @@ final class PhoneModel: NSObject, ObservableObject {
         restoreError = nil
         defer { connecting = false }
         let candidate = SIPAccount(host: host, port: port, user: user, password: password)
+        guard mode != .restore || LegalConsent.accepted(candidate.storageKey) else { return false }
         do {
             _ = try await accountSession.mqttTicket(for: candidate)
+            if mode != .restore { LegalConsent.accept(candidate.storageKey) }
             voice.prepareActivityLog(user: user, host: host, port: port)
             voice.restoreMissedCallBadge(user: user, host: host, port: port)
             if mode == .remember {
@@ -1079,6 +1093,7 @@ final class PhoneModel: NSObject, ObservableObject {
             ShareInbox.clearSession()
             return
         }
+        guard LegalConsent.accepted(account.storageKey) else { return }
         let contacts = SIPContact.byRecipient(contactsData, account: account)
         let recipients = shareRecipients(account: account, contacts: contacts)
         ShareInbox.publish(account, recipients: recipients)
@@ -1536,6 +1551,68 @@ private struct LanguagePicker: View {
     }
 }
 
+private struct LegalLinks: View {
+    @Environment(\.locale) private var locale
+
+    private func url(_ page: String) -> URL {
+        URL(string: "https://crocodile-call-policy.amazonberry.win/")!
+            .appendingPathComponent(page)
+            .appending(queryItems: [URLQueryItem(name: "lang", value: locale.identifier)])
+    }
+
+    var body: some View {
+        Link(AppLanguage.text("用户协议"), destination: url("terms"))
+        Link(AppLanguage.text("隐私政策"), destination: url("privacy"))
+    }
+}
+
+private struct AgreementChoice: View {
+    @Binding var agreed: Bool
+
+    var body: some View {
+        Button { agreed.toggle() } label: {
+            HStack(alignment: .firstTextBaseline) {
+                Image(systemName: agreed ? "checkmark.square.fill" : "square")
+                    .foregroundStyle(Color.accentColor)
+                Text(AppLanguage.text("我已阅读并同意用户协议和隐私政策"))
+                    .font(.subheadline).foregroundStyle(.primary)
+            }
+        }
+        .accessibilityAddTraits(agreed ? .isSelected : [])
+    }
+}
+
+private struct ConsentPrompt: View {
+    @ObservedObject var model: PhoneModel
+    @Binding var language: AppLanguage
+    let saved: RememberedSIPLogin
+    @State private var agreed = false
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    LabeledContent(AppLanguage.text("账号 ID"), value: saved.user)
+                    LanguagePicker(language: $language)
+                }
+                Section {
+                    LegalLinks()
+                    AgreementChoice(agreed: $agreed)
+                }
+                Section {
+                    Button(AppLanguage.text("同意并继续")) {
+                        Task { await model.confirmAndRestore(saved) }
+                    }.disabled(!agreed || model.connecting || model.managingAccounts)
+                    Button(AppLanguage.text("退出登录"), role: .destructive) {
+                        Task { await model.logout() }
+                    }.disabled(model.connecting || model.managingAccounts)
+                }
+            }
+            .navigationTitle(AppLanguage.text("用户协议"))
+        }
+    }
+}
+
 struct Login: View {
     @ObservedObject var model: PhoneModel
     @Binding var language: AppLanguage
@@ -1544,6 +1621,7 @@ struct Login: View {
     @State private var user: String
     @State private var password = ""
     @State private var askingToRemember = false
+    @State private var agreedKey: String?
 
     init(model: PhoneModel, language: Binding<AppLanguage>) {
         self.model = model
@@ -1563,8 +1641,12 @@ struct Login: View {
         return RememberedSIPLogin(host: configuration.sipHost, port: configuration.sipPort, user: user).credentialKey
     }
 
+    private var previouslyAccepted: Bool {
+        !credentialKey.isEmpty && LegalConsent.accepted(ShareInbox.accountKey(user: user, host: configuration.sipHost))
+    }
+
     private var valid: Bool {
-        !credentialKey.isEmpty && !password.isEmpty
+        !credentialKey.isEmpty && !password.isEmpty && (previouslyAccepted || agreedKey == credentialKey)
     }
 
     var body: some View {
@@ -1598,6 +1680,14 @@ struct Login: View {
                         Text(AppLanguage.text("密码")).font(.subheadline).foregroundStyle(.secondary)
                         SecureField(AppLanguage.text("密码"), text: $password)
                             .textContentType(.password)
+                    }
+                }
+                Section {
+                    LegalLinks()
+                    if !previouslyAccepted {
+                        AgreementChoice(agreed: Binding(get: { agreedKey == credentialKey },
+                            set: { agreedKey = $0 ? credentialKey : nil }))
+                            .disabled(credentialKey.isEmpty)
                     }
                 }
                 Section {
@@ -1932,7 +2022,8 @@ private struct Dashboard: View {
                     }
 
                     Section {
-                        Link(AppLanguage.text("隐私政策"), destination: URL(string: "https://crocodile-call-policy.joey32083.workers.dev/")!)
+                        LegalLinks()
+                        Link("support@amazonberry.win", destination: URL(string: "mailto:support@amazonberry.win")!)
                         LabeledContent(AppLanguage.text("App 版本号"), value: AppBuildInfo.appVersion ?? "—")
                         LabeledContent(AppLanguage.text("编译版本号"), value: AppBuildInfo.buildRevision ?? "—")
                     }
@@ -6378,7 +6469,8 @@ extension PhoneModel: @preconcurrency PKPushRegistryDelegate {
     }
 
     private func receiveVoIP(_ payload: PKPushPayload, required: Bool, completion: @escaping () -> Void) {
-        let user = loggingOut ? nil : account?.user ?? rememberedLogin?.user
+        let confirmed = storageAccountKey.map(LegalConsent.accepted) ?? false
+        let user = loggingOut || !confirmed ? nil : account?.user ?? rememberedLogin?.user
         guard voice.reportPush(payload.dictionaryPayload, user: user, required: required,
                                completion: completion) else { return }
         if UIApplication.shared.applicationState == .background { messagesPaused = true }
