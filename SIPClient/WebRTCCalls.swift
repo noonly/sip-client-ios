@@ -96,6 +96,10 @@ final class VoiceCall: NSObject, ObservableObject {
     var hasSystemCall: Bool { systemID != nil }
     private var pendingStart: UUID?
     private var ringback: AVAudioPlayer?
+    private var endTone: AVAudioPlayer?
+    private var endToneTimeout: Task<Void, Never>?
+    private var releaseAfterTone: (() -> Void)?
+
 
     // Ringing and CallKit audio activation may arrive in either order.
     private func startRingbackIfReady() {
@@ -334,9 +338,9 @@ final class VoiceCall: NSObject, ObservableObject {
         endLocal()
     }
 
-    private func endLocal(fromProvider: Bool = false) {
+    private func endLocal(action: CXEndCallAction? = nil) {
         let outcome = session.map { !$0.outgoing && !$0.accepted } == true ? "reject" : "hangup"
-        finish(notify: true, outcome: outcome, showFailure: false, fromProvider: fromProvider)
+        finish(notify: true, outcome: outcome, showFailure: false, fromProvider: action != nil, endAction: action)
     }
 
     func toggleMute() {
@@ -378,6 +382,7 @@ final class VoiceCall: NSObject, ObservableObject {
     }
 
     private func begin(_ call: Session, phase: Phase, seconds: Double) {
+        completeEndTone()
         error = nil
         endedConnectedSeconds = nil
         session = call
@@ -551,7 +556,43 @@ final class VoiceCall: NSObject, ObservableObject {
         transport.enqueueCall(to: recipient, callID: id, action: action, payload: Data("{}".utf8))
     }
 
-    private func finish(notify: Bool, outcome: String, showFailure: Bool = true, fromProvider: Bool = false) {
+    private func playEndTone(onCallRoute: Bool, completion: @escaping () -> Void) {
+        guard onCallRoute, let url = Bundle.main.url(forResource: "CallEnd", withExtension: "wav"),
+              let player = try? AVAudioPlayer(contentsOf: url) else {
+            completion()
+            NotificationPreferences.playCallEnd()
+            return
+        }
+        endTone = player
+        releaseAfterTone = completion
+        player.delegate = self
+        guard player.play() else {
+            completeEndTone(fallback: true)
+            return
+        }
+        let route = AVAudioSession.sharedInstance().currentRoute.outputs.map { $0.portType.rawValue }
+        logActivity("WEBRTC endTone route=\(route.joined(separator: ","))")
+        // Audio interruptions can prevent the delegate callback. Never leave CallKit waiting.
+        endToneTimeout = Task { [weak self, weak player] in
+            do { try await Task.sleep(for: .milliseconds(800)) } catch { return }
+            guard let self, let player, self.endTone === player else { return }
+            self.completeEndTone()
+        }
+    }
+
+    private func completeEndTone(fallback: Bool = false) {
+        guard let release = releaseAfterTone else { return }
+        releaseAfterTone = nil
+        endToneTimeout?.cancel()
+        endToneTimeout = nil
+        endTone?.stop()
+        endTone = nil
+        release()
+        if fallback { NotificationPreferences.playCallEnd() }
+    }
+
+    private func finish(notify: Bool, outcome: String, showFailure: Bool = true, fromProvider: Bool = false,
+                        endAction: CXEndCallAction? = nil) {
         guard let call = session else { return }
         stopRingback()
         // Keep the process runnable while the final signaling and call log are sent,
@@ -576,10 +617,10 @@ final class VoiceCall: NSObject, ObservableObject {
         }
         pushUser = nil
         let managed = hasSystemCall
-        if let id = systemID, !fromProvider {
-            provider?.reportCall(with: id, endedAt: Date(), reason: outcome == "failed" ? .failed :
-                                 (outcome == "timeout" || (outcome == "cancel" && !call.accepted)) ? .unanswered : .remoteEnded)
-        }
+        let endedID = systemID
+        let endedAt = Date()
+        let reason: CXCallEndedReason = outcome == "failed" ? .failed :
+            (outcome == "timeout" || (outcome == "cancel" && !call.accepted)) ? .unanswered : .remoteEnded
         let started = pendingStart == nil
         pendingStart = nil
         systemID = nil
@@ -600,19 +641,26 @@ final class VoiceCall: NSObject, ObservableObject {
         ring?.stop()
         ring = nil
         #endif
+        // Stop both media directions immediately. Only the local audio route stays alive for the cue.
+        audioTrack?.isEnabled = false
         peer?.close()
         peer = nil
         audioTrack = nil
-        if audioActive {
-            let audio = RTCAudioSession.sharedInstance()
-            audio.lockForConfiguration()
-            try? audio.overrideOutputAudioPort(.none)
-            if managed { audio.isAudioEnabled = false } else { try? audio.setActive(false) }
-            audio.unlockForConfiguration()
-            audioActive = false
+        let hadAudio = audioActive
+        audioActive = false
+        playEndTone(onCallRoute: managed ? systemAudio : hadAudio) { [provider] in
+            if hadAudio {
+                let audio = RTCAudioSession.sharedInstance()
+                audio.lockForConfiguration()
+                try? audio.overrideOutputAudioPort(.none)
+                if managed { audio.isAudioEnabled = false } else { try? audio.setActive(false) }
+                audio.unlockForConfiguration()
+            }
+            if let id = endedID, !fromProvider {
+                provider?.reportCall(with: id, endedAt: endedAt, reason: reason)
+            }
+            endAction?.fulfill(withDateEnded: endedAt)
         }
-        // The call session has been cleared, so duplicate end events cannot replay this cue.
-        NotificationPreferences.playCallEnd()
         muted = false
         speaker = false
         let seconds = call.connectedAt.map { $0.duration(to: .now).components.seconds }
@@ -737,6 +785,18 @@ extension VoiceCall: RTCPeerConnectionDelegate {
     }
 }
 
+extension VoiceCall: AVAudioPlayerDelegate {
+    func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
+        guard endTone === player else { return }
+        completeEndTone(fallback: !flag)
+    }
+
+    func audioPlayerDecodeErrorDidOccur(_ player: AVAudioPlayer, error: Error?) {
+        guard endTone === player else { return }
+        completeEndTone(fallback: true)
+    }
+}
+
 extension VoiceCall: @preconcurrency CXProviderDelegate {
     func configureProvider() {
         let ringtone = NotificationPreferences.rings ? NotificationPreferences.ringtone.filename : "AlertSilent.wav"
@@ -838,8 +898,9 @@ extension VoiceCall: @preconcurrency CXProviderDelegate {
     }
 
     func providerDidReset(_ provider: CXProvider) {
-        if hasSystemCall { finish(notify: true, outcome: "failed") }
         systemAudio = false
+        completeEndTone(fallback: true)
+        if hasSystemCall { finish(notify: true, outcome: "failed", fromProvider: true) }
     }
 
     func provider(_ provider: CXProvider, perform action: CXStartCallAction) {
@@ -903,8 +964,7 @@ extension VoiceCall: @preconcurrency CXProviderDelegate {
     func provider(_ provider: CXProvider, perform action: CXEndCallAction) {
         guard action.callUUID == systemID else { action.fail(); return }
         logActivity("CALLKIT endAction id=\(serialLabel)")
-        endLocal(fromProvider: true)
-        action.fulfill()
+        endLocal(action: action)
     }
 
     func provider(_ provider: CXProvider, perform action: CXSetMutedCallAction) {
@@ -926,6 +986,7 @@ extension VoiceCall: @preconcurrency CXProviderDelegate {
     func provider(_ provider: CXProvider, didDeactivate audioSession: AVAudioSession) {
         stopRingback()
         systemAudio = false
+        completeEndTone(fallback: true)
         logActivity("CALLKIT audio=deactivated")
         let rtc = RTCAudioSession.sharedInstance()
         rtc.isAudioEnabled = false
