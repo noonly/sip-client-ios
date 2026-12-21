@@ -2990,7 +2990,8 @@ private struct ChatInput: UIViewRepresentable {
         let editor = uiView.editor
         let line = ceil((editor.font ?? UIFont.preferredFont(forTextStyle: .body)).lineHeight)
         let height = editor.sizeThatFits(CGSize(width: width, height: CGFloat.greatestFiniteMagnitude)).height
-        return CGSize(width: width, height: min(line * 5, max(line, ceil(height))))
+        let padding = editor.textContainerInset.top + editor.textContainerInset.bottom
+        return CGSize(width: width, height: max(48, min(line * 5 + padding, max(line + padding, ceil(height)))))
     }
 
     static func dismantleUIView(_ view: ChatInputView, coordinator: ()) {
@@ -3002,6 +3003,7 @@ private struct ChatInput: UIViewRepresentable {
 
 @MainActor
 private final class ChatInputView: UIView, UITextViewDelegate {
+    static let contentInsets = UIEdgeInsets(top: 12, left: 14, bottom: 12, right: 0)
     private(set) var editor = UITextView()
     var onChange: ((String) -> Void)?
     var onFocus: ((Bool) -> Void)?
@@ -3019,7 +3021,8 @@ private final class ChatInputView: UIView, UITextViewDelegate {
         input.backgroundColor = .clear
         input.font = .preferredFont(forTextStyle: .body)
         input.adjustsFontForContentSizeCategory = true
-        input.textContainerInset = .zero
+        // Keep the whole visible text area tappable, including the space around the first line.
+        input.textContainerInset = Self.contentInsets
         input.textContainer.lineFragmentPadding = 0
         input.showsVerticalScrollIndicator = false
         input.delegate = self
@@ -3364,11 +3367,10 @@ struct Conversation: View {
                                 .overlay(alignment: .leading) {
                                     if draft.isEmpty {
                                         Text(AppLanguage.text("输入消息")).foregroundStyle(.placeholder)
+                                            .padding(.leading, ChatInputView.contentInsets.left)
                                             .allowsHitTesting(false).accessibilityHidden(true)
                                     }
                                 }
-                                .padding(.leading, 14)
-                                .padding(.vertical, 12)
                                 .frame(maxWidth: .infinity, minHeight: 48)
 
                             Button(action: beginRecording) {
