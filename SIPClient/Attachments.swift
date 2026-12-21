@@ -1,5 +1,6 @@
 import AVFoundation
 import CryptoKit
+import ImageIO
 import PhotosUI
 import SwiftUI
 import UniformTypeIdentifiers
@@ -31,6 +32,30 @@ struct ChatAttachment: Codable, Equatable {
     var duration: Double? = nil
     var sentAtUnix: Double? = nil
     var localStorageID: String? = nil
+    var width: Int? = nil
+    var height: Int? = nil
+
+    var pixelSize: CGSize? {
+        guard let width, let height, (1...100_000).contains(width), (1...100_000).contains(height) else { return nil }
+        return CGSize(width: width, height: height)
+    }
+
+    mutating func readImageDimensions(data: Data = Data(), file: URL? = nil) {
+        guard isImage, pixelSize == nil else { return }
+        let options = [kCGImageSourceShouldCache: false] as CFDictionary
+        let source = file.map { CGImageSourceCreateWithURL($0 as CFURL, options) } ?? CGImageSourceCreateWithData(data as CFData, options)
+        guard let source, let size = Self.imageDimensions(source) else { return }
+        width = Int(size.width)
+        height = Int(size.height)
+    }
+
+    static func imageDimensions(_ source: CGImageSource) -> CGSize? {
+        guard let values = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = values[kCGImagePropertyPixelWidth] as? Int, (1...100_000).contains(width),
+              let height = values[kCGImagePropertyPixelHeight] as? Int, (1...100_000).contains(height) else { return nil }
+        let orientation = values[kCGImagePropertyOrientation] as? Int ?? 1
+        return (5...8).contains(orientation) ? CGSize(width: height, height: width) : CGSize(width: width, height: height)
+    }
 
     var localFileID: String { localStorageID ?? url.lastPathComponent }
     var isLocalOnly: Bool { url.scheme == "sipclient-local" }
@@ -65,13 +90,6 @@ struct ChatAttachment: Codable, Equatable {
         return String(stem.prefix(54 - ext.count)) + "." + ext
     }
 
-    func wireText(sentAt: Date? = nil) throws -> String {
-        guard !isLocalOnly else { throw AttachmentError.upload }
-        let wire = Wire(id: url.lastPathComponent, kind: kind, name: Self.fileName(name), duration: duration,
-                        sentAtUnix: kind == .image ? sentAt?.timeIntervalSince1970 : nil)
-        return Self.prefix + (try JSONEncoder().encode(wire)).base64EncodedString()
-    }
-
     func fileAt(_ base: URL) -> URL? {
         let id = url.lastPathComponent
         guard Self.validID(id) else { return nil }
@@ -80,7 +98,7 @@ struct ChatAttachment: Codable, Equatable {
         return url == expected || (base == ServerConfiguration.defaultMediaURL && url == previous) ? expected : nil
     }
 
-    fileprivate static func validID(_ id: String) -> Bool {
+    static func validID(_ id: String) -> Bool {
         id.range(of: #"^[a-f0-9]{48}$"#, options: .regularExpression) != nil
     }
 
@@ -99,6 +117,86 @@ struct ChatAttachment: Codable, Equatable {
         legacy.localStorageID = nil
         return legacy
     }
+}
+
+/// Prepare the actual upload bytes once, before the message and local preview are created.
+struct PhotoUploadImage {
+    static let maximumSide = 2560
+    static let jpegQuality = 0.85
+    let data: Data
+    let fileExtension: String
+
+    static func prepare(_ data: Data, original: Bool) throws -> Self {
+        let options = [kCGImageSourceShouldCache: false] as CFDictionary
+        guard let source = CGImageSourceCreateWithData(data as CFData, options) else { throw AttachmentError.download }
+        return try prepare(source, originalSize: data.count, original: original) { data }
+    }
+
+    static func prepare(file: URL, original: Bool) throws -> Self {
+        let options = [kCGImageSourceShouldCache: false] as CFDictionary
+        guard let source = CGImageSourceCreateWithURL(file as CFURL, options) else { throw AttachmentError.download }
+        let size = try file.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+        return try prepare(source, originalSize: size, original: original) { try Data(contentsOf: file) }
+    }
+
+    private static func prepare(_ source: CGImageSource, originalSize: Int, original: Bool,
+                                readOriginal: () throws -> Data) throws -> Self {
+        guard originalSize > 0, let identifier = CGImageSourceGetType(source),
+              let ext = UTType(identifier as String)?.preferredFilenameExtension,
+              let size = ChatAttachment.imageDimensions(source) else { throw AttachmentError.download }
+        let limit = ShareInbox.maxBytes
+        // Preserve animated images as well as explicit original-quality sends.
+        if original || CGImageSourceGetCount(source) > 1 {
+            guard originalSize <= limit else { throw AttachmentError.size }
+            return Self(data: try readOriginal(), fileExtension: ext)
+        }
+        let longest = max(size.width, size.height)
+        let options = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceThumbnailMaxPixelSize: min(maximumSide, Int(longest))
+        ] as CFDictionary
+        guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options) else { throw AttachmentError.download }
+        let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
+        let sourceHasAlpha = properties?[kCGImagePropertyHasAlpha] as? Bool
+        let hasAlpha = identifier as String != UTType.jpeg.identifier && sourceHasAlpha != false && hasTransparency(image)
+        let format: UTType = hasAlpha ? .png : .jpeg
+        let output = NSMutableData()
+        guard let destination = CGImageDestinationCreateWithData(output, format.identifier as CFString, 1, nil) else {
+            throw AttachmentError.download
+        }
+        let settings = [kCGImageDestinationLossyCompressionQuality: jpegQuality] as CFDictionary
+        CGImageDestinationAddImage(destination, image, settings)
+        guard CGImageDestinationFinalize(destination), output.length > 0 else { throw AttachmentError.download }
+        // The original may already be more efficiently encoded, even at a higher resolution.
+        if originalSize <= limit, originalSize <= output.length {
+            return Self(data: try readOriginal(), fileExtension: ext)
+        }
+        guard output.length <= limit else { throw AttachmentError.size }
+        return Self(data: output as Data, fileExtension: hasAlpha ? "png" : "jpg")
+    }
+
+    private static func hasTransparency(_ image: CGImage) -> Bool {
+        guard [.first, .last, .premultipliedFirst, .premultipliedLast, .alphaOnly].contains(image.alphaInfo) else {
+            return false
+        }
+        // ImageIO can return an opaque photo in a bitmap with an alpha channel.
+        // Examine the actual pixel alpha values before choosing a lossless PNG.
+        guard let context = CGContext(data: nil, width: image.width, height: image.height,
+                                      bitsPerComponent: 8, bytesPerRow: image.width * 4,
+                                      space: CGColorSpaceCreateDeviceRGB(),
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue),
+              let data = context.data else { return true }
+        context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        let bytes = data.assumingMemoryBound(to: UInt8.self)
+        for row in 0..<image.height {
+            let pixels = bytes.advanced(by: row * context.bytesPerRow)
+            for column in 0..<image.width where pixels[column * 4 + 3] != 255 { return true }
+        }
+        return false
+    }
+
 }
 
 @MainActor
@@ -133,24 +231,30 @@ struct AttachmentService {
     private func upload(_ data: Data, name: String, kind: MediaKind, route: String,
                         header: (name: String, value: String), retainLocalCopy: Bool) async throws -> ChatAttachment {
         guard !data.isEmpty, data.count <= Self.maxSize else { throw AttachmentError.size }
+        if kind == .image { try await session.beginImageUpload() }
+        defer { if kind == .image { session.finishImageUpload() } }
+        try Task.checkCancellation()
         let base = Self.base(for: kind)
         let (result, status) = try await session.authorized(account) { token in
-            var request = URLRequest(url: base.appendingPathComponent(route), timeoutInterval: 45)
+            var request = URLRequest(url: base.appendingPathComponent(route), timeoutInterval: kind == .image ? 180 : 45)
             request.httpMethod = "POST"
             request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
             request.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
             request.setValue(header.value, forHTTPHeaderField: header.name)
-            let (result, response) = try await URLSession.shared.upload(
-                for: request, from: data, delegate: RejectRedirects()
+            let (result, response) = try await EdgeRouting.shared.upload(
+                for: request, from: data
             )
             return (result, (response as? HTTPURLResponse)?.statusCode ?? 0)
         }
         if status == 422 { throw AttachmentError.recipient }
         if status == 413 { throw AttachmentError.size }
-        guard status == 201, let id = String(data: result, encoding: .utf8),
+        guard status == 201 else { throw AttachmentError.uploadHTTP(status) }
+        guard let id = String(data: result, encoding: .utf8),
               ChatAttachment.validID(id) else { throw AttachmentError.upload }
         if !retainLocalCopy {
-            return ChatAttachment(kind: kind, name: ChatAttachment.fileName(name), url: base.appendingPathComponent("files").appendingPathComponent(id))
+            var attachment = ChatAttachment(kind: kind, name: ChatAttachment.fileName(name), url: base.appendingPathComponent("files").appendingPathComponent(id))
+            attachment.readImageDimensions(data: data)
+            return attachment
         }
         return try saveOutgoing(id: id, name: name, kind: kind, base: base, data: data)
     }
@@ -206,7 +310,7 @@ struct AttachmentService {
             request.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
             for (name, value) in headers { request.setValue(value, forHTTPHeaderField: name) }
             request.httpBody = body
-            let (data, response) = try await URLSession.shared.data(for: request, delegate: RejectRedirects())
+            let (data, response) = try await EdgeRouting.shared.data(for: request)
             return (data, (response as? HTTPURLResponse)?.statusCode ?? 0)
         }
         if status == 422 { throw AttachmentError.recipient }
@@ -234,9 +338,10 @@ struct AttachmentService {
                               data: Data = Data(), file: URL? = nil) throws -> ChatAttachment {
         let safeName = ChatAttachment.fileName(name)
         let duration = kind == .voice ? try? AVAudioPlayer(data: data).duration : nil
-        let attachment = ChatAttachment(kind: kind, name: safeName,
+        var attachment = ChatAttachment(kind: kind, name: safeName,
                                         url: base.appendingPathComponent("files").appendingPathComponent(id),
                                         duration: duration)
+        attachment.readImageDimensions(data: data, file: file)
         let destination = try localFile(attachment, outgoing: true)
         try FileManager.default.createDirectory(at: destination.deletingLastPathComponent(),
                                                 withIntermediateDirectories: true)
@@ -305,7 +410,7 @@ struct AttachmentService {
         let (source, status) = try await session.authorized(account) { token in
             var request = URLRequest(url: url, timeoutInterval: attachment.isVideo ? 120 : 30)
             request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
-            let (source, response) = try await URLSession.shared.download(for: request, delegate: RejectRedirects())
+            let (source, response) = try await EdgeRouting.shared.download(for: request)
             let status = (response as? HTTPURLResponse)?.statusCode ?? 0
             guard status == 200 else {
                 try? FileManager.default.removeItem(at: source)
@@ -325,25 +430,18 @@ struct AttachmentService {
     }
 }
 
-final class RejectRedirects: NSObject, URLSessionTaskDelegate {
-    func urlSession(_ session: URLSession, task: URLSessionTask,
-                    willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
-                    completionHandler: @escaping (URLRequest?) -> Void) {
-        completionHandler(nil)
-    }
-}
-
 enum AttachmentError: LocalizedError {
     case configuration, size, videoSize, upload, download, permission, recording, recipient
 
-    case downloadHTTP(Int)
+    case downloadHTTP(Int), uploadHTTP(Int)
 
     var errorDescription: String? {
         switch self {
-        case .configuration: AppLanguage.text("当前 SIP 账号无法使用附件服务。")
+        case .configuration: AppLanguage.text("当前账号无法使用附件服务。")
         case .recipient: AppLanguage.text("找不到可以接收附件的账号。")
         case .videoSize: AppLanguage.text("视频大小不能超过 500 MB。")
         case .size: AppLanguage.text("附件不能为空，且大小不能超过 10 MB。")
+        case .uploadHTTP(let status): AppLanguage.text("附件上传失败，请稍后再试。") + " (HTTP \(status))"
         case .upload: AppLanguage.text("附件上传失败，请稍后再试。")
         case .download: AppLanguage.text("无法下载附件，链接可能已失效。")
         case .downloadHTTP(let code):

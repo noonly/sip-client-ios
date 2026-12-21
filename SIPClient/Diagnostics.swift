@@ -21,6 +21,43 @@ struct DiagnosticReport: Sendable {
         "^\(date) ATTACHMENT Download id=\(id) type=(?:text|voice|image|file) status=(?:[1-5][0-9]{2}|Network|Auth|InvalidFile|LocalFile)$",
         "^\(date) REGISTER state=[A-Za-z]{1,32} code=[0-9]{1,3} reason=[A-Za-z]{1,32}$"
     ].joined(separator: "|"))
+    // Keep the extended allowlist in sync with cloudflare/diagnostics/worker.mjs.
+    private static let extended = try! NSRegularExpression(pattern: [
+        "^\(date) APP active=(?:true|false)$",
+        "^\(date) COMPOSER focus=(?:true|false)$",
+        "^\(date) COMPOSER keyboard=(?:shown|hidden)$",
+        "^\(date) COMPOSER tap id=[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12} focused=(?:true|false) editor=(?:true|false) marked=(?:true|false) media=(?:true|false)$",
+        "^\(date) COMPOSER send (?:id=[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12} )?focused=(?:true|false) edit=(?:noEditor|empty|changed|deleted|replaced)$",
+        "^\(date) COMPOSER (?:queued|notQueued|skipped) id=[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}$",
+        "^\(date) COMPOSER next id=[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12} elapsedMs=[0-9]{1,5} focused=(?:true|false)$",
+        "^\(date) MESSAGE Failed id=[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12} mqtt=(?:true|false)$",
+        "^\(date) MQTT (?:connecting|caughtUp|connected|disconnected; reconnecting)$",
+        "^\(date) MQTT connectMs=[0-9]{1,9}$",
+        "^\(date) EDGE (?:wifi|cell|other) (?:auth|attach|logs) (?:dns=[0-9]{1,6} best=[0-9]{1,6} count=[0-3]|(?:edge|dns) tcp=[0-9]{1,6} tls=[0-9]{1,6} first=[0-9]{1,6}|fail=-?[0-9]{1,6})$",
+        "^\(date) MQTT connected typing=(?:true|false) calls=(?:true|false)$",
+        "^\(date) MQTT disconnected retrySeconds=[0-9]{1,2}$",
+        "^\(date) PUSH message device=(?:registered|removed)$",
+        "^\(date) PUSH permissions alert=(?:enabled|disabled|notSupported|unknown) sound=(?:enabled|disabled|notSupported|unknown) lockScreen=(?:enabled|disabled|notSupported|unknown)$",
+        "^\(date) PUSH removed count=[0-9]{1,9} synced=(?:true|false)$",
+        "^\(date) BADGE local count=[0-9]{1,9} active=(?:true|false)$",
+        "^\(date) BADGE local failed count=[0-9]{1,9} attempt=[1-3] code=-?[0-9]{1,19}$",
+        "^\(date) BADGE sync skipped (?:missing account, token or environment|cache count=[0-9]{1,9})$",
+        "^\(date) BADGE synced count=[0-9]{1,9} forced=(?:true|false) remove=(?:true|false)$",
+        "^\(date) BADGE sync failed count=[0-9]{1,9} attempt=[1-4] remove=(?:true|false)$",
+        "^\(date) WEBRTC background call retained$",
+        "^\(date) WEBRTC call=[0-9A-Fa-f]{8} (?:direction=(?:incoming|outgoing)|turn-request|turn-ready|ice-state=[0-9]{1,2}|connected(?: answerToConnectMs=[0-9]{1,9})?)$"
+    ].joined(separator: "|"))
+
+    var basicText: String {
+        let lines = text.split(separator: "\n").filter { !Self.isExtended(String($0)) }
+        guard lines.contains(where: { !$0.hasPrefix("DAY ") }) else { return "" }
+        return lines.joined(separator: "\n")
+    }
+
+    private static func isExtended(_ line: String) -> Bool {
+        extended.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)) != nil
+    }
+
     private static let packetID = try! NSRegularExpression(pattern: "^" + id + "$")
 
     init(days: [SIPActivityLog.DayLog]) {
@@ -76,7 +113,7 @@ struct DiagnosticReport: Sendable {
                 }
             } else {
                 let event = Self.normalized(line)
-                if Self.isEvent(event) { entries.append(event) }
+                if Self.isEvent(event) || Self.isExtended(event) { entries.append(event) }
             }
         }
         return entries
@@ -145,7 +182,7 @@ enum DiagnosticSubmissionError: Error {
 
     var diagnosticCode: String {
         switch self {
-        case .unsupportedAccount: return "SIP_ACCOUNT"
+        case .unsupportedAccount: return "UNSUPPORTED_ACCOUNT"
         case .credentialsRejected: return "AUTH_LOGIN · HTTP 401"
         case .invalidTokenResponse: return "AUTH_RESPONSE"
         case .invalidReportID: return "REPORT_ID"
@@ -166,8 +203,40 @@ final class AccountSession {
 
     private static let auth = URL(string: "https://auth.amazonberry.win/auth/token/")!
     private var access: (key: String, token: String, expiry: Date)?
+    private var mqttCache: (key: String, ticket: MQTTChatTicket, expiry: ContinuousClock.Instant)?
     private var generation = UUID()
     private var pendingToken: Task<String, Error>?
+    static let imageUploadLimit = 3
+    private var activeImageUploads = 0
+    private var imageWaiters: [(UUID, CheckedContinuation<Void, Error>)] = []
+
+    // Acquire before requesting a token so time in the queue cannot age it.
+    // Other requests, including text messages and calls, do not use this gate.
+    func beginImageUpload() async throws {
+        try Task.checkCancellation()
+        if activeImageUploads < Self.imageUploadLimit {
+            activeImageUploads += 1
+            return
+        }
+        let id = UUID()
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                imageWaiters.append((id, continuation))
+            }
+        } onCancel: {
+            Task { @MainActor in
+                guard let index = self.imageWaiters.firstIndex(where: { $0.0 == id }) else { return }
+                self.imageWaiters.remove(at: index).1.resume(throwing: CancellationError())
+            }
+        }
+    }
+
+    func finishImageUpload() {
+        // Transfer the slot directly to the oldest queued image.
+        if imageWaiters.isEmpty { activeImageUploads -= 1 }
+        else { imageWaiters.removeFirst().1.resume() }
+    }
+
     private let keychainGroup: String?
     private let keyPrefix: String
 
@@ -190,10 +259,10 @@ final class AccountSession {
     }
 
     #if !PHOTO_SHARE_EXTENSION
-    func submit(_ report: DiagnosticReport, account: SIPAccount) async throws -> String {
+    func submit(_ report: DiagnosticReport, account: SIPAccount, basic: Bool = false) async throws -> String {
         guard Self.supports(account) else { throw DiagnosticSubmissionError.unsupportedAccount }
         let (data, status) = try await authorized(account) { token in
-            try await self.upload(report, token: token)
+            try await self.upload(basic ? report.basicText : report.text, token: token)
         }
         if status == 401, let body = try? JSONDecoder().decode([String: String].self, from: data),
            let code = body["error"],
@@ -231,23 +300,54 @@ final class AccountSession {
         guard status == 200 else { throw DiagnosticSubmissionError.http(stage, status) }
     }
 
-    func sendSharedMessage(_ account: SIPAccount, id: UUID, recipient: String, body: String, sentAt: Date) async throws {
-        let cpim = CPIMMessage.text(body, id: id, from: account.identity,
-                                    to: "sip:\(recipient)@\(account.host)", sentAt: sentAt, reference: nil)
-        let payload = try JSONEncoder().encode(["id": id.uuidString, "recipient": recipient,
-                                                "body": cpim, "format": "cpim"])
+    func turnCredentials(for account: SIPAccount) async throws -> TURNResponse {
         let (data, status) = try await authorized(account) { token in
-            var request = URLRequest(url: Self.auth.appendingPathComponent("message"), timeoutInterval: 20)
+            var request = URLRequest(url: Self.auth.appendingPathComponent("turn"), timeoutInterval: 12)
             request.httpMethod = "POST"
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
-            return try await send(request, body: payload, stage: "SHARE_SEND")
+            return try await send(request, body: Data("{}".utf8), stage: "TURN")
         }
-        guard status == 202,
-              let result = try? JSONDecoder().decode([String: String].self, from: data),
-              result["id"] == id.uuidString else {
-            throw DiagnosticSubmissionError.http("SHARE_SEND", status)
+        guard status == 200 else { throw DiagnosticSubmissionError.http("TURN", status) }
+        let result = try JSONDecoder().decode(TURNResponse.self, from: data)
+        guard result.expires > Int64(Date.now.timeIntervalSince1970) + 35,
+              !result.iceServers.isEmpty else { throw DiagnosticSubmissionError.invalidTokenResponse }
+        return result
+    }
+
+    func discardMQTTTicket(_ ticket: MQTTChatTicket) {
+        if mqttCache?.ticket.accessToken == ticket.accessToken { mqttCache = nil }
+    }
+
+    func mqttTicket(for account: SIPAccount, forceRefresh: Bool = false) async throws -> MQTTChatTicket {
+        let key = storageKey(account)
+        let now = ContinuousClock.now
+        if !forceRefresh, let cached = mqttCache, cached.key == key,
+           cached.expiry > now + .seconds(30) {
+            // The watchdog must use the remaining lifetime, not the original TTL.
+            return MQTTChatTicket(username: cached.ticket.username, accessToken: cached.ticket.accessToken,
+                                  expiresIn: Int(now.duration(to: cached.expiry).components.seconds))
         }
+        let submission = generation
+        let payload = Data(#"{"service":"emqx"}"#.utf8)
+        let (data, status) = try await authorized(account) { token in
+            var request = URLRequest(url: Self.auth.appendingPathComponent("exchange"), timeoutInterval: 15)
+            request.httpMethod = "POST"
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
+            return try await send(request, body: payload, stage: "MQTT_TOKEN")
+        }
+        guard status == 200 else { throw DiagnosticSubmissionError.http("MQTT_TOKEN", status) }
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let ticket = try decoder.decode(MQTTChatTicket.self, from: data)
+        try check(submission)
+        guard ticket.username == "\(account.user)@\(account.host.lowercased())",
+              ticket.expiresIn > 0, (1...4095).contains(ticket.accessToken.utf8.count) else {
+            throw DiagnosticSubmissionError.invalidTokenResponse
+        }
+        mqttCache = (key, ticket, now + .seconds(ticket.expiresIn))
+        return ticket
     }
 
     func authorized<Value>(_ account: SIPAccount,
@@ -267,6 +367,9 @@ final class AccountSession {
 
     func end(_ account: SIPAccount?) async {
         generation = UUID()
+        for (_, waiter) in imageWaiters { waiter.resume(throwing: CancellationError()) }
+        imageWaiters.removeAll()
+        mqttCache = nil
         access = nil
         pendingToken = nil
         guard let account, Self.supports(account) else { return }
@@ -352,21 +455,21 @@ final class AccountSession {
     }
 
     #if !PHOTO_SHARE_EXTENSION
-    private func upload(_ report: DiagnosticReport, token: String) async throws -> (Data, Int) {
+    private func upload(_ report: String, token: String) async throws -> (Data, Int) {
         let url = ServerConfiguration.load()?.logsURL ?? ServerConfiguration.defaultLogsURL
         var request = URLRequest(url: url, timeoutInterval: 30)
         request.httpMethod = "POST"
         request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
         request.setValue("text/plain; charset=utf-8", forHTTPHeaderField: "Content-Type")
-        return try await send(request, body: Data(report.text.utf8), stage: "UPLOAD")
+        return try await send(request, body: Data(report.utf8), stage: "UPLOAD")
     }
 
     #endif
 
     private func send(_ request: URLRequest, body: Data, stage: String) async throws -> (Data, Int) {
         do {
-            let (data, response) = try await URLSession.shared.upload(
-                for: request, from: body, delegate: RejectRedirects()
+            let (data, response) = try await EdgeRouting.shared.upload(
+                for: request, from: body
             )
             guard let response = response as? HTTPURLResponse else {
                 throw DiagnosticSubmissionError.network(stage, URLError.badServerResponse.rawValue)
@@ -384,6 +487,7 @@ struct DiagnosticUploadView: View {
     @ObservedObject var model: PhoneModel
     @State private var sending = false
     @State private var reportID: String?
+    @State private var offerBasic = false
     @State private var copied = false
     @State private var error: String?
     @Environment(\.dismiss) private var dismiss
@@ -430,12 +534,24 @@ struct DiagnosticUploadView: View {
                     }
 
                     if let account = model.account, !AccountSession.supports(account) {
-                        Text(AppLanguage.text("当前 SIP 账号不支持诊断上传。")).foregroundStyle(.secondary)
+                        Text(AppLanguage.text("当前账号不支持诊断上传。")).foregroundStyle(.secondary)
                     } else if model.account == nil {
-                        Text(AppLanguage.text("请先登录 SIP 账号。")).foregroundStyle(.secondary)
+                        Text(AppLanguage.text("请先登录账号。")).foregroundStyle(.secondary)
                     }
                     Button(AppLanguage.text("确认提交")) { Task { await submit() } }
                         .disabled(sending || report.text.isEmpty || model.account.map { !AccountSession.supports($0) } != false)
+                    if !report.text.isEmpty {
+                        Button(AppLanguage.text("复制全部"), systemImage: "doc.on.doc") {
+                            UIPasteboard.general.string = report.text
+                        }
+                    }
+                    if offerBasic {
+                        Text(AppLanguage.text("服务器拒绝了完整报告。可以复制全部记录，或仅提交基础日志（不含输入框等扩展记录）。"))
+                        if !report.basicText.isEmpty {
+                            Button(AppLanguage.text("仅提交基础日志")) { Task { await submit(basic: true) } }
+                                .disabled(sending)
+                        }
+                    }
                     if sending { ProgressView() }
                     if let error { Text(error).foregroundStyle(.red).font(.footnote).textSelection(.enabled) }
                 }
@@ -451,13 +567,15 @@ struct DiagnosticUploadView: View {
         }
     }
 
-    private func submit() async {
+    private func submit(basic: Bool = false) async {
         guard !sending, !report.text.isEmpty, let account = model.account else { return }
         sending = true
         error = nil
         defer { sending = false }
         do {
-            reportID = try await model.accountSession.submit(report, account: account)
+            reportID = try await model.accountSession.submit(report, account: account, basic: basic)
+        } catch DiagnosticSubmissionError.http("UPLOAD", 400) where !basic && report.basicText != report.text {
+            offerBasic = true
         } catch DiagnosticSubmissionError.credentialsRejected {
             error = AppLanguage.text("账号服务拒绝了当前登录凭据。")
         } catch let failure as DiagnosticSubmissionError {
@@ -469,3 +587,15 @@ struct DiagnosticUploadView: View {
 }
 
 #endif
+
+
+struct TURNResponse: Decodable {
+    struct Server: Decodable {
+        let urls: [String]
+        let username: String?
+        let credential: String?
+    }
+
+    let iceServers: [Server]
+    let expires: Int64
+}

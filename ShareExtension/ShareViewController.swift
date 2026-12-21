@@ -51,6 +51,7 @@ private struct MediaShareForm: View {
     @State private var number = ""
     @State private var selected: [String] = []
     @State private var sending = false
+    @State private var sendOriginal = false
     @State private var pendingFolder: URL?
     @State private var error: String?
 
@@ -77,6 +78,10 @@ private struct MediaShareForm: View {
                             .disabled(!SIPAccount.validUser(typedNumber) || typedNumber == snapshot.user ||
                                       selected.contains(typedNumber) || pendingFolder != nil ||
                                       selected.count >= ShareInbox.maxPhotoRecipients)
+                        }
+                        if providers.contains(where: { $0.hasItemConformingToTypeIdentifier(UTType.image.identifier) }) {
+                            Toggle("Original quality", isOn: $sendOriginal)
+                                .disabled(pendingFolder != nil)
                         }
                         if sending { ProgressView() }
                         if let error { Text(error).foregroundStyle(.red) }
@@ -191,7 +196,7 @@ private struct MediaShareForm: View {
                 let file: URL
                 if provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) ||
                     provider.hasItemConformingToTypeIdentifier(UTType.movie.identifier) {
-                    file = try await stageMedia(provider, index: index, in: staging)
+                    file = try await stageMedia(provider, index: index, in: staging, original: sendOriginal)
                 } else if let type = documentType(for: provider) {
                     file = try await stageDocument(provider, type: type, index: index, in: staging)
                 } else {
@@ -317,7 +322,7 @@ private struct MediaShareForm: View {
         }
     }
 
-    private func stageMedia(_ provider: NSItemProvider, index: Int, in staging: URL) async throws -> URL {
+    private func stageMedia(_ provider: NSItemProvider, index: Int, in staging: URL, original: Bool) async throws -> URL {
         try await withCheckedThrowingContinuation { continuation in
             let isImage = provider.hasItemConformingToTypeIdentifier(UTType.image.identifier)
             let expected: UTType = isImage ? .image : .movie
@@ -327,33 +332,22 @@ private struct MediaShareForm: View {
             provider.loadFileRepresentation(forTypeIdentifier: type.identifier) { url, error in
                 do {
                     guard let url else { throw error ?? AttachmentError.download }
-                    let resource = try url.resourceValues(forKeys: [.fileSizeKey])
-                    let limit = isImage ? ShareInbox.maxBytes : ShareInbox.maxVideoBytes
-                    guard (1...limit).contains(resource.fileSize ?? 0) else {
-                        throw isImage ? AttachmentError.size : AttachmentError.videoSize
-                    }
-                    let suffix: String
+                    let destination: URL
                     if isImage {
-                        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
-                              let imageType = CGImageSourceGetType(source),
-                              let extensionName = UTType(imageType as String)?.preferredFilenameExtension else {
-                            throw AttachmentError.download
-                        }
-                        suffix = extensionName
-                    } else if ShareInbox.isVideo(named: url.lastPathComponent) {
-                        suffix = url.pathExtension
-                    } else if let extensionName = type.preferredFilenameExtension,
-                              ShareInbox.isVideo(named: "Video." + extensionName) {
-                        suffix = extensionName
-                    } else {
-                        throw AttachmentError.download
-                    }
-                    let prefix = isImage ? "Photo" : "Video"
-                    let destination = staging.appendingPathComponent(prefix + String(format: "-%02d", index + 1))
-                        .appendingPathExtension(suffix)
-                    try FileManager.default.copyItem(at: url, to: destination)
-                    if isImage {
+                        let photo = try PhotoUploadImage.prepare(file: url, original: original)
+                        destination = staging.appendingPathComponent(String(format: "Photo-%02d", index + 1))
+                            .appendingPathExtension(photo.fileExtension)
+                        try photo.data.write(to: destination, options: [.atomic, .completeFileProtection])
                         Self.prepareThumbnail(from: destination)
+                    } else {
+                        let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+                        guard (1...ShareInbox.maxVideoBytes).contains(size) else { throw AttachmentError.videoSize }
+                        let suffix = ShareInbox.isVideo(named: url.lastPathComponent)
+                            ? url.pathExtension : type.preferredFilenameExtension ?? ""
+                        guard ShareInbox.isVideo(named: "Video." + suffix) else { throw AttachmentError.download }
+                        destination = staging.appendingPathComponent(String(format: "Video-%02d", index + 1))
+                            .appendingPathExtension(suffix)
+                        try FileManager.default.copyItem(at: url, to: destination)
                     }
                     try FileManager.default.setAttributes([.protectionKey: FileProtectionType.complete],
                                                           ofItemAtPath: destination.path)

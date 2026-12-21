@@ -57,6 +57,11 @@ struct OutgoingMessage: Codable, Identifiable, Equatable {
     var shareAcceptedAtUnix: Double? = nil
     var quote: ChatQuote? = nil
     var pendingAttachmentName: String? = nil
+    var mqtt: Bool? = nil
+    var brokerTimeMilliseconds: Int64? = nil
+    var callLog: MQTTCallRecord? = nil
+
+    var hasKnownTime: Bool { sentAt.timeIntervalSince1970 != 0 }
 
     var didFailSending: Bool { incoming != true && (status == Self.sendFailed || status >= 300) }
     var isSending: Bool { (status == 0 || status == Self.sendingLocally) && delivery == nil }
@@ -69,10 +74,12 @@ struct OutgoingMessage: Codable, Identifiable, Equatable {
         attachment?.isImage == true || attachment?.isVideo == true
     }
 
-    var isUnread: Bool { incoming == true && delivery == .received }
+    var isUnread: Bool { callLog == nil && incoming == true && delivery == .received }
+
+    var receiptID: UUID? { remoteID ?? cpimID.flatMap(UUID.init(uuidString:)) }
 
     var receiptDue: DeliveryState? {
-        guard incoming == true, cpimID != nil, let dispositions else { return nil }
+        guard callLog == nil, incoming == true, receiptID != nil, let dispositions else { return nil }
         let state = delivery ?? .received
         let requested: DeliveryState
         if state == .read, dispositions.contains("display") { requested = .read }
@@ -82,6 +89,7 @@ struct OutgoingMessage: Codable, Identifiable, Equatable {
     }
 
     var summary: String {
+        if let callLog { return AppLanguage.text("语音通话") + " · " + callLog.summary }
         guard let attachment else { return pendingAttachmentName ?? text }
         if attachment.isVideo { return "[\(AppLanguage.text("视频"))]" }
         if attachment.isImage { return "[\(MediaKind.image.label)]" }
@@ -181,6 +189,7 @@ struct ChatHistoryStore {
             try statement(db, """
                 SELECT recipient FROM messages
                 WHERE account = ?
+                  AND json_extract(CAST(payload AS TEXT), '$.callLog') IS NULL
                   AND (json_extract(CAST(payload AS TEXT), '$.shareAcceptedAtUnix') IS NOT NULL
                        OR json_extract(CAST(payload AS TEXT), '$.status') = 202)
                 GROUP BY recipient
@@ -223,6 +232,8 @@ struct ChatHistoryStore {
                 }
                 if var record {
                     record.status = 202
+                    record.mqtt = true
+                    record.cpimID = id.uuidString.lowercased()
                     if record.shareAcceptedAtUnix == nil { record.shareAcceptedAtUnix = Date.now.timeIntervalSince1970 }
                     try write(record, account: account, db: db, replace: true)
                 }
@@ -281,87 +292,17 @@ struct ChatHistoryStore {
         return target
     }
 
-    static func sdkRoomRevision(accountKey: String) -> Data? {
-        guard let directory = try? sdkDirectory(accountKey: accountKey) else { return nil }
-        return try? Data(contentsOf: directory.appendingPathComponent("share-room-revision"))
-    }
-
-    // These tables and enum values are from the Linphone 5.5 SQLite schema.
-    static func recordSDKShare(_ id: UUID, account: SIPAccount, recipient: String, body: String, sentAt: Date) throws {
-        let store = Self(databaseURL: try sdkDirectory(accountKey: account.storageKey).appendingPathComponent("linphone.db"))
-        let timestamp = sentAt.formatted(.iso8601).replacingOccurrences(of: "T", with: " ").replacingOccurrences(of: "Z", with: "")
-        try store.withDatabase(initializeHistory: false) { db in
-            try store.execute(db, "PRAGMA foreign_keys=ON")
-            try store.execute(db, "BEGIN IMMEDIATE")
-            defer { try? store.execute(db, "ROLLBACK") }
-            let local = account.identity
-            let peer = "sip:\(recipient)@\(account.host)"
-            try store.run(db, "INSERT OR IGNORE INTO sip_address(value) VALUES (?), (?)", [local, peer])
-            let localID = try store.integer(db, "SELECT id FROM sip_address WHERE value = ?", [local])
-            let peerID = try store.integer(db, "SELECT id FROM sip_address WHERE value = ?", [peer])
-            try store.run(db, """
-                INSERT OR IGNORE INTO chat_room(peer_sip_address_id, local_sip_address_id, creation_time, last_update_time, capabilities)
-                VALUES (?, ?, ?, ?, 33)
-                """, [peerID, localID, timestamp, timestamp])
-            if sqlite3_changes(db) > 0 {
-                let marker = try sdkDirectory(accountKey: account.storageKey).appendingPathComponent("share-room-revision")
-                try Data(UUID().uuidString.utf8).write(to: marker, options: .atomic)
-            }
-            let roomID = try store.integer(db, "SELECT id FROM chat_room WHERE peer_sip_address_id = ? AND local_sip_address_id = ?", [peerID, localID])
-            let exists = try store.integer(db, """
-                SELECT EXISTS(SELECT 1 FROM conference_chat_message_event m JOIN conference_event e ON m.event_id=e.event_id
-                WHERE e.chat_room_id=? AND m.direction=1 AND m.imdn_message_id=?)
-                """, [roomID, id.uuidString])
-            if exists == "0" {
-                try store.run(db, "INSERT OR IGNORE INTO chat_room_participant(chat_room_id,participant_sip_address_id,is_admin) VALUES (?, ?, 0), (?, ?, 0)", [roomID, localID, roomID, peerID])
-                try store.run(db, "INSERT INTO event(type, creation_time) VALUES (5, ?)", [timestamp])
-                let event = String(sqlite3_last_insert_rowid(db))
-                try store.run(db, "INSERT INTO conference_event(event_id,chat_room_id) VALUES (?, ?)", [event, roomID])
-                try store.run(db, """
-                    INSERT INTO conference_chat_message_event(event_id,from_sip_address_id,to_sip_address_id,time,imdn_message_id,state,direction,is_secured)
-                    VALUES (?, ?, ?, ?, ?, 2, 1, 0)
-                    """, [event, localID, peerID, timestamp, id.uuidString])
-                try store.execute(db, "INSERT OR IGNORE INTO content_type(value) VALUES ('text/plain;charset=UTF-8')")
-                try store.run(db, """
-                    INSERT INTO chat_message_content(event_id,content_type_id,body)
-                    SELECT ?, id, ? FROM content_type WHERE value='text/plain;charset=UTF-8'
-                    """, [event, body])
-                try store.run(db, "INSERT INTO chat_message_participant(event_id,participant_sip_address_id,state,state_change_time) VALUES (?, ?, 0, ?)", [event, peerID, timestamp])
-                try store.run(db, """
-                    UPDATE chat_room SET last_message_id=?, last_update_time=?
-                    WHERE id=? AND last_update_time<=?
-                    """, [event, timestamp, roomID, timestamp])
-            }
-            try store.execute(db, "COMMIT")
-        }
-    }
-
-    private func run(_ db: OpaquePointer, _ sql: String, _ values: [String]) throws {
-        try statement(db, sql) { query in
-            for (index, value) in values.enumerated() { try bind(value, at: Int32(index + 1), in: query, db: db) }
-            try check(sqlite3_step(query), db, expected: SQLITE_DONE)
-        }
-    }
-
-    private func integer(_ db: OpaquePointer, _ sql: String, _ values: [String]) throws -> String {
-        try statement(db, sql) { query in
-            for (index, value) in values.enumerated() { try bind(value, at: Int32(index + 1), in: query, db: db) }
-            try check(sqlite3_step(query), db, expected: SQLITE_ROW)
-            return String(sqlite3_column_int64(query, 0))
-        }
-    }
-
     private static let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
 
-    private func withDatabase<T>(readOnly: Bool = false, initializeHistory: Bool = true, _ body: (OpaquePointer) throws -> T) throws -> T {
+    private func withDatabase<T>(readOnly: Bool = false, _ body: (OpaquePointer) throws -> T) throws -> T {
         var connection: OpaquePointer?
-        let flags = readOnly ? SQLITE_OPEN_READONLY : SQLITE_OPEN_READWRITE | (initializeHistory ? SQLITE_OPEN_CREATE : 0)
+        let flags = readOnly ? SQLITE_OPEN_READONLY : SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE
         let result = sqlite3_open_v2(databaseURL.path, &connection, flags, nil)
         defer { sqlite3_close(connection) }
         guard let connection else { throw Failure(message: "Unable to open chat history.") }
         try check(result, connection)
         try check(sqlite3_busy_timeout(connection, 3000), connection)
-        if readOnly || !initializeHistory { return try body(connection) }
+        if readOnly { return try body(connection) }
         try execute(connection, "CREATE TABLE IF NOT EXISTS migrations(account TEXT PRIMARY KEY)")
         try execute(connection, """
             CREATE TABLE IF NOT EXISTS messages(

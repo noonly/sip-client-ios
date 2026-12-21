@@ -1,11 +1,12 @@
 import AVFoundation
 import AVKit
 import ImageIO
+import Intents
 import Photos
 import PhotosUI
+import PushKit
 import QuickLook
 import QuickLookThumbnailing
-import PushKit
 import Security
 import SwiftUI
 import UniformTypeIdentifiers
@@ -15,7 +16,7 @@ import UserNotifications
 @main
 struct ExtensionApp: App {
     @UIApplicationDelegateAdaptor(MessagePushDelegate.self) private var messagePush
-    @StateObject private var model = PhoneModel()
+    @StateObject private var model = PhoneModel.shared
     @AppStorage(AppLanguage.storageKey) private var language = AppLanguage.system
     @State private var launching = true
     @State private var tab = Page.messages
@@ -26,8 +27,9 @@ struct ExtensionApp: App {
 
     var body: some Scene {
         WindowGroup {
+            let unreadMessages = model.unreadMessageCount
             let badge = IconBadgeUpdate(
-                count: model.signedIn ? model.unreadMessageCount + unreadMissedCalls : 0,
+                count: model.signedIn ? unreadMessages + unreadMissedCalls : 0,
                 isActive: scenePhase == .active
             )
             Group {
@@ -42,6 +44,7 @@ struct ExtensionApp: App {
             }
             .environment(\.locale, language.locale)
             .onChange(of: scenePhase, initial: true) { _, phase in
+                model.voice.acceptingInvites = phase == .active
                 if phase == .background {
                     model.setRegistrationPaused(true)
                 } else if phase == .active {
@@ -53,17 +56,18 @@ struct ExtensionApp: App {
                     model.publishPhotoShareSession()
                     await model.restoreLogin()
                     launching = false
-                    await model.publishVoIPDevice()
                     await model.registerMessageNotifications()
                     model.reloadSharedHistory()
+                    model.clearReadNotifications()
                     model.importSharedSends()
-                    model.restoreReceiptListeners()
                     showSharedPhotos()
                     await model.processSharedPhotoQueue()
                 } else {
                     model.publishPhotoShareSession()
                 }
             }
+            .onContinueUserActivity("INStartCallIntent", perform: model.continueSystemCall)
+            .onContinueUserActivity("INStartAudioCallIntent", perform: model.continueSystemCall)
             .onReceive(messagePush.$token) { token in
                 model.messagePushToken = token
                 if token != nil { Task { await model.publishMessageDevice() } }
@@ -83,18 +87,22 @@ struct ExtensionApp: App {
                     try? ShareInbox.remove(photo)
                 }) { showingImportedPhotos = false }
             }
-            .onReceive(model.voice.$isRegistered) { registered in
-                if registered, scenePhase == .active {
-                    model.messageRegistrationDidResume()
-                    Task { await model.processSharedPhotoQueue() }
-                }
+            .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)) { note in
+                guard let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+                      let type = AVAudioSession.InterruptionType(rawValue: raw) else { return }
+                model.voice.audioInterruption(type)
             }
             .onReceive(model.voice.$unreadMissedCalls) { unreadMissedCalls = $0 }
             .task(id: launching ? nil : badge) {
-                if !launching { await badge.apply() }
+                if !launching { await badge.apply { model.voice.logActivity($0) } }
             }
-            .onChange(of: badge) { _, update in
-                if update.isActive { Task { await model.publishMessageDevice() } }
+            .onChange(of: badge.count) { _, count in
+                if badge.isActive {
+                    Task { await model.publishMessageDevice(force: count == 0) }
+                }
+            }
+            .onChange(of: unreadMessages) { previous, count in
+                if count < previous { model.clearReadNotifications() }
             }
             .onChange(of: model.signedIn) { _, signedIn in
                 if !signedIn { tab = .messages }
@@ -147,6 +155,12 @@ private final class MessagePushDelegate: NSObject, UIApplicationDelegate, @preco
     func application(_ application: UIApplication,
                      didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
         UNUserNotificationCenter.current().delegate = self
+        PhoneModel.shared.startVoIP()
+        Task {
+            await EdgeRouting.shared.start { event in
+                Task { @MainActor in PhoneModel.shared.voice.logActivity(event) }
+            }
+        }
         return true
     }
 
@@ -156,7 +170,7 @@ private final class MessagePushDelegate: NSObject, UIApplicationDelegate, @preco
 
     func userNotificationCenter(_ center: UNUserNotificationCenter,
                                 willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
-        // Foreground SIP delivery already handles in-app sound and vibration.
+        // Foreground message delivery already handles in-app sound and vibration.
         notification.request.trigger is UNPushNotificationTrigger ? [] : [.banner, .sound]
     }
 
@@ -170,68 +184,49 @@ private final class MessagePushDelegate: NSObject, UIApplicationDelegate, @preco
     }
 }
 
-@MainActor
-private final class VoIPPushRegistry: NSObject, @preconcurrency PKPushRegistryDelegate {
-    private let registry = PKPushRegistry(queue: .main)
-    private weak var model: PhoneModel?
-    private(set) var token: String?
-
-    init(model: PhoneModel) {
-        self.model = model
-        super.init()
-        registry.delegate = self
-        #if !targetEnvironment(simulator)
-        registry.desiredPushTypes = [.voIP]
-        #endif
-    }
-
-    func pushRegistry(_ registry: PKPushRegistry, didUpdate credentials: PKPushCredentials, for type: PKPushType) {
-        guard type == .voIP else { return }
-        token = credentials.token.map { String(format: "%02x", $0) }.joined()
-        Task { await model?.publishVoIPDevice() }
-    }
-
-    func pushRegistry(_ registry: PKPushRegistry, didInvalidatePushTokenFor type: PKPushType) {
-        guard type == .voIP, let token else { return }
-        self.token = nil
-        Task { await model?.publishVoIPDevice(removing: token) }
-    }
-
-    func pushRegistry(_ registry: PKPushRegistry, didReceiveIncomingPushWith payload: PKPushPayload,
-                      for type: PKPushType, completion: @escaping () -> Void) {
-        guard type == .voIP, let model else { completion(); return }
-        model.receiveVoIPPush(payload.dictionaryPayload, completion: completion)
-    }
-}
-
 private struct IconBadgeUpdate: Equatable {
     let count: Int
     let isActive: Bool
 
-    func apply() async {
+    @MainActor func apply(log: (String) -> Void) async {
         let center = UNUserNotificationCenter.current()
         if count > 0 && isActive, await center.notificationSettings().authorizationStatus == .notDetermined {
             guard !Task.isCancelled else { return }
             _ = try? await center.requestAuthorization(options: [.alert, .sound, .badge])
         }
         guard !Task.isCancelled else { return }
-        try? await center.setBadgeCount(count)
+        for attempt in 1...3 {
+            do {
+                try await center.setBadgeCount(count)
+                log("BADGE local count=\(count) active=\(isActive)")
+                return
+            } catch {
+                log("BADGE local failed count=\(count) attempt=\(attempt) code=\((error as NSError).code)")
+                guard attempt < 3, !Task.isCancelled else { return }
+                do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
+            }
+        }
     }
 }
 
 @MainActor
-final class PhoneModel: ObservableObject {
+final class PhoneModel: NSObject, ObservableObject {
+    static let shared = PhoneModel()
+    private var registry: PKPushRegistry?
+    private var voipToken: String?
+    private var voipSync: Task<Void, Never>?
+    private var voipRetry: Task<Void, Never>?
     @Published private(set) var account: SIPAccount?
     @Published fileprivate private(set) var rememberedLogin = RememberedSIPLogin.load()
     @Published private(set) var restoreError: String?
-    @Published private(set) var sending = false
-    private var processingSharedPhotos = false
+    @Published private var sendingMessageIDs: Set<UUID> = []
+    @Published private var processingSharedPhotos = false
+    var sending: Bool { !sendingMessageIDs.isEmpty || processingSharedPhotos }
     @Published private(set) var connecting = false
     @Published private(set) var history: [OutgoingMessage] = []
     @Published private(set) var preparingIncomingPhotos: Set<UUID> = []
     @Published private(set) var failedIncomingPhotos: Set<UUID> = []
     @Published private(set) var attachmentCacheRevision = 0
-    @Published private(set) var typingPeers = Set<String>()
 
     var unreadMessageCount: Int { history.reduce(0) { $0 + ($1.isUnread ? 1 : 0) } }
 
@@ -241,21 +236,19 @@ final class PhoneModel: ObservableObject {
         }
     }
     @Published var error: String?
-    private var voipPush: VoIPPushRegistry?
     fileprivate var messagePushToken: String?
     @Published fileprivate var messagePushDestination: MessagePushDestination?
     private var publishedMessageDevice: (account: String, token: String, muted: String, sound: String, badge: Int, date: Date)?
     private var updatingMessageDevice = false
     private var retryMessageDevice = false
+    private var badgeRetry: Task<Void, Never>?
     private var attemptedMessageNotificationAuthorization = false
     private var lastMessageNotificationSettings: String?
     private var loggingOut = false
 
-    private var publishedVoIPDevice: (account: String, token: String, date: Date)?
     private(set) var accountSession = AccountSession()
     private var photoShareSession = ShareInbox.attachmentSession()
     private var switchPushCleanup: Task<Void, Never>?
-    private var voipDeviceUpdates = 0
 
     var attachmentService: AttachmentService? {
         guard let account, AccountSession.supports(account) else { return nil }
@@ -269,21 +262,41 @@ final class PhoneModel: ObservableObject {
         return attachmentService
     }
     let voice = VoiceCall()
-    private var client: VoiceCall?
     private var receiptTask: Task<Void, Never>?
     private var visibleConversation: String?
-    private var inFlight: (id: UUID, recipient: String, state: DeliveryState)?
+    @Published private(set) var typingPeer: String?
+    private var typingExpiry: Task<Void, Never>?
+    private var typingIdle: Task<Void, Never>?
+    private var composingFor: String?
+    private var lastTypingSent: ContinuousClock.Instant?
+    private var mqtt: MQTTChat?
+    private var mqttTask: Task<Void, Never>?
+    private var mqttGeneration = UUID()
+    private var messagesPaused = false
 
     var signedIn: Bool { account != nil || rememberedLogin != nil }
 
-    init() {
+    override init() {
+        super.init()
+        voice.onCallRecorded = { [weak self] recent, record in
+            self?.saveCallRecord(recent, record: record)
+        }
+        voice.onCallEnded = { [weak self] in
+            guard let self else { return }
+            // Allow a pending decline or hangup to reach the peer after reconnecting.
+            while self.voice.needsEndDelivery {
+                do { try await Task.sleep(for: .milliseconds(100)) } catch { break }
+            }
+            if self.messagesPaused, !self.voice.needsCallTransport, self.mqttTask != nil {
+                self.stopMQTT()
+            }
+        }
         if let rememberedLogin {
             history = loadHistory(key: rememberedLogin.historyKey)
             loadContacts(for: rememberedLogin.historyKey)
             voice.prepareActivityLog(user: rememberedLogin.user, host: rememberedLogin.host, port: rememberedLogin.port)
             voice.restoreMissedCallBadge(user: rememberedLogin.user, host: rememberedLogin.host, port: rememberedLogin.port)
         }
-        voipPush = VoIPPushRegistry(model: self)
     }
 
     private func historyKey(_ account: SIPAccount) -> String { account.storageKey }
@@ -291,7 +304,15 @@ final class PhoneModel: ObservableObject {
     private var persistedHistoryKey: String?
     private var persistedHistory: [UUID: OutgoingMessage] = [:]
 
-    @Published private(set) var contactsData = Data()
+    @Published private(set) var contactsData = Data() {
+        didSet {
+            // Keep PushKit reporting synchronous without decoding contacts or avatars on arrival.
+            voice.callNames = SIPContact.byRecipient(contactsData, account: storageAccount).compactMapValues {
+                let name = $0.name.trimmingCharacters(in: .whitespacesAndNewlines)
+                return name.isEmpty ? nil : name
+            }
+        }
+    }
 
     private var storageAccount: SIPAccount? {
         account ?? rememberedLogin.map { SIPAccount(host: $0.host, port: $0.port, user: $0.user, password: "") }
@@ -321,14 +342,27 @@ final class PhoneModel: ObservableObject {
         do {
             let store = try ChatHistoryStore.shared(accountKey: key)
             var stored = try store.load(account: key, migrating: [])
-            if !sending {
-                var interrupted: [OutgoingMessage] = []
-                for index in stored.indices where stored[index].status == OutgoingMessage.sendingLocally {
+            var changed: [OutgoingMessage] = []
+            for index in stored.indices {
+                if stored[index].callLog != nil, stored[index].status == 0 {
+                    // Retire unsent call logs from previous releases without publishing them.
+                    stored[index].status = 200
+                    changed.append(stored[index])
+                } else if !sendingMessageIDs.contains(stored[index].id), stored[index].status == OutgoingMessage.sendingLocally {
                     stored[index].status = OutgoingMessage.sendFailed
-                    interrupted.append(stored[index])
+                    changed.append(stored[index])
+                } else if stored[index].mqtt == true, stored[index].callLog == nil,
+                          stored[index].incoming == true, let id = stored[index].remoteID,
+                          stored[index].text.hasPrefix("{"),
+                          let payload = try? JSONDecoder().decode(MQTTMessage.self, from: Data(stored[index].text.utf8)),
+                          let record = payload.callRecord(messageID: id) {
+                    stored[index].callLog = record
+                    stored[index].delivery = nil
+                    stored[index].dispositions = nil
+                    changed.append(stored[index])
                 }
-                if !interrupted.isEmpty { try store.save(account: key, changed: interrupted, deleted: []) }
             }
+            if !changed.isEmpty { try store.save(account: key, changed: changed, deleted: []) }
             persistedHistoryKey = key
             persistedHistory = Dictionary(stored.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
             return stored
@@ -357,15 +391,18 @@ final class PhoneModel: ObservableObject {
         }
         let enabled = [.authorized, .provisional, .ephemeral].contains(settings.authorizationStatus)
         if enabled { UIApplication.shared.registerForRemoteNotifications() }
-        await publishMessageDevice(remove: !enabled)
+        await publishMessageDevice(remove: !enabled, force: true)
         #endif
     }
 
-    func publishMessageDevice(remove: Bool = false) async {
+    func publishMessageDevice(remove: Bool = false, force: Bool = false, attempt: Int = 0) async {
         if !remove { await switchPushCleanup?.value }
         guard let account, AccountSession.supports(account), let token = messagePushToken,
               let environment = Bundle.main.object(forInfoDictionaryKey: "VoIPPushEnvironment") as? String,
-              ["sandbox", "production"].contains(environment) else { return }
+              ["sandbox", "production"].contains(environment) else {
+            voice.logActivity("BADGE sync skipped missing account, token or environment")
+            return
+        }
         if remove {
             while updatingMessageDevice && !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(50))
@@ -385,15 +422,21 @@ final class PhoneModel: ObservableObject {
         let muted = NotificationPreferences.mutedSenders(account: account)
         let sound = NotificationPreferences.remoteMessageSound
         let badge = min(unreadMessageCount + voice.unreadMissedCalls, 9999)
-        if !remove, let sent = publishedMessageDevice, sent.account == account.identity,
+        if !remove, !force, let sent = publishedMessageDevice, sent.account == account.identity,
            sent.token == token, sent.muted == muted, sent.sound == sound, sent.badge == badge,
-           Date.now.timeIntervalSince(sent.date) < 3600 { return }
+           Date.now.timeIntervalSince(sent.date) < 3600 {
+            voice.logActivity("BADGE sync skipped cache count=\(badge)")
+            return
+        }
+        badgeRetry?.cancel()
+        badgeRetry = nil
         updatingMessageDevice = true
         defer {
             updatingMessageDevice = false
             if retryMessageDevice, !loggingOut {
                 retryMessageDevice = false
-                Task { await publishMessageDevice() }
+                // A forced refresh may have arrived during the previous request.
+                Task { await publishMessageDevice(force: true) }
             }
         }
         do {
@@ -401,41 +444,22 @@ final class PhoneModel: ObservableObject {
                                                      remove: remove, mutedSenders: muted, sound: sound, badge: badge)
             guard self.account?.identity == account.identity else { return }
             publishedMessageDevice = remove ? nil : (account.identity, token, muted, sound, badge, .now)
+            voice.logActivity("BADGE synced count=\(badge) forced=\(force) remove=\(remove)")
             voice.logActivity("PUSH message device=\(remove ? "removed" : "registered")")
         } catch {
-            voice.logActivity("PUSH message device update failed")
-        }
-    }
-
-    fileprivate func publishVoIPDevice(removing revoked: String? = nil) async {
-        if revoked == nil { await switchPushCleanup?.value }
-        guard let account, AccountSession.supports(account),
-              let token = revoked ?? voipPush?.token,
-              let environment = Bundle.main.object(forInfoDictionaryKey: "VoIPPushEnvironment") as? String,
-              ["sandbox", "production"].contains(environment) else { return }
-        if revoked == nil, let sent = publishedVoIPDevice, sent.account == account.identity,
-           sent.token == token, Date.now.timeIntervalSince(sent.date) < 3600 { return }
-        voipDeviceUpdates += 1
-        defer { voipDeviceUpdates -= 1 }
-        do {
-            try await accountSession.updateVoIPDevice(account, token: token, environment: environment, remove: revoked != nil)
             guard self.account?.identity == account.identity else { return }
-            publishedVoIPDevice = revoked == nil ? (account.identity, token, .now) : nil
-            voice.logActivity("PUSH device=\(revoked == nil ? "registered" : "removed")")
-        } catch {
-            voice.logActivity("PUSH device update failed")
+            publishedMessageDevice = nil
+            voice.logActivity("BADGE sync failed count=\(badge) attempt=\(attempt + 1) remove=\(remove)")
+            guard !remove, !loggingOut, !retryMessageDevice, attempt < 3 else { return }
+            let delay = [2, 5, 15][attempt]
+            badgeRetry = Task { [weak self] in
+                do { try await Task.sleep(for: .seconds(delay)) } catch { return }
+                guard let self, !Task.isCancelled, self.account?.identity == account.identity,
+                      self.messagePushToken == token, !self.loggingOut else { return }
+                self.badgeRetry = nil
+                await self.publishMessageDevice(force: true, attempt: attempt + 1)
+            }
         }
-    }
-
-    fileprivate func receiveVoIPPush(_ fields: [AnyHashable: Any], completion: @escaping () -> Void) {
-        let caller = fields["caller"] as? String ?? ""
-        let callee = fields["callee"] as? String
-        let id = fields["id"] as? String
-        let valid = SIPAccount.validUser(caller) && callee == (account?.user ?? rememberedLogin?.user)
-        let expiry = (fields["expires"] as? NSNumber)?.doubleValue ?? 0
-        guard voice.reportVoIPPush(id: valid ? id : nil, caller: caller, expiry: expiry,
-                                   completion: completion) else { return }
-        Task { await restoreLogin() }
     }
 
     enum LoginMode { case remember, once, restore }
@@ -456,18 +480,10 @@ final class PhoneModel: ObservableObject {
         restoreError = nil
         defer { connecting = false }
         let candidate = SIPAccount(host: host, port: port, user: user, password: password)
-        let transport = voice
-        var receivedWhileConnecting: [() -> Void] = []
-        transport.onMessage = { [weak self] sender, body, id, type, protocolID, date, reference in
-            let deliver = { [weak self] in
-                self?.receive(from: sender, body: body, contentType: type, localID: id,
-                              protocolID: protocolID, sentAt: date, replyReference: reference)
-            }
-            if self?.account?.identity == candidate.identity { deliver() }
-            else { receivedWhileConnecting.append { deliver() } }
-        }
         do {
-            try await transport.start(account: candidate)
+            _ = try await accountSession.mqttTicket(for: candidate)
+            voice.prepareActivityLog(user: user, host: host, port: port)
+            voice.restoreMissedCallBadge(user: user, host: host, port: port)
             if mode == .remember {
                 let saved = RememberedSIPLogin(host: host, port: port, user: user)
                 if SavedSIPPassword.save(password, for: saved.credentialKey) {
@@ -484,36 +500,18 @@ final class PhoneModel: ObservableObject {
                 rememberedLogin = nil
             }
             account = candidate
+            syncVoIP()
             history = loadHistory(key: historyKey(candidate))
             loadContacts(for: candidate.storageKey)
-            client = transport
-            transport.onMessage = { [weak self] sender, body, id, type, protocolID, date, reference in
-                self?.receive(from: sender, body: body, contentType: type, localID: id,
-                              protocolID: protocolID, sentAt: date, replyReference: reference)
+            voice.onUnansweredIncoming = { [weak self] recipient, declined, duration in
+                self?.replyToUnansweredCall(from: recipient, userDeclined: declined, ringingDuration: duration)
             }
-            receivedWhileConnecting.forEach { $0() }
-            transport.onTyping = { [weak self] sender, active in
-                if active { self?.typingPeers.insert(sender) }
-                else { self?.typingPeers.remove(sender) }
-            }
-            transport.onReceipt = { [weak self] sender, id, state in
-                guard let self, let account = self.account else { return }
-                _ = self.applyReceipt(id: id.uuidString, state: state, from: sender, account: account)
-            }
-            transport.onUnansweredIncoming = { [weak self] recipient, userDeclined, ringingDuration in
-                self?.replyToUnansweredCall(from: recipient, userDeclined: userDeclined,
-                                             ringingDuration: ringingDuration)
-            }
-            restoreReceiptListeners()
-            flushReceipts()
-            Task {
-                await publishVoIPDevice()
-                await registerMessageNotifications()
+            startMQTT()
+            if UIApplication.shared.applicationState == .active {
+                Task { await registerMessageNotifications() }
             }
             return true
         } catch {
-            transport.onMessage = nil
-            transport.stop()
             if mode == .restore {
                 restoreError = error.localizedDescription
             } else {
@@ -523,21 +521,79 @@ final class PhoneModel: ObservableObject {
         }
     }
 
+    private var pendingRedial: (key: String, peer: String, deadline: ContinuousClock.Instant)?
+    private var redialTimeout: Task<Void, Never>?
+
+    fileprivate func continueSystemCall(_ activity: NSUserActivity) {
+        let contacts: [INPerson]?
+        switch activity.interaction?.intent {
+        case let intent as INStartCallIntent:
+            guard intent.callCapability != .videoCall else { return }
+            contacts = intent.contacts?.isEmpty == false ? intent.contacts : intent.callRecordToCallBack?.participants
+        case let intent as INStartAudioCallIntent:
+            contacts = intent.contacts
+        default: return
+        }
+        guard let contacts, contacts.count == 1, let peer = contacts.first?.personHandle?.value,
+              let account = storageAccount, VoiceCall.canDial(peer), peer != account.user,
+              voice.phase == .idle, !loggingOut, !managingAccounts, pendingRedial == nil else { return }
+        pendingRedial = (account.storageKey, peer, .now.advanced(by: .seconds(15)))
+        redialTimeout = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(15)) } catch { return }
+            guard let self, let request = self.pendingRedial else { return }
+            self.cancelRedial()
+            if self.storageAccountKey == request.key && self.voice.phase == .idle {
+                self.error = MQTTChatError.unavailable.localizedDescription
+            }
+        }
+        startMQTT()
+        resumeRedial()
+    }
+
+    private func cancelRedial() {
+        pendingRedial = nil
+        redialTimeout?.cancel()
+        redialTimeout = nil
+    }
+
+    private func resumeRedial() {
+        guard let request = pendingRedial else { return }
+        guard request.key == storageAccountKey, request.deadline > .now,
+              !loggingOut, !managingAccounts, voice.phase == .idle else { cancelRedial(); return }
+        guard !messagesPaused, account != nil, mqtt?.liveSince != nil else { return }
+        cancelRedial()
+        voice.dial(request.peer)
+    }
+
     func setRegistrationPaused(_ paused: Bool) {
-        voice.setRegistrationPaused(paused)
-        if paused { typingPeers.removeAll() }
-        else { flushReceipts() }
+        if messagesPaused && !paused { Task { await EdgeRouting.shared.foreground() } }
+        messagesPaused = paused
+        voice.logActivity("APP active=\(!paused)")
+        if paused {
+            cancelRedial()
+            if voice.needsCallTransport {
+                stopComposing()
+                clearTypingIndicator()
+                voice.logActivity("WEBRTC background call retained")
+            } else {
+                stopMQTT()
+            }
+        } else {
+            startMQTT()
+            resumeRedial()
+            syncVoIP()
+        }
     }
 
     private func replyToUnansweredCall(from recipient: String, userDeclined: Bool, ringingDuration: Duration) {
         guard let account,
               let reply = AutoReplyPreferences.reply(userDeclined: userDeclined, ringingDuration: ringingDuration)
         else { return }
-        Task { @MainActor [weak self] in
+        Task { [weak self] in
             let deadline = ContinuousClock.now + .seconds(15)
             while !Task.isCancelled, ContinuousClock.now < deadline,
                   let self, self.account?.identity == account.identity {
-                if !self.sending, self.voice.isRegistered {
+                if self.mqtt != nil {
                     _ = await self.send(to: recipient, text: reply)
                     return
                 }
@@ -549,19 +605,17 @@ final class PhoneModel: ObservableObject {
     func send(to recipient: String, text: String, media: DraftMedia? = nil,
               messageID id: UUID = UUID(), sharedThumbnail: URL? = nil,
               uploadedAttachment: ChatAttachment? = nil, quote: ChatQuote? = nil,
-              forwarded: Bool = false, onQueued: (() -> Void)? = nil) async -> Bool {
-        guard let key = storageAccountKey, !sending, !loggingOut else { return false }
-        sending = true
-        defer {
-            sending = false
-            inFlight = nil
-        }
+              forwarded: Bool = false, queuedAt: Date = .now,
+              publishAfter predecessor: Task<Void, Never>? = nil, onQueued: (() -> Void)? = nil) async -> Bool {
+        guard let key = storageAccountKey, !loggingOut, !managingAccounts,
+              sendingMessageIDs.insert(id).inserted else { return false }
+        defer { sendingMessageIDs.remove(id) }
 
-        let replyQuote = media == nil && uploadedAttachment == nil ? quote : nil
         let localService = storageAccount.map { AttachmentService(account: $0, session: accountSession) }
-        var record = OutgoingMessage(id: id, recipient: recipient, text: text, sentAt: .now,
+        var record = OutgoingMessage(id: id, recipient: recipient, text: text, sentAt: queuedAt,
                                      status: OutgoingMessage.sendingLocally, attachment: uploadedAttachment,
-                                     quote: replyQuote, pendingAttachmentName: media?.name)
+                                     cpimID: id.uuidString.lowercased(), quote: quote,
+                                     pendingAttachmentName: media?.name, mqtt: true)
         var staged: ChatAttachment?
         if uploadedAttachment == nil, let media {
             staged = try? localService?.stageOutgoing(id: id, name: media.name, kind: media.kind,
@@ -571,12 +625,16 @@ final class PhoneModel: ObservableObject {
                 record.pendingAttachmentName = nil
             }
         }
+        if var attachment = record.attachment, attachment.isImage, attachment.pixelSize == nil,
+           let file = try? localService?.localFile(attachment, outgoing: true) {
+            attachment.readImageDimensions(file: file)
+            record.attachment = attachment
+        }
         save(record, key: key)
         onQueued?()
-        var protocolID: String?
         var sendError: Error?
         do {
-            guard let account, let client, client.isRegistered else { throw SIPError.connection }
+            guard let account, mqtt != nil else { throw MQTTChatError.unavailable }
             if uploadedAttachment == nil, let media {
                 guard let service = attachmentService else { throw AttachmentError.configuration }
                 let name = staged?.name ?? media.name
@@ -595,16 +653,12 @@ final class PhoneModel: ObservableObject {
                 }
                 record.pendingAttachmentName = nil
             }
-            let body = try record.attachment?.wireText(sentAt: record.sentAt) ?? text
-            let reference = replyQuote?.sourceID
-            if replyQuote != nil, reference == nil { throw SIPError.originalMessageUnavailable }
-            let type = record.attachment?.kind.rawValue ?? "text"
-            voice.logActivity("MESSAGE Outgoing id=\(id) type=\(type) from=\(account.user) to=\(recipient)")
-            inFlight = (id, recipient, .submitted)
-            let cpim = CPIMMessage.text(body, id: id, from: account.identity,
-                                        to: "sip:\(recipient)@\(account.host)", sentAt: record.sentAt, reference: nil)
-            record.status = try await client.message(to: recipient, body: cpim, contentType: CPIMMessage.type,
-                                                     messageID: id, referenceID: reference) { protocolID = $0 }
+            await predecessor?.value
+            guard self.account?.identity == account.identity, let mqtt else { throw MQTTChatError.unavailable }
+            let message = try MQTTMessage.chat(text: text, attachment: record.attachment, replyTo: quote?.sourceID)
+            voice.logActivity("MESSAGE Outgoing id=\(id) type=\(message.type.rawValue) from=\(account.user) to=\(recipient)")
+            try await mqtt.publishMessage(to: recipient, id: id, message: message)
+            record.status = 202
             voice.logActivity("MESSAGE Sent id=\(id) status=\(record.status) from=\(account.user) to=\(recipient)")
             if let attachment = record.attachment, attachment.isImage, let sharedThumbnail,
                let thumbnail = UIImage(contentsOfFile: sharedThumbnail.path) {
@@ -616,59 +670,95 @@ final class PhoneModel: ObservableObject {
             sendError = error
         }
         let currentDelivery = history.first(where: { $0.id == id })?.delivery
-        record.delivery = [currentDelivery, inFlight?.state].compactMap { $0 }.max()
-        record.cpimID = protocolID
+        record.delivery = currentDelivery
         if record.didFailSending, let delivery = record.delivery, delivery > .submitted { record.status = 202 }
         save(record, key: key)
         if record.didFailSending, let sendError {
+            voice.logActivity("MESSAGE Failed id=\(id) mqtt=\(mqtt != nil)")
             error = AppLanguage.text("发送失败") + "\n" + sendError.localizedDescription
         }
         return !record.didFailSending
     }
 
-    private func receive(from sender: String, body: String, contentType: String, localID: UUID?,
-                         protocolID: String, sentAt: Date?, replyReference: String?) {
-        guard let account else { return }
-        let cpim = contentType == CPIMMessage.type ? CPIMMessage(body) : nil
-        let type = cpim?.contentType ?? contentType
-        let text = cpim?.body ?? body
-        if type == CPIMMessage.notificationType {
-            if let notification = IMDN.decode(text) {
-                _ = applyReceipt(id: notification.id, state: notification.displayed ? .read : .received,
-                                 from: sender, account: account)
+    private func receiveMQTT(_ event: MQTTChat.Event, account: SIPAccount, transport: MQTTChat) -> Bool {
+        let sender = event.sender
+        let wireID = event.id.uuidString.lowercased()
+        if event.isReceipt {
+            guard event.payload == "read" || event.payload == "delivered" else { return true }
+            return applyReceipt(id: wireID, state: event.payload == "read" ? .read : .received,
+                                from: sender, account: account)
+        }
+        var sentAt = Date(timeIntervalSince1970: Double(event.brokerTimeMilliseconds ?? 0) / 1_000)
+        // History is newest first. Preserve MQTT arrival order within a broker millisecond.
+        if let milliseconds = event.brokerTimeMilliseconds,
+           let previous = history.first(where: {
+               $0.incoming == true && $0.recipient == sender && $0.brokerTimeMilliseconds == milliseconds
+           }) {
+            sentAt = Date(timeIntervalSince1970: previous.sentAt.timeIntervalSince1970.nextUp)
+        }
+        let data = Data(event.payload.utf8)
+        if event.callAction != nil {
+            if let signal = try? JSONDecoder().decode(VoiceSignal.self, from: data) {
+                voice.receive(event, signal: signal, on: transport)
             }
-            return
+            return true
         }
-        guard type.lowercased().split(separator: ";").first == "text/plain" else { return }
-
-        let wireID = (cpim?.id ?? ChatQuote.validReference(protocolID))
-        if let wireID, history.contains(where: { $0.incoming == true && $0.recipient == sender && $0.matchesReference(wireID) }) {
-            return
+        let payload = try? JSONDecoder().decode(MQTTMessage.self, from: data)
+        // Consume legacy call events without overwriting this device's call result.
+        if payload?.type == .call || payload?.type == .callLog { return true }
+        let content: (text: String, attachment: ChatAttachment?)
+        if let payload {
+            guard let decoded = payload.chatContent() else { return true }
+            content = decoded
+        } else {
+            // Old durable broker events may still be pending during the upgrade.
+            // Controls and malformed typed JSON must never become chat bubbles.
+            if let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let kind = object["type"] as? String, MQTTMessage.Kind(rawValue: kind) != nil { return true }
+            let attachment = ChatAttachment.decode(event.payload)
+            content = (attachment == nil ? event.payload : "", attachment)
         }
-        if visibleConversation == sender { client?.markRead(sender) }
-        typingPeers.remove(sender)
-        let attachment = ChatAttachment.decode(text)
-        let standardQuote = (cpim?.replyReference ?? replyReference).flatMap(ChatQuote.validReference).map { sourceID in
+        if let previous = history.first(where: {
+            $0.incoming == true && $0.recipient == sender && $0.matchesReference(wireID)
+        }) {
+            if persistedHistory[previous.id] != previous { persist(for: account) }
+            return persistedHistory[previous.id] == previous
+        }
+        if typingPeer == sender { clearTypingIndicator() }
+        let standardQuote = payload?.referencedMessageID.flatMap { sourceID -> ChatQuote? in
+            guard sourceID != wireID else { return nil }
             let original = history.first { $0.recipient == sender && $0.matchesReference(sourceID) }
             return ChatQuote(summary: original?.summary ?? AppLanguage.text("找不到原消息"), sourceID: sourceID)
         }
-        let dispositions = cpim?.dispositions ?? ["positive-delivery", "display"]
-        let message = OutgoingMessage(id: UUID(), recipient: sender, text: text,
-                                      sentAt: cpim?.sentAt ?? sentAt ?? .now, status: 200,
-                                      incoming: true, attachment: attachment,
-                                      delivery: visibleConversation == sender ? .read : .received,
-                                      remoteID: localID, cpimID: wireID, dispositions: dispositions,
-                                      quote: standardQuote)
-        if attachment?.isImage == true { prepareIncomingPhoto(message) }
+        let message = OutgoingMessage(id: UUID(), recipient: sender, text: content.text,
+                                      sentAt: sentAt, status: 200,
+                                      incoming: true, attachment: content.attachment,
+                                      delivery: !messagesPaused && visibleConversation == sender ? .read : .received,
+                                      remoteID: event.id, cpimID: wireID, dispositions: ["positive-delivery", "display"],
+                                      quote: standardQuote, mqtt: true,
+                                      brokerTimeMilliseconds: event.brokerTimeMilliseconds)
+        if content.attachment?.isImage == true { prepareIncomingPhoto(message) }
         save(message, for: account)
-        let logID = wireID ?? message.id.uuidString
+        guard persistedHistory[message.id] == message else { return false }
+        let logID = wireID
         let messageType = message.attachment?.kind.rawValue ?? "text"
         let state = message.delivery == .read ? "Read" : "Delivered"
         voice.logActivity("MESSAGE Incoming id=\(logID) type=\(messageType) from=\(sender) to=\(account.user) state=\(state)")
         if !NotificationPreferences.conversationIsMuted(account: account, recipient: sender) {
-            NotificationPreferences.receivedMessage(id: message.id, duringCall: voice.phase.active)
+            NotificationPreferences.receivedMessage(id: message.id, sender: sender, recipient: account.user,
+                                                      duringCall: voice.phase.active)
         }
         flushReceipts()
+        return true
+    }
+
+    private func saveCallRecord(_ recent: RecentCall, record: MQTTCallRecord) {
+        // A PushKit call can end before login finishes. Use the same account as local history.
+        guard let key = storageAccountKey, persistedHistoryKey == key,
+              !history.contains(where: { $0.recipient == recent.number && $0.callLog?.callId == record.callId }) else { return }
+        let message = OutgoingMessage(recipient: recent.number, text: "", sentAt: .now, status: 200,
+                                      incoming: recent.incoming, callLog: record)
+        save(message, key: key)
     }
 
     func prepareIncomingPhoto(_ message: OutgoingMessage) {
@@ -703,57 +793,91 @@ final class PhoneModel: ObservableObject {
         }
     }
 
-    func restoreReceiptListeners() {
-        guard let account else { return }
-        let pending = history.filter {
-            $0.incoming != true && ($0.status == 200 || $0.status == 202) && $0.delivery != .read
-        }
-        for message in pending {
-            guard let protocolID = message.cpimID ?? message.transportID, !protocolID.isEmpty else { continue }
-            if let state = voice.observeReceipt(id: message.id, protocolID: protocolID, to: message.recipient),
-               state > (message.delivery ?? .submitted) {
-                _ = applyReceipt(id: message.id.uuidString, state: state, from: message.recipient, account: account)
-            }
-        }
-    }
-
     private func applyReceipt(id: String, state: DeliveryState, from sender: String, account: SIPAccount) -> Bool {
-        if !history.contains(where: { $0.id.uuidString == id || $0.matchesReference(id) }) {
+        if !history.contains(where: { $0.id == UUID(uuidString: id) || $0.matchesReference(id) }) {
             reloadSharedHistory()
             importSharedSends()
         }
         let receipt = state == .read ? "Read" : "Delivered"
         voice.logActivity("RECEIPT Incoming id=\(id) from=\(sender) to=\(account.user) state=\(receipt)")
-        if let index = history.firstIndex(where: {
-            $0.incoming != true && $0.recipient == sender && ($0.id.uuidString == id || $0.matchesReference(id))
-        }), state > (history[index].delivery ?? .submitted) {
+        guard let index = history.firstIndex(where: {
+            $0.incoming != true && $0.recipient == sender && ($0.id == UUID(uuidString: id) || $0.matchesReference(id))
+        }) else {
+            voice.logActivity("RECEIPT Unmatched id=\(id) state=\(receipt)")
+            return true
+        }
+        if state > (history[index].delivery ?? .submitted) {
             let previous = history[index]
             history[index].delivery = state
-            if history[index].status <= 0 { history[index].status = 202 }
+            history[index].status = 202
             persist(for: account)
             guard persistedHistory[previous.id] == history[index] else {
                 history[index] = previous
+                voice.logActivity("RECEIPT SaveFailed id=\(id) state=\(receipt)")
                 return false
             }
-        } else if let current = inFlight, current.id.uuidString == id, current.recipient == sender,
-                  state > current.state {
-            inFlight?.state = state
+            voice.logActivity("RECEIPT Applied id=\(id) state=\(receipt)")
         }
         return true
     }
 
-    func composing(to recipient: String) {
-        guard visibleConversation == recipient else { return }
-        client?.compose(to: recipient)
+    private var notificationCleanup: Task<Void, Never>?
+
+    fileprivate func clearReadNotifications() {
+        guard let key = storageAccountKey, !messagesPaused else { return }
+        notificationCleanup?.cancel()
+        let cutoff = Date.now
+        notificationCleanup = Task { [weak self] in
+            let center = UNUserNotificationCenter.current()
+            let delivered = await center.deliveredNotifications()
+            guard !Task.isCancelled, let self, !self.messagesPaused, !self.loggingOut,
+                  self.storageAccountKey == key, self.persistedHistoryKey == key,
+                  let user = self.storageAccount?.user, !delivered.isEmpty else { return }
+
+            // APNs supplies only the two peers. Wait for the last cursor page before
+            // treating an empty conversation as read, including after a cold start.
+            let synced = self.mqtt?.liveSince != nil
+            let unread = Set(self.history.lazy.filter(\.isUnread).map(\.recipient))
+            let ids = delivered.compactMap { notification -> String? in
+                guard notification.date <= cutoff else { return nil }
+                let request = notification.request
+                let info = request.content.userInfo
+                if request.trigger is UNPushNotificationTrigger {
+                    guard synced, info["recipient"] as? String == user,
+                          let sender = info["sender"] as? String, SIPAccount.validUser(sender),
+                          !unread.contains(sender), let aps = info["aps"] as? [String: Any],
+                          let alert = aps["alert"] as? [String: Any],
+                          alert["loc-key"] as? String == "收到新消息" else { return nil }
+                    return request.identifier
+                }
+                if info["kind"] as? String == "chat" {
+                    guard info["recipient"] as? String == user,
+                          let sender = info["sender"] as? String else { return nil }
+                    if synced && !unread.contains(sender) { return request.identifier }
+                }
+                // Older local alerts used the local message UUID without metadata.
+                guard request.trigger == nil, let id = UUID(uuidString: request.identifier),
+                      let message = self.persistedHistory[id], message.incoming == true,
+                      message.callLog == nil, message.delivery == .read else { return nil }
+                return request.identifier
+            }
+            if !ids.isEmpty {
+                center.removeDeliveredNotifications(withIdentifiers: ids)
+                self.voice.logActivity("PUSH removed count=\(ids.count) synced=\(synced)")
+            }
+        }
     }
 
     func showConversation(_ recipient: String) {
+        if visibleConversation != recipient {
+            stopComposing()
+            clearTypingIndicator()
+        }
         visibleConversation = recipient
-        client?.markRead(recipient)
         guard let key = account.map(historyKey) ?? rememberedLogin?.historyKey,
               let user = account?.user ?? rememberedLogin?.user else { return }
         let unread = history.indices.filter {
-            history[$0].incoming == true && history[$0].recipient == recipient && history[$0].delivery != .read
+            history[$0].callLog == nil && history[$0].incoming == true && history[$0].recipient == recipient && history[$0].delivery != .read
         }
         for index in unread {
             let message = history[index]
@@ -762,58 +886,185 @@ final class PhoneModel: ObservableObject {
             history[index].delivery = .read
         }
         if !unread.isEmpty { persistHistory(key: key) }
+        clearReadNotifications()
         flushReceipts()
     }
 
     func hideConversation(_ recipient: String) {
-        if visibleConversation == recipient { visibleConversation = nil }
+        guard visibleConversation == recipient else { return }
+        stopComposing()
+        clearTypingIndicator()
+        visibleConversation = nil
     }
 
-    func messageRegistrationDidResume() {
-        restoreReceiptListeners()
-        flushReceipts()
+    func composing(to recipient: String) {
+        guard visibleConversation == recipient, let mqtt, mqtt.supportsTyping else { return }
+        let now = ContinuousClock.now
+        if composingFor != recipient {
+            stopComposing()
+            composingFor = recipient
+        }
+        if lastTypingSent.map({ $0.duration(to: now) >= .seconds(2) }) ?? true {
+            mqtt.publishTyping(to: recipient, active: true)
+            lastTypingSent = now
+        }
+        typingIdle?.cancel()
+        typingIdle = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(3)) } catch { return }
+            self?.stopComposing()
+        }
+    }
+
+    func stopComposing() {
+        if let composingFor { mqtt?.publishTyping(to: composingFor, active: false) }
+        resetComposing()
+    }
+
+    private func resetComposing() {
+        typingIdle?.cancel()
+        typingIdle = nil
+        composingFor = nil
+        lastTypingSent = nil
+    }
+
+    private func receiveTyping(from sender: String, active: Bool) {
+        guard visibleConversation == sender else { return }
+        guard active else { clearTypingIndicator(); return }
+        typingExpiry?.cancel()
+        if typingPeer != sender { typingPeer = sender }
+        typingExpiry = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(5)) } catch { return }
+            self?.clearTypingIndicator()
+        }
+    }
+
+    private func clearTypingIndicator() {
+        typingExpiry?.cancel()
+        typingExpiry = nil
+        if typingPeer != nil { typingPeer = nil }
+    }
+
+    private func startMQTT() {
+        guard mqttTask == nil, (!messagesPaused || voice.needsCallTransport), !loggingOut, let account, AccountSession.supports(account) else { return }
+        let generation = mqttGeneration
+        let cursorKey = "mqtt.cursor.\(account.storageKey)"
+        mqttTask = Task { [weak self] in
+            var delay = 1
+            while !Task.isCancelled, let self, self.mqttGeneration == generation {
+                let transport = MQTTChat(account: account)
+                // SUBACK can be followed by replay while start() is still awaiting I/O.
+                var earlySignals: [MQTTChat.Event] = []
+                transport.onEvent = { [weak self, weak transport] event in
+                    guard let self, let transport, self.mqttGeneration == generation else { return false }
+                    if event.callAction != nil && self.mqtt !== transport {
+                        guard earlySignals.count < 64 else { return false }
+                        earlySignals.append(event)
+                        return true
+                    }
+                    return self.receiveMQTT(event, account: account, transport: transport)
+                }
+                transport.onTyping = { [weak self] sender, active in
+                    guard let self, self.mqttGeneration == generation else { return }
+                    self.receiveTyping(from: sender, active: active)
+                }
+                transport.renewTicket = { [weak self] in
+                    guard let self, self.mqttGeneration == generation else { throw CancellationError() }
+                    return try await self.accountSession.mqttTicket(for: account, forceRefresh: true)
+                }
+                transport.onCursor = { [weak self, weak transport] cursor in
+                    guard let self, self.mqttGeneration == generation else { return }
+                    UserDefaults.standard.set(String(cursor), forKey: cursorKey)
+                    if transport?.liveSince != nil {
+                        self.voice.logActivity("MQTT caughtUp")
+                        self.resumeRedial()
+                        self.clearReadNotifications()
+                    }
+                }
+                do {
+                    let cursor = UserDefaults.standard.string(forKey: cursorKey).flatMap(Int64.init) ?? 0
+                    self.voice.logActivity("MQTT connecting")
+                    let start = ContinuousClock.now
+                    try await transport.start(session: self.accountSession, cursor: cursor)
+                    guard !Task.isCancelled, self.mqttGeneration == generation else { transport.close(); return }
+                    let elapsed = start.duration(to: .now).components
+                    let ms = elapsed.seconds * 1000 + elapsed.attoseconds / 1_000_000_000_000_000
+                    self.voice.logActivity("MQTT connectMs=\(ms)")
+                    self.mqtt = transport
+                    if transport.liveSince != nil { self.clearReadNotifications() }
+                    self.voice.logActivity("MQTT connected typing=\(transport.supportsTyping) calls=\(transport.supportsCalls)")
+                    self.voice.attach(transport, account: account) { [weak self] in
+                        guard let self, self.mqttGeneration == generation else { throw CancellationError() }
+                        return try await self.accountSession.turnCredentials(for: account)
+                    }
+                    if transport.supportsCalls {
+                        for event in earlySignals {
+                            _ = self.receiveMQTT(event, account: account, transport: transport)
+                        }
+                    }
+                    earlySignals.removeAll()
+                    self.resumeRedial()
+                    self.flushReceipts()
+                    delay = 1
+                    await transport.waitUntilClosed()
+                } catch {
+                    transport.close()
+                }
+                guard !Task.isCancelled, self.mqttGeneration == generation else { return }
+                self.voice.logActivity("MQTT disconnected retrySeconds=\(delay)")
+                self.voice.disconnect(notify: false)
+                if self.messagesPaused && !self.voice.needsCallTransport {
+                    self.stopMQTT()
+                    return
+                }
+                self.mqtt = nil
+                self.resetComposing()
+                self.clearTypingIndicator()
+                self.receiptTask?.cancel()
+                self.receiptTask = nil
+                try? await Task.sleep(for: .milliseconds(delay * 1000 + Int.random(in: 0...400)))
+                delay = min(30, delay * 2)
+            }
+        }
+    }
+
+    private func stopMQTT() {
+        voice.disconnect(notify: true)
+        mqttGeneration = UUID()
+        mqttTask?.cancel()
+        mqttTask = nil
+        if let composingFor { mqtt?.publishTyping(to: composingFor, active: false, closing: true) }
+        else { mqtt?.flushAndClose() }
+        mqtt = nil
+        resetComposing()
+        clearTypingIndicator()
+        receiptTask?.cancel()
+        receiptTask = nil
     }
 
     private func flushReceipts() {
-        guard receiptTask == nil, history.contains(where: { $0.receiptDue != nil }),
-              let client, client.isRegistered, let account else { return }
-        receiptTask = Task { @MainActor [weak self] in
-            defer {
-                if self?.client === client { self?.receiptTask = nil }
-            }
-            var retryAfter: [UUID: Date] = [:]
-            while !Task.isCancelled, let self, self.client === client {
-                if self.sending {
-                    try? await Task.sleep(for: .milliseconds(200))
-                    continue
-                }
-                let waiting = self.history.filter { $0.receiptDue != nil }
-                guard !waiting.isEmpty else { return }
-                let now = Date.now
-                guard let message = waiting.last(where: { (retryAfter[$0.id] ?? .distantPast) <= now }),
-                      let state = message.receiptDue else {
-                    try? await Task.sleep(for: .seconds(1))
-                    continue
-                }
-                let result: Int?
-                if let id = message.cpimID {
-                    let body = CPIMMessage.receipt(for: id, displayed: state == .read)
-                    result = try? await client.message(to: message.recipient, body: body,
-                                                       contentType: CPIMMessage.notificationType)
-                } else {
-                    result = nil
-                }
-                guard !Task.isCancelled, self.client === client else { return }
-                let id = message.cpimID ?? message.remoteID?.uuidString ?? message.id.uuidString
-                let receipt = state == .read ? "Read" : "Delivered"
-                let status = result.map(String.init) ?? "failed"
-                self.voice.logActivity("RECEIPT Outgoing id=\(id) from=\(account.user) to=\(message.recipient) state=\(receipt) status=\(status)")
-                if result != nil, let index = self.history.firstIndex(where: { $0.id == message.id }) {
-                    retryAfter.removeValue(forKey: message.id)
+        guard receiptTask == nil, let mqtt, let account,
+              history.contains(where: { $0.mqtt == true && $0.receiptDue != nil }) else { return }
+        receiptTask = Task { [weak self] in
+            defer { if self?.mqtt === mqtt { self?.receiptTask = nil } }
+            while !Task.isCancelled, let self, self.mqtt === mqtt,
+                  let message = self.history.last(where: { $0.mqtt == true && $0.receiptDue != nil }),
+                  let due = message.receiptDue, let id = message.receiptID {
+                let state = message.acknowledged == nil ? DeliveryState.received : due
+                do {
+                    try await mqtt.publishReceipt(to: message.recipient, id: id, read: state == .read)
+                    guard !Task.isCancelled, self.mqtt === mqtt else { return }
+                    guard let index = self.history.firstIndex(where: { $0.id == message.id }) else { continue }
+                    let previous = self.history[index]
                     self.history[index].acknowledged = state
                     self.persist(for: account)
-                } else {
-                    retryAfter[message.id] = Date.now.addingTimeInterval(5)
+                    if self.persistedHistory[message.id] != self.history[index] {
+                        self.history[index] = previous
+                        mqtt.close()
+                        return
+                    }
+                } catch {
+                    mqtt.close()
+                    return
                 }
             }
         }
@@ -870,8 +1121,6 @@ final class PhoneModel: ObservableObject {
                                                               session: photoShareSession, skipIfBusy: true)
                             guard self.account?.identity == identity, !loggingOut else { return }
                             reloadSharedHistory()
-                            voice.refreshSharedRoomsAndRegistration()
-                            restoreReceiptListeners()
                         } catch is CancellationError {
                             return
                         } catch {
@@ -882,10 +1131,10 @@ final class PhoneModel: ObservableObject {
                     }
                     continue
                 }
-                guard voice.isRegistered else { continue }
+                guard mqtt != nil else { continue }
                 var job = pending
                 while job.nextIndex < job.messageIDs.count {
-                    guard !Task.isCancelled, voice.isRegistered, self.account?.identity == identity else { return }
+                    guard !Task.isCancelled, mqtt != nil, self.account?.identity == identity else { return }
                     let index = job.nextIndex
                     let id = job.messageIDs[index]
                     if !history.contains(where: { $0.id == id }) {
@@ -961,9 +1210,12 @@ final class PhoneModel: ObservableObject {
 
     private func save(_ message: OutgoingMessage, key: String) {
         if let index = history.firstIndex(where: { $0.id == message.id }) {
-            history[index] = message
-            persistHistory(key: key)
-            return
+            if history[index].sentAt == message.sentAt {
+                history[index] = message
+                persistHistory(key: key)
+                return
+            }
+            history.remove(at: index)
         }
         let index = history.firstIndex {
             $0.sentAt < message.sentAt || ($0.sentAt == message.sentAt && $0.id.uuidString < message.id.uuidString)
@@ -1001,7 +1253,7 @@ final class PhoneModel: ObservableObject {
     }
 
     func deleteLocalMessage(_ id: UUID) {
-        guard let key = account.map(historyKey) ?? rememberedLogin?.historyKey else { return }
+        guard !sendingMessageIDs.contains(id), let key = account.map(historyKey) ?? rememberedLogin?.historyKey else { return }
         removeImageThumbnails(from: history.filter { $0.id == id })
         history.removeAll { $0.id == id }
         persistHistory(key: key)
@@ -1013,10 +1265,8 @@ final class PhoneModel: ObservableObject {
 
     func deleteConversations(_ recipients: Set<String>) {
         guard let account, !sending, !recipients.isEmpty else { return }
-        for recipient in recipients { voice.deleteConversation(recipient) }
         removeImageThumbnails(from: history.filter { recipients.contains($0.recipient) })
         history.removeAll { recipients.contains($0.recipient) }
-        typingPeers.subtract(recipients)
         persist(for: account)
     }
 
@@ -1065,7 +1315,6 @@ final class PhoneModel: ObservableObject {
 
     func clearChatHistory() {
         guard let account, !sending else { return }
-        voice.clearChatHistory()
         removeImageThumbnails(from: history)
         history.removeAll()
         persist(for: account)
@@ -1087,6 +1336,7 @@ final class PhoneModel: ObservableObject {
     }
 
     fileprivate func switchAccount(to target: RememberedSIPLogin) async {
+        cancelRedial()
         guard canManageAccounts else { return }
         guard SavedSIPPassword.load(for: target.credentialKey) != nil else {
             error = AppLanguage.text("找不到已保存的密码，请重新登录。")
@@ -1094,26 +1344,18 @@ final class PhoneModel: ObservableObject {
         }
         managingAccounts = true
         defer { managingAccounts = false }
-        if signedIn {
-            do {
-                try await voice.unregisterForAccountSwitch()
-            } catch {
-                self.error = error.localizedDescription
-                return
-            }
-            beginAccountSwitch()
-        }
+        if signedIn { beginAccountSwitch() }
         history = loadHistory(key: target.historyKey)
-        loadContacts(for: target.historyKey)
         voice.prepareActivityLog(user: target.user, host: target.host, port: target.port)
         voice.restoreMissedCallBadge(user: target.user, host: target.host, port: target.port)
         target.store()
         rememberedLogin = target
+        loadContacts(for: target.historyKey)
         let start = ContinuousClock.now
         await restoreLogin()
         let elapsed = ContinuousClock.now - start
         let milliseconds = elapsed.components.seconds * 1000 + elapsed.components.attoseconds / 1_000_000_000_000_000
-        voice.logActivity("ACCOUNT switch registrationElapsedMs=\(milliseconds) registered=\(voice.isRegistered)")
+        voice.logActivity("ACCOUNT switch registrationElapsedMs=\(milliseconds)")
         await switchPushCleanup?.value
         switchPushCleanup = nil
     }
@@ -1123,8 +1365,9 @@ final class PhoneModel: ObservableObject {
         let oldSession = accountSession
         let oldShareSession = photoShareSession
         let remoteToken = messagePushToken
-        let voipToken = voipPush?.token
         let environment = Bundle.main.object(forInfoDictionaryKey: "VoIPPushEnvironment") as? String
+        syncVoIP(remove: true)
+        let removal = voipSync
         accountSession = AccountSession()
         photoShareSession = ShareInbox.attachmentSession()
 
@@ -1133,16 +1376,14 @@ final class PhoneModel: ObservableObject {
         loggingOut = false
         switchPushCleanup = Task { [weak self] in
             guard let self else { return }
+            await removal?.value
             // Finish older push requests before changing ownership of the token.
-            while self.updatingMessageDevice || self.voipDeviceUpdates > 0 {
+            while self.updatingMessageDevice {
                 try? await Task.sleep(for: .milliseconds(25))
             }
             if let previous, let environment, AccountSession.supports(previous) {
-                async let message: Void = self.removePushForSwitch(previous, session: oldSession,
-                                                                    token: remoteToken, environment: environment, messaging: true)
-                async let call: Void = self.removePushForSwitch(previous, session: oldSession,
-                                                                 token: voipToken, environment: environment, messaging: false)
-                _ = await (message, call)
+                await self.removePushForSwitch(previous, session: oldSession,
+                                               token: remoteToken, environment: environment)
             }
             async let end: Void = oldSession.end(previous)
             async let endShare: Void? = oldShareSession?.end(previous)
@@ -1151,10 +1392,10 @@ final class PhoneModel: ObservableObject {
     }
 
     private func removePushForSwitch(_ account: SIPAccount, session: AccountSession,
-                                     token: String?, environment: String, messaging: Bool) async {
+                                     token: String?, environment: String) async {
         guard let token, ["sandbox", "production"].contains(environment) else { return }
         try? await session.updateVoIPDevice(account, token: token, environment: environment,
-                                            remove: true, mutedSenders: messaging ? "" : nil)
+                                            remove: true, mutedSenders: "")
     }
 
     fileprivate func deleteSavedAccount(_ target: RememberedSIPLogin) async {
@@ -1192,7 +1433,8 @@ final class PhoneModel: ObservableObject {
             }
             for key in ["account-v2.callHangUps.\(target.historyKey)",
                         "account-v2.missedCallsBadge.\(target.historyKey).seen",
-                        "account-v2.missedCallsBadge.\(target.historyKey).unread"] {
+                        "account-v2.missedCallsBadge.\(target.historyKey).unread",
+                        "webrtc.calls.\(target.historyKey)", "webrtc.calls.\(target.historyKey).unread"] {
                 defaults.removeObject(forKey: key)
             }
         } catch {
@@ -1201,13 +1443,15 @@ final class PhoneModel: ObservableObject {
     }
 
     func logout() async {
+        cancelRedial()
         guard signedIn, !sending, !connecting else { return }
         loggingOut = true
         defer { loggingOut = false }
         retryMessageDevice = false
+        syncVoIP(remove: true)
+        await voipSync?.value
         await publishMessageDevice(remove: true)
         messagePushDestination = nil
-        if let token = voipPush?.token { await publishVoIPDevice(removing: token) }
         let previousAccount = account ?? storageAccount
         await photoShareSession?.end(previousAccount)
         detachLocalAccount(removeShareCredentials: true)
@@ -1217,21 +1461,16 @@ final class PhoneModel: ObservableObject {
     private func detachLocalAccount(removeShareCredentials: Bool) {
         RememberedSIPLogin.clear()
         ShareInbox.clearSession(removeCredentials: removeShareCredentials)
+        badgeRetry?.cancel()
+        badgeRetry = nil
         retryMessageDevice = false
         publishedMessageDevice = nil
-        publishedVoIPDevice = nil
         messagePushDestination = nil
         rememberedLogin = nil
         restoreError = nil
-        receiptTask?.cancel()
-        receiptTask = nil
+        stopMQTT()
         visibleConversation = nil
         voice.onUnansweredIncoming = nil
-        voice.onMessage = nil
-        voice.onReceipt = nil
-        voice.onTyping = nil
-        typingPeers.removeAll()
-        client = nil
         voice.stop()
         account = nil
         history = []
@@ -1348,10 +1587,10 @@ struct Login: View {
                     .padding(.vertical, 12)
                     .listRowBackground(Color.clear)
                 }
-                Section(AppLanguage.text("SIP 账号")) {
+                Section {
                     VStack(alignment: .leading, spacing: 5) {
-                        Text(AppLanguage.text("分机号")).font(.subheadline).foregroundStyle(.secondary)
-                        TextField(AppLanguage.text("分机号"), text: $user)
+                        Text(AppLanguage.text("账号 ID")).font(.subheadline).foregroundStyle(.secondary)
+                        TextField(AppLanguage.text("账号 ID"), text: $user)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
                     }
@@ -1414,7 +1653,7 @@ struct Login: View {
                 Button(AppLanguage.text("仅本次登录")) { signIn(mode: .once) }
                 Button(AppLanguage.text("取消"), role: .cancel) {}
             }
-            .sipError(model)
+            .appError(model)
         }
     }
 
@@ -1433,16 +1672,14 @@ struct Login: View {
 
 private struct ServerConfigurationView: View {
     @Environment(\.dismiss) private var dismiss
-    @State private var host: String
-    @State private var port: String
+    private let configuration: ServerConfiguration
     @State private var images: String
     @State private var attachments: String
     @State private var logs: String
     let onSave: (ServerConfiguration) -> Void
 
     init(configuration: ServerConfiguration, onSave: @escaping (ServerConfiguration) -> Void) {
-        _host = State(initialValue: configuration.sipHost)
-        _port = State(initialValue: String(configuration.sipPort))
+        self.configuration = configuration
         _images = State(initialValue: configuration.imageURL.absoluteString)
         _attachments = State(initialValue: configuration.attachmentURL.absoluteString)
         _logs = State(initialValue: configuration.logsURL.absoluteString)
@@ -1450,22 +1687,16 @@ private struct ServerConfigurationView: View {
     }
 
     private var validated: ServerConfiguration? {
-        let host = host.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard ServerConfiguration.validSIPHost(host), let port = UInt16(port), port > 0,
-              let imageURL = ServerConfiguration.httpsURL(images),
+        guard let imageURL = ServerConfiguration.httpsURL(images),
               let attachmentURL = ServerConfiguration.httpsURL(attachments),
               let logsURL = ServerConfiguration.httpsURL(logs, logs: true) else { return nil }
-        return ServerConfiguration(sipHost: host, sipPort: port, imageURL: imageURL,
+        return ServerConfiguration(sipHost: configuration.sipHost, sipPort: configuration.sipPort, imageURL: imageURL,
                                    attachmentURL: attachmentURL, logsURL: logsURL)
     }
 
     var body: some View {
         NavigationStack {
             Form {
-                Section(AppLanguage.text("SIP 服务器")) {
-                    field("域名", text: $host)
-                    field("UDP 端口", text: $port, keyboard: .numberPad)
-                }
                 Section {
                     field("图片服务器地址", text: $images)
                     field("附件服务器地址", text: $attachments)
@@ -1490,11 +1721,11 @@ private struct ServerConfigurationView: View {
         }
     }
 
-    private func field(_ title: String.LocalizationValue, text: Binding<String>, keyboard: UIKeyboardType = .URL) -> some View {
+    private func field(_ title: String.LocalizationValue, text: Binding<String>) -> some View {
         VStack(alignment: .leading, spacing: 5) {
             Text(AppLanguage.text(title)).font(.subheadline).foregroundStyle(.secondary)
             TextField(AppLanguage.text(title), text: text)
-                .keyboardType(keyboard)
+                .keyboardType(.URL)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
         }
@@ -1521,7 +1752,6 @@ private struct Dashboard: View {
     @State private var dismissedChatReminders = Set<UUID>()
     @State private var composing = false
     @State private var recipient = ""
-    @State private var showCall = false
     @State private var historyToDelete: HistoryDeletion?
     @State private var conversationToDelete: String?
 
@@ -1555,7 +1785,9 @@ private struct Dashboard: View {
                                         .font(.headline.weight(unreadCount > 0 ? .bold : .semibold))
                                         .lineLimit(1)
                                     Spacer()
-                                    Text(message.sentAt.formatted(.relative(presentation: .named).locale(AppLanguage.formattingLocale)))
+                                    Text(message.hasKnownTime
+                                         ? message.sentAt.formatted(.relative(presentation: .named).locale(AppLanguage.formattingLocale))
+                                         : AppLanguage.text("时间未知"))
                                         .font(.caption).foregroundStyle(.secondary)
                                 }
                                 HStack(spacing: 8) {
@@ -1579,7 +1811,7 @@ private struct Dashboard: View {
                                             .background(Color.red, in: Capsule())
                                             .accessibilityLabel(AppLanguage.text("\(unreadCount) 条未读消息"))
                                     }
-                                    if message.incoming != true {
+                                    if message.incoming != true && message.callLog == nil {
                                         DeliveryStatusIcon(state: message.delivery ?? .submitted,
                                                            pending: message.isSending, failed: message.didFailSending)
                                             .font(.caption)
@@ -1609,7 +1841,7 @@ private struct Dashboard: View {
                     }
                     Button(AppLanguage.text("取消"), role: .cancel) {}
                 } message: { _ in
-                    Text(AppLanguage.text("将删除当前 SIP 账号在这台设备上的对应记录，删除后无法恢复。"))
+                    Text(AppLanguage.text("将删除当前账号在这台设备上的对应记录，删除后无法恢复。"))
                 }
                 .overlay {
                     if recentConversations.isEmpty {
@@ -1635,7 +1867,7 @@ private struct Dashboard: View {
                 .sheet(isPresented: $composing) {
                     NavigationStack {
                         Form {
-                            TextField(AppLanguage.text("好友分机号"), text: $recipient)
+                            TextField(AppLanguage.text("好友账号"), text: $recipient)
                                 .textInputAutocapitalization(.never)
                                 .autocorrectionDisabled()
                                 .onSubmit { createConversation() }
@@ -1661,12 +1893,8 @@ private struct Dashboard: View {
 
             NavigationStack {
                 Form {
-                    if let account = model.rememberedLogin ?? model.account.map({
-                        RememberedSIPLogin(host: $0.host, port: $0.port, user: $0.user)
-                    }) {
-                        LabeledContent(AppLanguage.text("分机"), value: account.user)
-                        LabeledContent(AppLanguage.text("服务器"), value: account.host)
-                        LabeledContent(AppLanguage.text("传输"), value: "UDP \(account.port)")
+                    if let user = model.account?.user ?? model.rememberedLogin?.user {
+                        LabeledContent(AppLanguage.text("当前账号"), value: user)
                     }
                     if model.account == nil {
                         if model.connecting {
@@ -1704,6 +1932,7 @@ private struct Dashboard: View {
                     }
 
                     Section {
+                        Link(AppLanguage.text("隐私政策"), destination: URL(string: "https://crocodile-call-policy.joey32083.workers.dev/")!)
                         LabeledContent(AppLanguage.text("App 版本号"), value: AppBuildInfo.appVersion ?? "—")
                         LabeledContent(AppLanguage.text("编译版本号"), value: AppBuildInfo.buildRevision ?? "—")
                     }
@@ -1716,7 +1945,7 @@ private struct Dashboard: View {
                 .alert(item: $historyToDelete) { deletion in
                     Alert(
                         title: Text(deletion.title),
-                        message: Text(AppLanguage.text("将删除当前 SIP 账号在这台设备上的对应记录，删除后无法恢复。")),
+                        message: Text(AppLanguage.text("将删除当前账号在这台设备上的对应记录，删除后无法恢复。")),
                         primaryButton: .destructive(Text(AppLanguage.text("清空"))) {
                             switch deletion {
                             case .chats: model.clearChatHistory()
@@ -1729,32 +1958,14 @@ private struct Dashboard: View {
                 }
             }.tabItem { Label(AppLanguage.text("设置"), systemImage: "gearshape") }.tag(Page.settings)
         }
-        .onReceive(model.voice.$phase) { phase in
-            if phase == .idle {
-                showCall = false
-            } else if model.voice.shouldPresentIncomingCall(for: phase) {
-                if tab == .phone { return }
-                showCall = true
-            }
-        }
-        .fullScreenCover(isPresented: $showCall) {
-            NavigationStack {
-                CallControls(voiceCall: model.voice, contacts: contacts) {
-                    model.voice.reset()
-                    showCall = false
-                }
-                .navigationTitle(AppLanguage.text("语音通话"))
-                .navigationBarTitleDisplayMode(.inline)
-            }
-            .interactiveDismissDisabled()
-        }
+        .background { CallPresentation(voice: model.voice, contacts: contacts).frame(width: 0, height: 0) }
         .onChange(of: model.messagePushDestination, initial: true) { _, destination in
             guard let destination,
                   destination.recipient == (model.account?.user ?? model.rememberedLogin?.user) else { return }
             openConversation(destination.sender)
             model.messagePushDestination = nil
         }
-        .sipError(model)
+        .appError(model)
     }
 
     private var recentConversations: [OutgoingMessage] {
@@ -1775,8 +1986,7 @@ private struct Dashboard: View {
 
     private func dialContact(_ number: String) {
         guard model.voice.phase == .idle, VoiceCall.canDial(number) else { return }
-        showCall = true
-        Task { await model.voice.dial(number) }
+        model.voice.dial(number)
     }
 
     private func openConversation(_ number: String) {
@@ -1799,10 +2009,7 @@ private struct SavedAccountsPage: View {
             ForEach(accounts, id: \.historyKey) { account in
                 let current = model.storageAccountKey == account.historyKey
                 HStack(spacing: 12) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(account.user).font(.headline)
-                        Text("\(account.host):\(account.port)").font(.caption).foregroundStyle(.secondary)
-                    }
+                    Text(account.user).font(.headline)
                     Spacer()
                     if current {
                         Text(AppLanguage.text("当前账号")).font(.caption).foregroundStyle(.secondary)
@@ -1836,7 +2043,7 @@ private struct SavedAccountsPage: View {
             }
             Button(AppLanguage.text("取消"), role: .cancel) {}
         } message: { account in
-            Text("\(account.historyKey)\n" + AppLanguage.text("将清空此账号的本机聊天、联系人、通话、附件、日志和已保存的密码。此操作无法恢复。"))
+            Text("\(account.user)\n" + AppLanguage.text("将清空此账号的本机聊天、联系人、通话、附件、日志和已保存的密码。此操作无法恢复。"))
         }
     }
 
@@ -2075,7 +2282,6 @@ private struct PhonePage: View {
     let contacts: [String: SIPContact]
     let openMessages: (String) -> Void
     @State private var showingDialPad = false
-    @State private var openedForIncomingCall = false
     @State private var selectedNumber: String?
     @Environment(\.scenePhase) private var scenePhase
 
@@ -2165,24 +2371,14 @@ private struct PhonePage: View {
         .onReceive(voiceCall.$recentCalls) { calls in
             if isHistoryVisible { voiceCall.markMissedCallsSeen(in: calls) }
         }
-        .onReceive(voiceCall.$phase) { phase in
-            if phase == .idle && openedForIncomingCall {
-                openedForIncomingCall = false
-                showingDialPad = false
-            } else if isSelected && !showingDialPad && voiceCall.shouldPresentIncomingCall(for: phase) {
-                openedForIncomingCall = true
-                showingDialPad = true
-            }
-        }
-        .sheet(isPresented: $showingDialPad, onDismiss: { openedForIncomingCall = false }) {
-            NavigationStack { DialPad(voiceCall: voiceCall, contacts: contacts) }
+        .sheet(isPresented: $showingDialPad) {
+            NavigationStack { DialPad(voiceCall: voiceCall) }
         }
     }
 
     private func dial(_ number: String) {
         guard voiceCall.phase == .idle, VoiceCall.canDial(number) else { return }
-        showingDialPad = true
-        Task { await voiceCall.dial(number) }
+        voiceCall.dial(number)
     }
 }
 
@@ -2281,12 +2477,6 @@ private struct CallDetails: View {
                     if let contact, !contact.name.isEmpty, contact.name != number {
                         Text(number).font(.subheadline).foregroundStyle(.secondary)
                     }
-                    if let address = calls.first?.address {
-                        Text(address)
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                            .textSelection(.enabled)
-                    }
                 }
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 12)
@@ -2351,7 +2541,6 @@ private struct CallDetails: View {
 
 private struct DialPad: View {
     @ObservedObject var voiceCall: VoiceCall
-    let contacts: [String: SIPContact]
     @Environment(\.dismiss) private var dismiss
     @State private var number = ""
 
@@ -2360,48 +2549,29 @@ private struct DialPad: View {
 
     var body: some View {
         ScrollView {
-            VStack(spacing: 20) {
-                if voiceCall.phase != .idle {
-                    CallControls(voiceCall: voiceCall, contacts: contacts) {
-                        voiceCall.reset()
-                        if number.isEmpty { dismiss() }
-                    }
-                } else {
-                    keypad
-                }
-            }
-            .frame(maxWidth: 340)
-            .padding(24)
-            .frame(maxWidth: .infinity)
+            keypad.frame(maxWidth: 340).padding(24).frame(maxWidth: .infinity)
         }
-        .navigationTitle(voiceCall.phase == .idle ? AppLanguage.text("拨号键盘") : AppLanguage.text("语音通话"))
+        .navigationTitle(AppLanguage.text("拨号键盘"))
         .navigationBarTitleDisplayMode(.inline)
-        .interactiveDismissDisabled(voiceCall.phase.active)
-        .onDisappear { voiceCall.reset() }
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {
-                Button(AppLanguage.text("关闭")) {
-                    voiceCall.reset()
-                    dismiss()
-                }.disabled(voiceCall.phase.active)
+                Button(AppLanguage.text("关闭")) { dismiss() }
             }
         }
-        .alert(AppLanguage.text("语音通话"), isPresented: Binding(get: { voiceCall.error != nil }, set: { if !$0 { voiceCall.error = nil } })) {
-            Button(AppLanguage.text("好"), role: .cancel) { voiceCall.error = nil }
-        } message: {
-            Text(voiceCall.error ?? "")
+        .onChange(of: voiceCall.phase) { _, phase in
+            if phase.active { dismiss() }
         }
     }
 
     private var keypad: some View {
         VStack(spacing: 20) {
-            Text(number.isEmpty ? AppLanguage.text("输入分机号") : number)
+            Text(number.isEmpty ? AppLanguage.text("输入账号") : number)
                 .font(number.isEmpty ? .title2 : .system(size: 40, weight: .medium, design: .monospaced))
                 .foregroundStyle(number.isEmpty ? .secondary : .primary)
                 .lineLimit(1)
                 .minimumScaleFactor(0.5)
                 .frame(maxWidth: .infinity, minHeight: 52)
-                .accessibilityLabel(AppLanguage.text("分机号"))
+                .accessibilityLabel(AppLanguage.text("账号 ID"))
                 .accessibilityValue(number.isEmpty ? AppLanguage.text("未输入") : number)
 
             LazyVGrid(columns: columns, spacing: 12) {
@@ -2426,7 +2596,7 @@ private struct DialPad: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(.green)
-                .disabled(number.isEmpty)
+                .disabled(number.isEmpty || voiceCall.phase != .idle)
 
                 Button {
                     if !number.isEmpty { number.removeLast() }
@@ -2443,7 +2613,178 @@ private struct DialPad: View {
 
     private func call() {
         let destination = number
-        Task { await voiceCall.dial(destination) }
+        voiceCall.dial(destination)
+    }
+}
+
+// A non-key scene window keeps call controls above sheets without taking over text input.
+private struct CallPresentation: UIViewRepresentable {
+    @ObservedObject var voice: VoiceCall
+    let contacts: [String: SIPContact]
+    @Environment(\.locale) var locale
+
+    private var shouldShowControls: Bool {
+        // CallKit owns the answer and decline controls until the user accepts.
+        if voice.phase == .incoming && voice.hasSystemCall { return false }
+        return voice.phase != .idle || voice.error != nil
+    }
+
+    final class Anchor: UIView {
+        weak var attachedScene: UIWindowScene?
+        var overlay: CallWindow?
+        var content: CallPresentation?
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            if let window { attachedScene = window.windowScene }
+            refresh()
+        }
+
+        func refresh() {
+            guard let content, content.shouldShowControls else {
+                overlay?.isHidden = true
+                overlay = nil
+                return
+            }
+            if overlay == nil, let scene = attachedScene {
+                window?.endEditing(true)
+                let call = CallWindow(windowScene: scene)
+                call.windowLevel = .normal + 1
+                call.backgroundColor = .clear
+                call.rootViewController = CallContainer()
+                overlay = call
+            }
+            (overlay?.rootViewController as? CallContainer)?.update(content)
+            overlay?.isHidden = false
+        }
+    }
+
+    func makeUIView(context: Context) -> Anchor { Anchor() }
+    func updateUIView(_ view: Anchor, context: Context) {
+        view.content = self
+        view.refresh()
+    }
+    static func dismantleUIView(_ view: Anchor, coordinator: ()) {
+        view.content = nil
+        view.refresh()
+    }
+
+    final class CallWindow: UIWindow {
+        override var canBecomeKey: Bool { false }
+        override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+            if let controller = rootViewController as? CallContainer,
+               !controller.host.view.frame.contains(controller.view.convert(point, from: self)) { return nil }
+            return super.hitTest(point, with: event)
+        }
+    }
+
+    final class CallContainer: UIViewController {
+        let host = UIHostingController(rootView: AnyView(EmptyView()))
+        private var content: CallPresentation?
+        private var compact = false
+        private var position: CGPoint?
+        private lazy var pan = UIPanGestureRecognizer(target: self, action: #selector(moveBar))
+
+        override func viewDidLoad() {
+            super.viewDidLoad()
+            view.backgroundColor = .clear
+            addChild(host)
+            host.view.backgroundColor = .clear
+            view.addSubview(host.view)
+            host.didMove(toParent: self)
+            host.view.addGestureRecognizer(pan)
+        }
+
+        func update(_ value: CallPresentation) {
+            content = value
+            if !value.voice.phase.active { compact = false }
+            render()
+        }
+
+        private func render() {
+            guard let content else { return }
+            loadViewIfNeeded()
+            let voice = content.voice
+            pan.isEnabled = compact
+            view.accessibilityViewIsModal = !compact
+            if compact {
+                host.rootView = AnyView(CallBar(voice: voice) { [weak self] in
+                    self?.view.window?.windowScene?.keyWindow?.endEditing(true)
+                    self?.compact = false
+                    self?.render()
+                }.environment(\.locale, content.locale))
+            } else {
+                host.rootView = AnyView(NavigationStack {
+                    ScrollView {
+                        CallControls(voiceCall: voice, contacts: content.contacts) { voice.reset() }
+                            .frame(maxWidth: .infinity)
+                    }
+                    .navigationTitle(AppLanguage.text("语音通话"))
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        if voice.phase.active {
+                            ToolbarItem(placement: .topBarLeading) {
+                                Button { [weak self] in
+                                    self?.compact = true
+                                    self?.render()
+                                } label: { Image(systemName: "chevron.down") }
+                                .accessibilityLabel(AppLanguage.text("最小化通话"))
+                            }
+                        }
+                    }
+                }.environment(\.locale, content.locale))
+            }
+            view.setNeedsLayout()
+        }
+
+        override func viewDidLayoutSubviews() {
+            super.viewDidLayoutSubviews()
+            guard compact else { host.view.frame = view.bounds; return }
+            let area = view.safeAreaLayoutGuide.layoutFrame.insetBy(dx: 10, dy: 6)
+            let origin = position ?? CGPoint(x: area.maxX - 128, y: area.minY + 50)
+            host.view.frame = CGRect(x: max(area.minX, min(origin.x, area.maxX - 128)),
+                                     y: max(area.minY, min(origin.y, area.maxY - 48)),
+                                     width: 128, height: 48)
+        }
+
+        @objc private func moveBar(_ gesture: UIPanGestureRecognizer) {
+            let delta = gesture.translation(in: view)
+            position = CGPoint(x: host.view.frame.minX + delta.x, y: host.view.frame.minY + delta.y)
+            gesture.setTranslation(.zero, in: view)
+            view.setNeedsLayout()
+            view.layoutIfNeeded()
+        }
+    }
+}
+
+private struct CallBar: View {
+    @ObservedObject var voice: VoiceCall
+    let restore: () -> Void
+
+    var body: some View {
+        Button(action: restore) {
+            HStack(spacing: 6) {
+                Image(systemName: voice.muted ? "mic.slash.fill" : "phone.fill")
+                if voice.phase == .connected {
+                    TimelineView(.periodic(from: .now, by: 1)) { _ in
+                        let seconds = voice.connectedSeconds
+                        Text(Duration.seconds(seconds), format: .time(pattern: seconds >= 3600 ? .hourMinuteSecond : .minuteSecond(padMinuteToLength: 2)))
+                            .monospacedDigit()
+                    }
+                } else {
+                    Text(voice.phase.label)
+                }
+            }
+            .font(.subheadline.bold())
+            .lineLimit(1)
+            .minimumScaleFactor(0.65)
+            .foregroundStyle(.white)
+            .padding(.horizontal, 10)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Color(red: 0.02, green: 0.47, blue: 0.29), in: Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(AppLanguage.text("返回通话"))
+        .accessibilityValue(voice.phase.label)
     }
 }
 
@@ -2460,6 +2801,9 @@ private struct CallControls: View {
                 .font(.system(size: 40, weight: .medium))
                 .lineLimit(1)
                 .minimumScaleFactor(0.5)
+            if let contact, contact.displayName(fallback: voiceCall.number) != voiceCall.number {
+                Text(voiceCall.number).foregroundStyle(.secondary)
+            }
             VStack(spacing: 8) {
                 Text(voiceCall.phase.label).foregroundStyle(.secondary)
                 if voiceCall.phase == .connected {
@@ -2564,6 +2908,115 @@ struct DraftMedia {
     }
 }
 
+@MainActor
+private final class ChatInputHandle {
+    weak var view: ChatInputView?
+}
+
+private struct ChatInput: UIViewRepresentable {
+    let handle: ChatInputHandle
+    @Binding var draft: String
+    @Binding var focused: Bool
+    let placeholder: String
+
+    func makeUIView(context: Context) -> ChatInputView {
+        let view = ChatInputView()
+        handle.view = view
+        return view
+    }
+
+    func updateUIView(_ view: ChatInputView, context: Context) {
+        view.onChange = { draft = $0 }
+        view.onFocus = { if focused != $0 { focused = $0 } }
+        view.editor.accessibilityLabel = placeholder
+        // Respect active IME composition. Emoji insertion and failed-send recovery
+        // are the only external draft changes while the editor is mounted.
+        if view.editor.markedTextRange == nil, view.editor.text != draft {
+            view.editor.text = draft
+        }
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: ChatInputView, context: Context) -> CGSize? {
+        guard let width = proposal.width, width > 0 else { return nil }
+        let editor = uiView.editor
+        let line = ceil((editor.font ?? UIFont.preferredFont(forTextStyle: .body)).lineHeight)
+        let height = editor.sizeThatFits(CGSize(width: width, height: CGFloat.greatestFiniteMagnitude)).height
+        let padding = editor.textContainerInset.top + editor.textContainerInset.bottom
+        return CGSize(width: width, height: max(48, min(line * 5 + padding, max(line + padding, ceil(height)))))
+    }
+
+    static func dismantleUIView(_ view: ChatInputView, coordinator: ()) {
+        view.editor.delegate = nil
+        view.onChange = nil
+        view.onFocus = nil
+    }
+}
+
+@MainActor
+private final class ChatInputView: UIView, UITextViewDelegate {
+    static let contentInsets = UIEdgeInsets(top: 12, left: 14, bottom: 12, right: 0)
+    private(set) var editor = UITextView()
+    var onChange: ((String) -> Void)?
+    var onFocus: ((Bool) -> Void)?
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        install(editor)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    private func install(_ input: UITextView) {
+        input.frame = bounds
+        input.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        input.backgroundColor = .clear
+        input.font = .preferredFont(forTextStyle: .body)
+        input.adjustsFontForContentSizeCategory = true
+        // Keep the whole visible text area tappable, including the space around the first line.
+        input.textContainerInset = Self.contentInsets
+        input.textContainer.lineFragmentPadding = 0
+        input.showsVerticalScrollIndicator = false
+        input.delegate = self
+        addSubview(input)
+    }
+
+    // Move directly to the real editor for the next message. Never hand focus
+    // back to the old input, including when MQTT finishes or dictation finalizes.
+    func advance() -> String {
+        let previous = editor
+        let active = previous.isFirstResponder
+        let next = UITextView()
+        next.accessibilityLabel = previous.accessibilityLabel
+        previous.delegate = nil
+        editor = next
+        install(next)
+        if active && !next.becomeFirstResponder() {
+            // If UIKit refuses a transfer, keep the visible keyboard and avoid
+            // scheduling any focus change that could interrupt the next utterance.
+            next.removeFromSuperview()
+            editor = previous
+            previous.text = ""
+            previous.delegate = self
+            return "changed"
+        }
+        previous.removeFromSuperview()
+        return "replaced"
+    }
+
+    func textViewDidChange(_ textView: UITextView) {
+        guard textView === editor else { return }
+        onChange?(textView.text ?? "")
+    }
+
+    func textViewDidBeginEditing(_ textView: UITextView) {
+        if textView === editor { onFocus?(true) }
+    }
+
+    func textViewDidEndEditing(_ textView: UITextView) {
+        if textView === editor { onFocus?(false) }
+    }
+}
+
 struct Conversation: View {
     @ObservedObject var model: PhoneModel
     let recipient: String
@@ -2576,11 +3029,10 @@ struct Conversation: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var draft = ""
     @State private var conversationWidth: CGFloat = 0
-    private enum ComposerFocus: Hashable {
-        case draft, keyboardHandoff
-    }
-    @FocusState private var composerFocus: ComposerFocus?
-    @State private var pendingKeyboardSend: UUID?
+    @State private var composerFocused = false
+    @State private var chatInput = ChatInputHandle()
+    @State private var submittingDraft = false
+    @State private var lastComposerSend: (id: UUID, time: ContinuousClock.Instant)?
     @State private var scrollRequest: ConversationScrollRequest?
     @State private var historyBoundary: ChatHistoryStore.Cursor?
     @State private var historyPageRequest: ChatHistoryStore.Cursor?
@@ -2590,6 +3042,7 @@ struct Conversation: View {
     @State private var importingFile = false
     @State private var choosingPhoto = false
     @State private var pickedMedia: [LibraryMediaSelection] = []
+    @State private var pickedOriginal = false
     @State private var showingCamera = false
     @State private var openingCamera = false
     @State private var pendingMedia: DraftMedia?
@@ -2646,12 +3099,13 @@ struct Conversation: View {
         }, uniquingKeysWith: { first, _ in first })
         let localContacts = quoteReferences.isEmpty && unreadSenders.isEmpty
             ? [:] : SIPContact.byRecipient(model.contactsData, account: model.account)
-        let rows = messages.filter { !model.preparingIncomingPhotos.contains($0.id) }.map { message in
+        let rows = messages.filter { $0.attachment?.pixelSize != nil || !model.preparingIncomingPhotos.contains($0.id) }.map { message in
             let quoteSource = message.quote?.sourceID.flatMap { quoteSources[$0] }
             return ConversationRow(message: message, quoteSource: quoteSource,
                                    quoteSender: quotedSender(for: quoteSource, contacts: localContacts),
                                    highlighted: quoteHighlight?.messageID == message.id,
-                                   photoFailed: model.failedIncomingPhotos.contains(message.id))
+                                   photoFailed: message.attachment?.pixelSize == nil && model.failedIncomingPhotos.contains(message.id),
+                                   photoPreparing: model.preparingIncomingPhotos.contains(message.id))
         }
         return Group {
             if rows.isEmpty {
@@ -2676,10 +3130,10 @@ struct Conversation: View {
                     } else {
                         MessageBubble(model: model, message: row.message, playback: voicePlayback,
                                       quoteSource: row.quoteSource, quoteSender: row.quoteSender,
-                                      imageDisplaySize: size, preview: $attachmentPreview, quoteMessage: {
-                            guard model.account != nil, let id = row.message.cpimID else { return }
+                                      imageDisplaySize: size, photoPreparing: row.photoPreparing, preview: $attachmentPreview, quoteMessage: {
+                            guard model.account != nil, let id = row.message.cpimID.flatMap(MQTTMessage.reference) else { return }
                             draftQuote = ChatQuote(summary: row.message.summary, sourceID: id)
-                            composerFocus = .draft
+                            chatInput.view?.editor.becomeFirstResponder()
                         }, jumpToQuote: {
                             jumpToOriginal(of: row.message)
                         }, forward: {
@@ -2735,23 +3189,19 @@ struct Conversation: View {
             guard !Task.isCancelled else { return }
             quoteHighlight = nil
         }
-        .onChange(of: composerFocus) { old, focus in
-            if focus == .draft && old != .keyboardHandoff { returnToLatestMessage() }
+        .onChange(of: composerFocused) { _, focused in
+            model.voice.logActivity("COMPOSER focus=\(focused)")
+            if focused { returnToLatestMessage() }
+            else { model.stopComposing() }
         }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidShowNotification)) { _ in
-            if composerFocus == .draft { returnToLatestMessage() }
+            if composerFocused {
+                model.voice.logActivity("COMPOSER keyboard=shown")
+                returnToLatestMessage()
+            }
         }
-        .task(id: pendingKeyboardSend) {
-            guard let request = pendingKeyboardSend else { return }
-            let deadline = ContinuousClock.now + .milliseconds(320)
-            var previousDraft = draft
-            repeat {
-                try? await Task.sleep(for: .milliseconds(80))
-                guard !Task.isCancelled else { return }
-                if draft == previousDraft { break }
-                previousDraft = draft
-            } while ContinuousClock.now < deadline
-            finishKeyboardSend(request)
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidHideNotification)) { _ in
+            model.voice.logActivity("COMPOSER keyboard=hidden")
         }
         .quickLookPreview($attachmentPreview)
         .fullScreenCover(item: $gallery) { selection in
@@ -2812,7 +3262,7 @@ struct Conversation: View {
                             pendingMedia = nil
                         }
                         .labelStyle(.iconOnly)
-                        .disabled(model.sending)
+                        .disabled(submittingDraft)
                     }
                     .padding(.horizontal)
                     .padding(.top, 8)
@@ -2842,12 +3292,9 @@ struct Conversation: View {
                         }
                         .padding(.horizontal, 8)
                         .frame(height: 44)
-                        Button(action: finishRecording) {
-                            Image(systemName: "arrow.up.circle.fill")
-                                .font(.system(size: 30)).frame(width: 44, height: 44)
-                        }
-                        .accessibilityLabel(AppLanguage.text("发送"))
-                        .disabled(model.sending)
+                        Button(action: finishRecording) { sendButtonLabel }
+                        .accessibilityLabel(AppLanguage.text(submittingDraft ? "发送中" : "发送"))
+                        .disabled(submittingDraft)
                     } else {
                         Menu {
                             Button(AppLanguage.text("拍照"), systemImage: "camera", action: openCamera)
@@ -2863,25 +3310,19 @@ struct Conversation: View {
                             Image(systemName: "plus.circle").font(.title2).frame(width: 44, height: 44)
                         }
                         .accessibilityLabel(AppLanguage.text("添加附件"))
-                        .disabled(model.sending || loadingMedia || startingRecorder || openingCamera)
+                        .disabled(submittingDraft || loadingMedia || startingRecorder || openingCamera)
 
                         HStack(alignment: .bottom, spacing: 0) {
-                            TextField(AppLanguage.text("输入消息"), text: $draft, axis: .vertical)
-                                .focused($composerFocus, equals: .draft)
-                                .lineLimit(1...5)
-                                .textFieldStyle(.plain)
-                                .padding(.leading, 14)
-                                .padding(.vertical, 12)
-                                .frame(maxWidth: .infinity, minHeight: 48)
+                            ChatInput(handle: chatInput, draft: $draft, focused: $composerFocused,
+                                      placeholder: AppLanguage.text("输入消息"))
                                 .overlay(alignment: .leading) {
-                                    TextField("", text: $draft, axis: .vertical)
-                                        .focused($composerFocus, equals: .keyboardHandoff)
-                                        .frame(width: 1, height: 1)
-                                        .clipped()
-                                        .opacity(0.01)
-                                        .allowsHitTesting(false)
-                                        .accessibilityHidden(true)
+                                    if draft.isEmpty {
+                                        Text(AppLanguage.text("输入消息")).foregroundStyle(.placeholder)
+                                            .padding(.leading, ChatInputView.contentInsets.left)
+                                            .allowsHitTesting(false).accessibilityHidden(true)
+                                    }
                                 }
+                                .frame(maxWidth: .infinity, minHeight: 48)
 
                             Button(action: beginRecording) {
                                 Image(systemName: "mic")
@@ -2890,7 +3331,7 @@ struct Conversation: View {
                                     .contentShape(Rectangle())
                             }
                             .accessibilityLabel(AppLanguage.text("录制语音"))
-                            .disabled(model.sending || loadingMedia || startingRecorder ||
+                            .disabled(submittingDraft || startingRecorder ||
                                       pendingMedia != nil || model.voice.phase.active)
                         }
                         .background(Color(uiColor: .secondarySystemBackground),
@@ -2901,14 +3342,10 @@ struct Conversation: View {
                                 .allowsHitTesting(false)
                         }
 
-                        Button(action: send) {
-                            Image(systemName: "arrow.up.circle.fill")
-                                .font(.system(size: 30))
-                                .frame(width: 44, height: 44)
-                        }
-                        .accessibilityLabel(AppLanguage.text("发送"))
-                        .disabled(model.sending || loadingMedia || startingRecorder || pendingKeyboardSend != nil ||
-                                  (composerFocus != .draft && pendingMedia == nil &&
+                        Button(action: send) { sendButtonLabel }
+                        .accessibilityLabel(AppLanguage.text(submittingDraft ? "发送中" : "发送"))
+                        .disabled(submittingDraft || startingRecorder ||
+                                  (!composerFocused && pendingMedia == nil &&
                                    draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
                     }
                 }
@@ -2968,7 +3405,7 @@ struct Conversation: View {
                             ContactAvatar(data: contact?.avatar, size: 26)
                             Text(conversationName).font(.headline).lineLimit(1)
                         }
-                        if model.typingPeers.contains(recipient) {
+                        if model.typingPeer == recipient {
                             Text(AppLanguage.text("对方正在输入…"))
                                 .font(.caption2)
                                 .foregroundStyle(.secondary)
@@ -2997,9 +3434,8 @@ struct Conversation: View {
             ConversationSettingsPage(model: model, recipient: recipient)
         }
         .navigationDestination(isPresented: $showingContactEditor) {
-            if let account = model.account {
-                let port = account.port == 5060 ? "" : ":\(account.port)"
-                ContactEditor(draft: contact ?? SIPContact(address: "sip:\(recipient)@\(account.host)\(port)"),
+            if model.account != nil {
+                ContactEditor(draft: contact ?? SIPContact(address: recipient),
                               existing: contact != nil) { updated in
                     guard let data = SIPContact.saving(updated, in: model.contactsData) else { return false }
                     return model.saveContacts(data)
@@ -3037,10 +3473,11 @@ struct Conversation: View {
         .sheet(isPresented: $choosingPhoto, onDismiss: {
             let items = pickedMedia
             pickedMedia = []
-            if !items.isEmpty { sendLibraryMedia(items) }
+            if !items.isEmpty { sendLibraryMedia(items, original: pickedOriginal) }
         }) {
-            ChatPhotoPicker(canConfigureVideoAudio: { !model.voice.phase.active }) { items in
+            ChatPhotoPicker(canConfigureVideoAudio: { !model.voice.phase.active }) { items, original in
                 pickedMedia = items
+                pickedOriginal = original
                 choosingPhoto = false
             }
         }
@@ -3059,8 +3496,20 @@ struct Conversation: View {
             }
         }
         .onChange(of: draft) { _, value in
-            if scenePhase == .active, !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            // Observe only the first nonempty change, never the text or individual keystrokes.
+            if !value.isEmpty, let last = lastComposerSend {
+                lastComposerSend = nil
+                let elapsed = last.time.duration(to: .now)
+                if elapsed < .seconds(10) {
+                    let ms = elapsed.components.seconds * 1000 + elapsed.components.attoseconds / 1_000_000_000_000_000
+                    model.voice.logActivity("COMPOSER next id=\(last.id) elapsedMs=\(ms) focused=\(composerFocused)")
+                }
+            }
+            if scenePhase == .active, composerFocused,
+               !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 model.composing(to: recipient)
+            } else {
+                model.stopComposing()
             }
         }
         .onAppear {
@@ -3072,7 +3521,6 @@ struct Conversation: View {
             else { model.hideConversation(recipient) }
         }
         .onDisappear {
-            pendingKeyboardSend = nil
             voicePlayback.stop()
             model.hideConversation(recipient)
             recordingTask?.cancel()
@@ -3102,13 +3550,13 @@ struct Conversation: View {
     }
 
     private func openCamera() {
-        guard !openingCamera, !model.sending, !loadingMedia else { return }
+        guard !openingCamera, !submittingDraft, !loadingMedia else { return }
         guard UIImagePickerController.isSourceTypeAvailable(.camera) else {
             model.error = AppLanguage.text("无法使用相机。")
             return
         }
         openingCamera = true
-        composerFocus = nil
+        chatInput.view?.editor.resignFirstResponder()
         Task {
             defer { openingCamera = false }
             let status = AVCaptureDevice.authorizationStatus(for: .video)
@@ -3123,18 +3571,36 @@ struct Conversation: View {
         }
     }
 
-    private func sendLibraryMedia(_ items: [LibraryMediaSelection]) {
-        guard !loadingMedia else { return }
+    private func sendLibraryMedia(_ items: [LibraryMediaSelection], original: Bool = false) {
+        guard !loadingMedia, let key = model.storageAccountKey else { return }
         loadingMedia = true
+        let originalQuote = draftQuote
         Task {
-            defer {
-                loadingMedia = false
-            }
+            defer { loadingMedia = false }
             var failure: String?
+            var quote = originalQuote
+            var previous: Task<Void, Never>?
+            var lastTime = Date.distantPast
             for item in items {
                 do {
-                    let media = try await item.media()
-                    guard await model.send(to: recipient, text: "", media: media) else { break }
+                    let media = try await item.media(original: original)
+                    guard model.storageAccountKey == key else { return }
+                    let messageQuote = quote
+                    quote = nil
+                    let queuedAt = max(Date.now, lastTime.addingTimeInterval(0.000001))
+                    lastTime = queuedAt
+                    let predecessor = previous
+                    previous = Task { @MainActor in
+                        if model.storageAccountKey == key {
+                            await model.send(to: recipient, text: "", media: media, quote: messageQuote,
+                                             queuedAt: queuedAt, publishAfter: predecessor) {
+                                if let messageQuote, draftQuote == messageQuote { draftQuote = nil }
+                                returnToLatestMessage()
+                            }
+                        }
+                        // A skipped or failed upload must not let later items bypass the chain.
+                        await predecessor?.value
+                    }
                 } catch {
                     if failure == nil { failure = error.localizedDescription }
                 }
@@ -3145,7 +3611,7 @@ struct Conversation: View {
 
     private func beginRecording() {
         voicePlayback.stop()
-        composerFocus = nil
+        chatInput.view?.editor.resignFirstResponder()
         showingEmoji = false
         startingRecorder = true
         recordingTask = Task {
@@ -3157,11 +3623,25 @@ struct Conversation: View {
     }
 
     private func finishRecording() {
-        guard let url = recorder.stop() else { return }
+        guard !submittingDraft, let url = recorder.stop() else { return }
         defer { try? FileManager.default.removeItem(at: url) }
         do {
             let media = try DraftMedia.read(url, kind: .voice, name: AppLanguage.text("语音消息.m4a"))
-            Task { _ = await model.send(to: recipient, text: "", media: media) }
+            let quote = draftQuote
+            submittingDraft = true
+            Task {
+                var queued = false
+                await model.send(to: recipient, text: "", media: media, quote: quote) {
+                    queued = true
+                    submittingDraft = false
+                    if draftQuote == quote { draftQuote = nil }
+                    returnToLatestMessage()
+                }
+                if !queued {
+                    submittingDraft = false
+                    pendingMedia = media
+                }
+            }
         } catch { model.error = error.localizedDescription }
     }
 
@@ -3197,6 +3677,7 @@ struct Conversation: View {
 
     private func imageSize(for message: OutgoingMessage) -> CGSize? {
         guard let attachment = message.attachment, attachment.isImage else { return nil }
+        if let size = attachment.pixelSize { return ChatImageThumbnails.displaySize(for: size) }
         let cachedSize = MessageBubble.cachedThumbnail(for: message.id, account: model.account)?.size
             ?? ChatImageThumbnails.dimensions(for: attachment.localFileID, accountKey: model.storageAccountKey)
         let localFile = try? model.attachmentService(for: attachment)?.localFile(attachment, outgoing: message.incoming != true)
@@ -3210,9 +3691,9 @@ struct Conversation: View {
     }
 
     private func resend(_ message: OutgoingMessage) {
-        guard message.didFailSending, !model.sending, let key = model.storageAccountKey else { return }
+        guard message.didFailSending, let key = model.storageAccountKey else { return }
         Task {
-            guard model.storageAccountKey == key, !model.sending else { return }
+            guard model.storageAccountKey == key else { return }
             do {
                 var media: DraftMedia?
                 if let attachment = message.attachment {
@@ -3224,7 +3705,7 @@ struct Conversation: View {
                 } else if message.pendingAttachmentName != nil {
                     throw AttachmentError.download
                 }
-                guard model.storageAccountKey == key, !model.sending else { return }
+                guard model.storageAccountKey == key else { return }
                 returnToLatestMessage()
                 await model.send(to: recipient, text: message.text, media: media, quote: message.quote)
             } catch {
@@ -3234,39 +3715,52 @@ struct Conversation: View {
         }
     }
 
-    private func send() {
-        guard pendingKeyboardSend == nil else { return }
-        if composerFocus == .draft {
-            // Hand off to another text input so UIKit can end editing without leaving the keyboard.
-            pendingKeyboardSend = UUID()
-            composerFocus = .keyboardHandoff
-        } else {
-            sendCurrentDraft()
+    private var sendButtonLabel: some View {
+        Group {
+            if submittingDraft { ProgressView() }
+            else { Image(systemName: "arrow.up.circle.fill").font(.system(size: 30)) }
         }
+        .frame(width: 44, height: 44)
     }
 
-    private func finishKeyboardSend(_ request: UUID) {
-        guard pendingKeyboardSend == request else { return }
-        pendingKeyboardSend = nil
-        sendCurrentDraft()
-        if scenePhase == .active && composerFocus == .keyboardHandoff { composerFocus = .draft }
-    }
-
-    private func sendCurrentDraft() {
-        let originalDraft = draft
+    private func send() {
+        guard !submittingDraft else { return }
+        model.stopComposing()
+        let input = chatInput.view
+        let editor = input?.editor
+        let focused = editor?.isFirstResponder == true
+        let marked = editor?.markedTextRange != nil
+        if marked { editor?.unmarkText() }
+        let originalDraft = focused ? (editor?.text ?? draft) : draft
         let body = originalDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         let media = pendingMedia
         let quote = draftQuote
-        guard model.storageAccountKey != nil, !model.sending, media != nil || !body.isEmpty else { return }
+        let id = UUID()
+        model.voice.logActivity("COMPOSER tap id=\(id) focused=\(focused) editor=\(editor != nil) marked=\(marked) media=\(media != nil)")
+        guard model.storageAccountKey != nil, media != nil || !body.isEmpty else {
+            model.voice.logActivity("COMPOSER skipped id=\(id)")
+            return
+        }
+        submittingDraft = true
+        let edit = input?.advance() ?? "noEditor"
+        draft = ""
+        lastComposerSend = (id, .now)
+        model.voice.logActivity("COMPOSER send id=\(id) focused=\(focused) edit=\(edit)")
         Task {
-            await model.send(to: recipient, text: body, media: media, quote: quote) {
-                if media != nil {
-                    pendingMedia = nil
-                } else {
-                    if draft == originalDraft { draft = "" }
-                    if draftQuote == quote { draftQuote = nil }
-                }
+            var queued = false
+            await model.send(to: recipient, text: body, media: media, messageID: id, quote: quote) {
+                queued = true
+                model.voice.logActivity("COMPOSER queued id=\(id)")
+                submittingDraft = false
+                if media != nil { pendingMedia = nil }
+                if draftQuote == quote { draftQuote = nil }
                 returnToLatestMessage()
+            }
+            if !queued {
+                lastComposerSend = nil
+                model.voice.logActivity("COMPOSER notQueued id=\(id)")
+                if draft.isEmpty { draft = originalDraft }
+                submittingDraft = false
             }
         }
     }
@@ -3302,12 +3796,9 @@ private struct ConversationSettingsPage: View {
                             if let data = SIPContact.deleting(contact.id, in: model.contactsData) { _ = model.saveContacts(data) }
                         }
                     }
-                } else if let account = model.account {
+                } else if model.account != nil {
                     Button {
-                        var draft = SIPContact()
-                        let port = account.port == 5060 ? "" : ":\(account.port)"
-                        draft.address = "sip:\(recipient)@\(account.host)\(port)"
-                        editing = draft
+                        editing = SIPContact(address: recipient)
                     } label: {
                         Label(AppLanguage.text("添加好友"), systemImage: "person.badge.plus")
                     }
@@ -3389,7 +3880,7 @@ private struct ConversationMediaPage: View {
                                 }
                                 .buttonStyle(.plain)
                                 .accessibilityLabel(item.attachment?.name ?? AppLanguage.text("图片和视频"))
-                                .accessibilityValue(item.sentAt.shortCommunicationTime)
+                                .accessibilityValue(item.hasKnownTime ? item.sentAt.shortCommunicationTime : AppLanguage.text("时间未知"))
                             }
                         }
                     } header: {
@@ -3517,23 +4008,25 @@ private enum LibraryMediaSelection {
     case camera(UIImage)
 
     @MainActor
-    func media() async throws -> DraftMedia {
+    func media(original: Bool = false) async throws -> DraftMedia {
         switch self {
         case .asset(let asset):
-            return try await ChatPhotoPicker.media(for: asset)
+            return try await ChatPhotoPicker.media(for: asset, original: original)
         case .provider(let provider):
-            return try await Self.readProvider(provider)
+            return try await Self.readProvider(provider, original: original)
         case .prepared(let media):
             return media
         case .camera(let image):
-            let longestSide = max(image.size.width, image.size.height)
+            let pixels = CGSize(width: image.size.width * image.scale, height: image.size.height * image.scale)
+            let longestSide = max(pixels.width, pixels.height)
             guard longestSide > 0 else { throw AttachmentError.download }
-            let factor = min(1, 2400 / longestSide)
-            let size = CGSize(width: image.size.width * factor, height: image.size.height * factor)
+            let factor = min(1, CGFloat(PhotoUploadImage.maximumSide) / longestSide)
+            let size = CGSize(width: pixels.width * factor, height: pixels.height * factor)
             let format = UIGraphicsImageRendererFormat()
             format.scale = 1
+            format.opaque = true
             let renderer = UIGraphicsImageRenderer(size: size, format: format)
-            let data = renderer.jpegData(withCompressionQuality: 0.86) { _ in
+            let data = renderer.jpegData(withCompressionQuality: PhotoUploadImage.jpegQuality) { _ in
                 image.draw(in: CGRect(origin: .zero, size: size))
             }
             guard (1...AttachmentService.maxSize).contains(data.count) else { throw AttachmentError.size }
@@ -3541,7 +4034,7 @@ private enum LibraryMediaSelection {
         }
     }
 
-    private static func readProvider(_ provider: NSItemProvider) async throws -> DraftMedia {
+    private static func readProvider(_ provider: NSItemProvider, original: Bool) async throws -> DraftMedia {
         let isVideo = !provider.hasItemConformingToTypeIdentifier(UTType.image.identifier)
         let expected: UTType = isVideo ? .movie : .image
         let type = provider.registeredTypeIdentifiers.compactMap { UTType($0) }
@@ -3550,23 +4043,17 @@ private enum LibraryMediaSelection {
             let progress = provider.loadFileRepresentation(forTypeIdentifier: type.identifier) { file, error in
                 do {
                     guard let file else { throw error ?? AttachmentError.download }
-                    let suffix: String
+                    let media: DraftMedia
                     if isVideo {
-                        let fileSuffix = file.pathExtension
                         let candidate = ShareInbox.isVideo(named: file.lastPathComponent)
-                            ? fileSuffix : type.preferredFilenameExtension ?? ""
+                            ? file.pathExtension : type.preferredFilenameExtension ?? ""
                         guard ShareInbox.isVideo(named: "Video." + candidate) else { throw AttachmentError.download }
-                        suffix = candidate
+                        media = try DraftMedia.read(file, kind: .file, name: AppLanguage.text("视频") + "." + candidate)
                     } else {
-                        guard let source = CGImageSourceCreateWithURL(file as CFURL, nil),
-                              let identifier = CGImageSourceGetType(source),
-                              let extensionName = UTType(identifier as String)?.preferredFilenameExtension else {
-                            throw AttachmentError.download
-                        }
-                        suffix = extensionName
+                        let photo = try PhotoUploadImage.prepare(file: file, original: original)
+                        media = DraftMedia(name: AppLanguage.text("图片") + "." + photo.fileExtension,
+                                           kind: .image, data: photo.data)
                     }
-                    let name = AppLanguage.text(isVideo ? "视频" : "图片") + "." + suffix
-                    let media = try DraftMedia.read(file, kind: isVideo ? .file : .image, name: name)
                     continuation.yield(media)
                     continuation.finish()
                 } catch {
@@ -3623,7 +4110,8 @@ private struct SystemChatMediaReview: View {
     let items: [LibraryMediaSelection]
     let canConfigureVideoAudio: () -> Bool
     let chooseAgain: () -> Void
-    let send: ([LibraryMediaSelection]) -> Void
+    let send: ([LibraryMediaSelection], Bool) -> Void
+    @Binding var sendOriginal: Bool
 
     private struct Page: Identifiable {
         let id = UUID()
@@ -3708,12 +4196,14 @@ private struct SystemChatMediaReview: View {
             }
             .tabViewStyle(.page(indexDisplayMode: .never))
             HStack {
+                Toggle(AppLanguage.text("原图"), isOn: $sendOriginal)
+                    .fixedSize()
                 Spacer()
                 Button {
                     send(pages.filter { included.contains($0.id) }.map { page in
-                        if let preview, preview.id == page.id { return .prepared(preview.media) }
+                        if let preview, preview.id == page.id, !sendOriginal || preview.media.kind != .image { return .prepared(preview.media) }
                         return page.item
-                    })
+                    }, sendOriginal)
                 } label: {
                     Text("\(AppLanguage.text("发送")) (\(included.count))")
                         .fontWeight(.semibold)
@@ -3796,7 +4286,8 @@ private struct LimitedPhotoAccessPresenter: UIViewControllerRepresentable {
 
 private struct ChatPhotoPicker: View {
     let canConfigureVideoAudio: () -> Bool
-    let send: ([LibraryMediaSelection]) -> Void
+    let send: ([LibraryMediaSelection], Bool) -> Void
+    @State private var sendOriginal = false
     @Environment(\.dismiss) private var dismiss
     private enum Category: String, CaseIterable {
         case all, photos, videos
@@ -3860,7 +4351,7 @@ private struct ChatPhotoPicker: View {
                                       chooseAgain: {
                     pickerIdentity = UUID()
                     self.systemReview = nil
-                }, send: send)
+                }, send: send, sendOriginal: $sendOriginal)
             } else if libraryAccess == .notDetermined {
                 ProgressView()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -3879,18 +4370,23 @@ private struct ChatPhotoPicker: View {
                     } else {
                         albumGrid
                     }
-                    if libraryAccess == .limited {
-                        Button(AppLanguage.text("授权更多照片"), systemImage: "plus.circle") {
-                            limitedAccessRequest = UUID()
+                    HStack {
+                        Toggle(AppLanguage.text("原图"), isOn: $sendOriginal)
+                            .fixedSize()
+                        Spacer()
+                        if libraryAccess == .limited {
+                            Button(AppLanguage.text("授权更多照片"), systemImage: "plus.circle") {
+                                limitedAccessRequest = UUID()
+                            }
+                            .disabled(limitedAccessRequest != nil)
+                        } else {
+                            Button(AppLanguage.text("系统相册"), systemImage: "photo.on.rectangle") {
+                                showingSystemPicker = true
+                            }
                         }
-                        .disabled(limitedAccessRequest != nil)
-                        .padding(.bottom, 8)
-                    } else {
-                        Button(AppLanguage.text("系统相册"), systemImage: "photo.on.rectangle") {
-                            showingSystemPicker = true
-                        }
-                        .padding(.bottom, 8)
                     }
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 8)
                 }
                 .background(Color(uiColor: .systemBackground))
             }
@@ -3924,7 +4420,7 @@ private struct ChatPhotoPicker: View {
         .onChange(of: albumID) { _, _ in loadAlbum() }
         .fullScreenCover(item: $preview, onDismiss: {
             previewID = nil
-            if sendingSelection { send(selection.map { .asset($0) }) }
+            if sendingSelection { send(selection.map { .asset($0) }, sendOriginal) }
         }) { initial in
             photoReview(currentID: previewID ?? initial.id, initial: initial)
                 .presentationBackground(.black)
@@ -4089,6 +4585,8 @@ private struct ChatPhotoPicker: View {
                 .scrollIndicators(.hidden)
             }
             HStack {
+                Toggle(AppLanguage.text("原图"), isOn: $sendOriginal)
+                    .fixedSize()
                 Spacer()
                 Button(action: sendSelection) {
                     Text(AppLanguage.text("发送"))
@@ -4179,7 +4677,7 @@ private struct ChatPhotoPicker: View {
         if preview != nil {
             preview = nil
         } else {
-            send(selection.map { .asset($0) })
+            send(selection.map { .asset($0) }, sendOriginal)
         }
     }
 
@@ -4230,7 +4728,7 @@ private struct ChatPhotoPicker: View {
         albumAssets = media
     }
 
-    static func media(for asset: PHAsset) async throws -> DraftMedia {
+    static func media(for asset: PHAsset, original: Bool) async throws -> DraftMedia {
         if asset.mediaType == .video {
             let resources = PHAssetResource.assetResources(for: asset)
             guard let resource = resources.first(where: { $0.type == .fullSizeVideo })
@@ -4250,11 +4748,10 @@ private struct ChatPhotoPicker: View {
         }
 
         guard let data = await imageData(for: asset) else { throw AttachmentError.download }
-        guard !data.isEmpty, data.count <= AttachmentService.maxSize else { throw AttachmentError.size }
-        let source = CGImageSourceCreateWithData(data as CFData, nil)
-        let detectedType = source.flatMap { CGImageSourceGetType($0) }.map { $0 as String }
-        let suffix = detectedType.flatMap { UTType($0)?.preferredFilenameExtension } ?? "jpg"
-        return DraftMedia(name: AppLanguage.text("图片") + "." + suffix, kind: .image, data: data)
+        let photo = try await Task.detached(priority: .userInitiated) {
+            try PhotoUploadImage.prepare(data, original: original)
+        }.value
+        return DraftMedia(name: AppLanguage.text("图片") + "." + photo.fileExtension, kind: .image, data: photo.data)
     }
 
     private static func imageData(for asset: PHAsset) async -> Data? {
@@ -4403,12 +4900,8 @@ enum ChatImageThumbnails {
     }
 
     static func dimensions(at url: URL) -> CGSize? {
-        guard let source = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary),
-              let values = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
-              let width = values[kCGImagePropertyPixelWidth] as? CGFloat, width > 0,
-              let height = values[kCGImagePropertyPixelHeight] as? CGFloat, height > 0 else { return nil }
-        let orientation = values[kCGImagePropertyOrientation] as? Int ?? 1
-        return (5...8).contains(orientation) ? CGSize(width: height, height: width) : CGSize(width: width, height: height)
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary) else { return nil }
+        return ChatAttachment.imageDimensions(source)
     }
 
     static func size(for id: String, accountKey: String?) -> Int64 {
@@ -4520,7 +5013,9 @@ private struct ChatImageGallery: View {
                     VStack(spacing: 2) {
                         Text(current.incoming == true ? peerName : (model.account?.user ?? AppLanguage.text("我")))
                             .font(.headline)
-                        Text(current.sentAt.formatted(date: .abbreviated, time: .shortened))
+                        Text(current.hasKnownTime
+                             ? current.sentAt.formatted(.dateTime.year().month().day().hour().minute().locale(AppLanguage.formattingLocale))
+                             : AppLanguage.text("时间未知"))
                             .font(.caption2).foregroundStyle(.secondary)
                     }
                     .lineLimit(1)
@@ -4559,7 +5054,6 @@ private struct ChatImageGallery: View {
                         .accessibilityLabel(Text("Share"))
                     Button { forwarding = ChatPhotoPreviewItem(id: selectedID, file: file) } label: { Image(systemName: "arrowshape.turn.up.right") }
                         .accessibilityLabel(AppLanguage.text("转发"))
-                        .disabled(model.sending)
                 }
             }
             .font(.title2)
@@ -5156,7 +5650,7 @@ private struct ChatPhotoForwardSheet: View {
             Form {
                 Section {
                     HStack {
-                        TextField(AppLanguage.text("分机"), text: $recipient)
+                        TextField(AppLanguage.text("账号 ID"), text: $recipient)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
                             .disabled(selectionLocked)
@@ -5195,7 +5689,7 @@ private struct ChatPhotoForwardSheet: View {
                         failure = nil
                         Task { await forward(to: destinations) }
                     }
-                    .disabled(forwarding || model.sending || model.account == nil ||
+                    .disabled(forwarding || model.account == nil ||
                               selected.isEmpty)
                 }
             }
@@ -5336,6 +5830,7 @@ private struct MessageBubble: View {
     let quoteSource: OutgoingMessage?
     let quoteSender: String?
     let imageDisplaySize: CGSize?
+    let photoPreparing: Bool
     @Binding var preview: URL?
     let quoteMessage: () -> Void
     let jumpToQuote: () -> Void
@@ -5355,6 +5850,7 @@ private struct MessageBubble: View {
         let attachmentURL: URL?
         let retry: Int
         let cacheRevision: Int
+        let photoPreparing: Bool
     }
 
     private static let thumbnailCache: NSCache<NSString, UIImage> = {
@@ -5413,7 +5909,22 @@ private struct MessageBubble: View {
                 }
                 .buttonStyle(.plain)
             }
-            if let attachment = message.attachment, attachment.isImage {
+            if let record = message.callLog {
+                withMessageMenu(
+                    HStack(spacing: 10) {
+                        Image(systemName: incoming ? "phone.arrow.down.left" : "phone.arrow.up.right")
+                            .font(.title3)
+                            .foregroundStyle(record.result == .connected ? Color.accentColor : .red)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(AppLanguage.text("语音通话")).font(.subheadline.weight(.medium))
+                            Text(record.summary).font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 14))
+                )
+            } else if let attachment = message.attachment, attachment.isImage {
                 imageAttachment(attachment)
             } else if message.attachment == nil, let url = WebLinkCard.firstURL(in: message.text) {
                 withMessageMenu(WebLinkCard(url: url, accountKey: model.storageAccountKey, message: message.text))
@@ -5430,9 +5941,9 @@ private struct MessageBubble: View {
                 )
             }
             HStack(spacing: 5) {
-                Text(message.sentAt.shortCommunicationTime)
+                Text(message.hasKnownTime ? message.sentAt.shortCommunicationTime : AppLanguage.text("时间未知"))
                     .foregroundStyle(.secondary)
-                if !incoming {
+                if !incoming && message.callLog == nil {
                     DeliveryStatusIcon(state: message.delivery ?? .submitted,
                                        pending: message.isSending, failed: message.didFailSending)
                 }
@@ -5443,8 +5954,8 @@ private struct MessageBubble: View {
         .frame(maxWidth: .infinity, alignment: incoming ? .leading : .trailing)
         .padding(incoming ? .trailing : .leading, 42)
         .task(id: ThumbnailRequest(accountAndMessage: thumbnailKey as String, attachmentURL: message.attachment?.url,
-                                   retry: thumbnailRetry, cacheRevision: model.attachmentCacheRevision)) {
-            guard let attachment = message.attachment, hasVisualPreview || documentSuffix != nil else { return }
+                                   retry: thumbnailRetry, cacheRevision: model.attachmentCacheRevision, photoPreparing: photoPreparing)) {
+            guard !photoPreparing, let attachment = message.attachment, hasVisualPreview || documentSuffix != nil else { return }
             if thumbnailRevision != model.attachmentCacheRevision {
                 thumbnailRevision = model.attachmentCacheRevision
                 thumbnail = nil
@@ -5486,19 +5997,20 @@ private struct MessageBubble: View {
         content
             .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 8))
             .contextMenu {
-                if message.didFailSending {
-                    Button(AppLanguage.text("重新发送"), systemImage: "arrow.clockwise", action: resend)
-                        .disabled(model.sending)
-                }
-                if message.cpimID != nil {
-                    Button(AppLanguage.text("引用"), systemImage: "quote.bubble", action: quoteMessage)
-                        .disabled(model.account == nil || message.summary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }
-                Button(AppLanguage.text("转发"), systemImage: "arrowshape.turn.up.right", action: forward)
-                    .disabled(model.account == nil || model.sending || message.pendingAttachmentName != nil)
-                if message.attachment == nil && message.pendingAttachmentName == nil {
-                    Button(AppLanguage.text("复制"), systemImage: "doc.on.doc") {
-                        UIPasteboard.general.string = message.text
+                if message.callLog == nil {
+                    if message.didFailSending {
+                        Button(AppLanguage.text("重新发送"), systemImage: "arrow.clockwise", action: resend)
+                    }
+                    if message.cpimID.flatMap(MQTTMessage.reference) != nil, !message.isSending, !message.didFailSending {
+                        Button(AppLanguage.text("引用"), systemImage: "quote.bubble", action: quoteMessage)
+                            .disabled(model.account == nil)
+                    }
+                    Button(AppLanguage.text("转发"), systemImage: "arrowshape.turn.up.right", action: forward)
+                        .disabled(model.account == nil || message.isSending || message.pendingAttachmentName != nil)
+                    if message.attachment == nil && message.pendingAttachmentName == nil {
+                        Button(AppLanguage.text("复制"), systemImage: "doc.on.doc") {
+                            UIPasteboard.general.string = message.text
+                        }
                     }
                 }
                 Button(role: .destructive, action: delete) {
@@ -5778,8 +6290,8 @@ private struct VoiceMessageLabel: View {
 }
 
 private extension View {
-    func sipError(_ model: PhoneModel) -> some View {
-        alert("SIP", isPresented: Binding(get: { model.error != nil }, set: { if !$0 { model.error = nil } })) {
+    func appError(_ model: PhoneModel) -> some View {
+        alert(AppLanguage.text("CFBundleDisplayName", table: "InfoPlist"), isPresented: Binding(get: { model.error != nil }, set: { if !$0 { model.error = nil } })) {
             Button(AppLanguage.text("好"), role: .cancel) { model.error = nil }
         } message: {
             Text(model.error ?? "")
@@ -5799,5 +6311,82 @@ private extension Date {
             return formatted(monthDayAndTime)
         }
         return formatted(monthDayAndTime.year())
+    }
+}
+
+extension PhoneModel: @preconcurrency PKPushRegistryDelegate {
+    func startVoIP() {
+        guard registry == nil else { return }
+        #if !targetEnvironment(simulator)
+        voice.configureProvider()
+        let registry = PKPushRegistry(queue: .main)
+        self.registry = registry
+        registry.delegate = self
+        registry.desiredPushTypes = [.voIP]
+        #endif
+    }
+
+    // Serialize token ownership changes across login, rotation and account switches.
+    private func syncVoIP(remove: Bool = false, attempt: Int = 0) {
+        voipRetry?.cancel()
+        guard let token = voipToken, let account = account ?? (remove ? storageAccount : nil),
+              AccountSession.supports(account), remove || !loggingOut,
+              let environment = Bundle.main.object(forInfoDictionaryKey: "VoIPPushEnvironment") as? String,
+              ["sandbox", "production"].contains(environment) else { return }
+        let previous = voipSync
+        let session = accountSession
+        voipSync = Task {
+            await previous?.value
+            do {
+                try await session.updateVoIPDevice(account, token: token, environment: environment, remove: remove)
+                voice.logActivity("PUSH voip device=\(remove ? "removed" : "registered") env=\(environment)")
+            } catch {
+                voice.logActivity("PUSH voip sync failed remove=\(remove) attempt=\(attempt + 1)")
+                guard !remove, attempt < 3, !loggingOut, self.account?.identity == account.identity,
+                      token == voipToken else { return }
+                voipRetry = Task {
+                    do { try await Task.sleep(for: .seconds(2 << attempt)) } catch { return }
+                    guard self.account?.identity == account.identity, token == voipToken else { return }
+                    syncVoIP(attempt: attempt + 1)
+                }
+            }
+        }
+    }
+
+    func pushRegistry(_ registry: PKPushRegistry, didUpdate credentials: PKPushCredentials, for type: PKPushType) {
+        guard type == .voIP else { return }
+        voipToken = credentials.token.map { String(format: "%02x", $0) }.joined()
+        syncVoIP()
+    }
+
+    func pushRegistry(_ registry: PKPushRegistry, didInvalidatePushTokenFor type: PKPushType) {
+        guard type == .voIP else { return }
+        syncVoIP(remove: true)
+        voipToken = nil
+    }
+
+    func pushRegistry(_ registry: PKPushRegistry, didReceiveIncomingPushWith payload: PKPushPayload,
+                      for type: PKPushType, completion: @escaping () -> Void) {
+        guard type == .voIP else { completion(); return }
+        receiveVoIP(payload, required: true, completion: completion)
+    }
+
+    @available(iOS 26.4, *)
+    func pushRegistry(_ registry: PKPushRegistry, didReceiveIncomingVoIPPushWith payload: PKPushPayload,
+                      metadata: PKVoIPPushMetadata, withCompletionHandler completion: @escaping () -> Void) {
+        receiveVoIP(payload, required: metadata.mustReport, completion: completion)
+    }
+
+    private func receiveVoIP(_ payload: PKPushPayload, required: Bool, completion: @escaping () -> Void) {
+        let user = loggingOut ? nil : account?.user ?? rememberedLogin?.user
+        guard voice.reportPush(payload.dictionaryPayload, user: user, required: required,
+                               completion: completion) else { return }
+        if UIApplication.shared.applicationState == .background { messagesPaused = true }
+        Task {
+            await restoreLogin()
+            guard voice.needsCallTransport else { return }
+            if account == nil && !connecting { voice.failPendingPush(); return }
+            startMQTT()
+        }
     }
 }

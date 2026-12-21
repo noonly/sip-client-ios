@@ -318,7 +318,7 @@ private struct ChatHistoryStoragePage: View {
             }
             Button(AppLanguage.text("取消"), role: .cancel) {}
         } message: { _ in
-            Text(AppLanguage.text("将删除当前 SIP 账号在这台设备上的对应记录，删除后无法恢复。"))
+            Text(AppLanguage.text("将删除当前账号在这台设备上的对应记录，删除后无法恢复。"))
         }
     }
 }

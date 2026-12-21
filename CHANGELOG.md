@@ -1,5 +1,220 @@
 # 更新日志
 
+## 1.1.143 · 2026-12-21
+
+- 主叫和被叫独立生成本地通话记录，停止通过普通聊天消息发送和重试通话记录，避免挂断后触发空消息提醒。
+- 保留已存历史和未接来电角标。旧版发来的通话记录不再覆盖本机结果。
+
+## 1.1.142 · 2026-12-21
+
+- 扩大聊天输入框的点击范围，点击文字区上下和左侧留白也能唤起键盘。保留多行输入、光标定位和听写发送行为。
+
+## 1.1.141 · 2026-12-21
+
+- 登录、账号管理、通讯录、聊天和拨号统一使用账号标识，移除旧服务器、传输协议及端口的显示与输入。
+- 旧联系人和通话详情不再展示完整通信地址，保留原账号配置和联系人匹配规则。更新相关错误及权限提示。
+
+## 1.1.140 · 2026-12-21
+
+- 通话结束后立即停止语音收发，沿当前听筒、耳机或扬声器播放结束双音，再释放音频通道。通话音频不可用时使用系统提示音。
+
+## 1.1.139 · 2026-12-21
+
+- 锁屏或切换应用时保留通话信令连接，临时音频中断不再主动挂断，音频恢复由 CallKit 协调。
+- 已接通的语音在 MQTT 重连期间继续传输，期间主动挂断会在短时间内重连后补发挂断信令。
+
+## 1.1.138 · 2026-12-21
+
+- 真机来电振铃时仅由 iOS 提供接听和拒接操作，接听后显示 App 内通话控制。模拟器保留 App 内接听界面。
+
+## 1.1.137 · 2026-12-21
+
+- 来电和拨出时向 CallKit 提供当前账号通讯录中的备注名，未设置备注时显示号码。系统回拨继续使用原号码。
+
+## 1.1.136 · 2026-12-21
+
+- 对方开始振铃后，主叫听到循环回铃音，接听或结束时停止。
+- 主动挂断、对方挂断、取消、拒接、忙线、超时和连接中断等通话结束路径统一播放一次短促的双音提示。
+
+## 1.1.135 · 2026-12-21
+
+- 修复模拟器缺少系统通话界面时，拨出和来电均被 CallKit 自动挂断的问题。模拟器使用 App 内通话，真机继续使用 CallKit、系统最近通话和回拨。
+
+## 1.1.134 · 2026-12-21
+
+- 恢复 iPhone 系统最近通话记录，拨出、前台 MQTT 来电和 VoIP 推送来电统一接入 CallKit，同一通电话复用一个 UUID。
+- 支持从系统最近通话回拨，冷启动时等待当前账号连接就绪。保留 App 内通话记录和最小化浮条。
+
+## 1.1.133 · 2026-12-21
+
+- 通话界面左上角可最小化，绿色浮条显示通话状态或时长，支持拖动和点击返回通话。
+- 来电、拨号键盘、通话记录、联系人和聊天页共用通话界面，可在 App 内跨页面和弹窗切换。
+
+## 1.1.132 · 2026-12-21
+
+- 聊天列表预加载的消息进入屏幕时核对最新状态，避免图片仍显示旧的发送图标。
+- 旧消息缺少远端 ID 时尝试使用有效的消息 UUID，跳过无法回执的记录，避免阻塞后续回执。增加回执匹配及保存结果日志。
+
+## 1.1.131 · 2026-12-21
+
+- 聊天多图保留并发上传，按选图顺序发布消息。单张上传失败时，其余图片仍按原顺序发送。
+- 系统分享按选图顺序保存本地记录，同一发送者在同一毫秒内到达的消息按接收顺序排列。
+
+## 1.1.130 · 2026-12-21
+
+- 仅 Cloudflare 系统线路确认出口为中国大陆时启用 IP 优选。其他地区和判断失败时走系统线路，不读优选缓存、不测候选地址。
+- 并发验证目标域名的 HTTPS 连接，保留最快的 3 个合格地址。维持原域名 SNI 和系统证书校验，失败时切换可用线路。
+- 聊天和系统分享支持每个会话最多同时上传 3 张图片。分享任务记录成功结果，重试可复用已上传图片。
+
+## 1.1.129 · 2026-12-21
+
+- 聊天发送时立即读取当前可见文字，将键盘焦点直接交给下一条消息的输入框，隔离旧输入框的延迟文字和焦点回调。保留多行输入、表情和引用，不等待网络响应再切换焦点。
+- 系统听写由 iOS 管理，仍需用真人连续听写验证麦克风停止时机。
+
+## 1.1.128 · 2026-12-20
+
+- 通过系统 HTTP CONNECT 或 SOCKS5 代理进行 Cloudflare IP 测速和业务连接，优先检测附件域名，按系统线路的出口地区筛选结果。
+- 隔离直连和代理缓存，网络变化时取消旧测速。未能验证候选线路时保留系统网络设置。新增本地出口地区及匹配数量日志。
+
+## 1.1.127 · 2026-12-20
+
+- 同一会话的图片按入队顺序逐张上传，等待时不占用请求超时，图片请求超时从 45 秒延长至 180 秒。退出账号时取消排队中的图片。文字、通话和其他文件不经过图片队列。
+- 系统代理和默认线路的请求失败也会记录网络错误码。附件上传遇到异常 HTTP 状态时显示状态码，诊断日志沿用已上线的 EDGE 字段。
+
+## 1.1.126 · 2026-12-20
+
+- 为认证、附件、诊断三个 HTTPS 域名增加后台测速，按网络类型缓存 3 个候选地址，失败时切换备用线路并回退系统 DNS。保留原域名、TLS 校验和禁止重定向规则。
+- 诊断报告新增网络耗时、线路切换错误和 MQTT 建连耗时。部署配套诊断 Worker 后可接收新字段。MQTT、WebRTC 和 APNs 线路保持不变。
+
+## 1.1.125 · 2026-12-20
+
+- 真机启用 PushKit，登录时独立注册 VoIP 设备，切换账号、退出和令牌失效时清理绑定。
+- 后台来电上报 CallKit，按 UUID 合并 MQTT 邀请，支持锁屏恢复、接听、拒接、静音、远端取消及 WebRTC 音频会话交接。
+
+## 1.1.124 · 2026-12-20
+
+- Use five-level MQTT call topics with one UUID per call and the action in the last segment. Send only media, expiry, SDP or ICE data as needed. Requires matching Broker and ACL updates.
+- Accept unexpired invite replay before chat catch-up and retain distinct ICE candidates on the same topic. Leave chat, receipts, typing and call logs unchanged.
+
+## 1.1.123 · 2026-12-20
+
+- Trace keyboard focus, visibility, marked input, send attempts, local queueing and the first subsequent edit without storing draft text or audio. Correlate send events by message UUID.
+- Include MQTT subscription results, connection state, push, badge and selected WebRTC events in sanitized reports. Update the diagnostics Worker allowlist before rollout. Older Workers can still accept a user-selected basic report.
+
+## 1.1.122 · 2026-12-20
+
+- Check the active UIKit editor even when the chat focus binding lags, requiring a matching draft before using that fallback. Clear the sent range in place if the selection does not cover it.
+- Log focus and edit paths for keyboard troubleshooting without logging draft content.
+
+## 1.1.121 · 2026-12-20
+
+- Clear sent chat text with a synchronous keyboard edit. Keep the same first responder throughout Send without waiting for keyboard dismissal.
+
+## 1.1.120 · 2026-12-20
+
+- Reset the active editor synchronously on Send to interrupt keyboard dictation. Clear the draft immediately and avoid changing the next input when the message enters local history.
+- Restore an unqueued draft if the user has not started another message.
+
+## 1.1.119 · 2026-12-20
+
+- Send the visible chat draft immediately without dismissing the keyboard or waiting for dictation. Clear the unchanged input in place after local queueing.
+
+## 1.1.118 · 2026-12-20
+
+- End keyboard editing on Send so iOS can finish dictation. Wait for the draft to settle and restore focus after keyboard dismissal, with a bounded wait if no dismissal event arrives.
+
+## 1.1.117 · 2026-12-20
+
+- Clear delivered chat alerts for read conversations on foreground entry, conversation opening and unread count decreases. Wait for MQTT catch-up before clearing remote alerts, and keep other accounts, unread conversations and call alerts intact.
+
+## 1.1.116 · 2026-12-20
+
+- Reuse the login MQTT ticket on startup and reconnects while more than 30 seconds remain. Keep tickets in memory and clear them on logout or broker authentication rejection.
+- Use remaining validity for renewal scheduling and always exchange a fresh ticket for online renewal.
+
+## 1.1.115 · 2026-12-19
+
+- Move MQTT call signaling from `chat/` to `call/`. Chat messages and call history stay on `chat/`.
+
+## 1.1.114 · 2026-12-19
+
+- Refresh the push badge on foreground entry and when unread counts reach zero, bypassing the device registration cache.
+- Retry failed icon writes and push badge updates, and record badge counts and sync outcomes in diagnostics.
+
+## 1.1.113 · 2026-12-18
+
+- Never replace an uploadable original with larger compressed bytes, including high-resolution HEIC photos.
+- Use PNG compression only for images with real transparency; ordinary opaque photos use JPEG when re-encoding.
+
+## 1.1.112 · 2026-12-18
+
+- Compress outgoing photos to a maximum 2560-pixel side at JPEG quality 85%, preserving orientation and avoiding unnecessary upscaling or size increases.
+- Add original-quality photo sending in the app picker and system share extension.
+
+## 1.1.111 · 2026-12-17
+
+- Allow consecutive chat sends with independent message IDs and delivery states, including while media uploads are in progress.
+- Preserve pending messages during history reloads and keep account changes and history deletion protected until active sends finish.
+
+## 1.1.110 · 2026-12-17
+
+- Prevent concurrent outgoing chat messages across the app and share extension. Keep the send button busy until MQTT acknowledges the message or sending fails.
+
+## 1.1.109 · 2026-12-17
+
+- Include orientation-correct image dimensions in MQTT attachments and reserve their display space before download.
+- Detect MQTT transport failures and reconnect automatically with bounded backoff and offline catch-up.
+
+## 1.1.108 · 2026-12-17
+
+- Use typed JSON for MQTT text, links, attachments and system sharing.
+- Restore message-ID replies, quoted previews and navigation to the original message.
+- Show typed voice-call records with duration and result in chat history, deduplicate the caller’s durable record, and retry pending call records on reconnect.
+
+## 1.1.107 · 2026-12-17
+
+- Add a localized Privacy Policy link in Settings.
+
+## 1.1.106 · 2026-12-17
+
+- Keep connected WebRTC calls and MQTT signaling active when the app is locked or backgrounded.
+- Release the background connection after the call ends and preserve unread status for messages received while locked.
+
+## 1.1.105 · 2026-12-16
+
+- Send WebRTC offers and answers as soon as the local description is set, then send additional ICE candidates individually.
+- Record the time from tapping Answer to the WebRTC connection.
+
+## 1.1.104 · 2026-12-16
+
+- Send WebRTC offer and answer after a bounded ICE gathering wait and deliver late candidates through MQTT.
+- Log negotiation stages and ICE state without writing SDP, addresses or credentials.
+
+## 1.1.103 · 2026-12-16
+
+- Add foreground one-to-one WebRTC voice calls using MQTT signaling and temporary TURN credentials.
+- Use HTTPS account authentication and remove the Linphone package from the app target.
+
+## 1.1.102 · 2026-12-16
+
+- Use broker timestamps for incoming MQTT messages, including offline catch-up. Show unknown time for unstamped messages and sort them before dated messages.
+
+## 1.1.101 · 2026-12-16
+
+- Show MQTT typing status below the contact name. Send it only to the active peer and expire it when typing stops.
+
+## 1.1.100 · 2026-12-16
+
+- Publish chat text and shared text directly as MQTT payloads. Read existing queued CPIM messages and retain attachment references for file messages.
+- Received plain text uses the local receipt time. Existing quoted messages remain readable.
+
+## 1.1.099 · 2026-12-16
+
+- Move chat, message receipts, offline pull and system sharing to the MQTT broker on tt.amazonberry.win:8884 using MQTT 3.1.1 over TLS.
+- Keep existing local chat history and SIP calling. MQTT chat uses the broker's four-level topics and a separate cursor per account on each device.
+- MQTT background message pushes and live typing indicators require broker support and are unavailable on this branch.
+- Verified the App and extension simulator build, plus Swift MQTT connect, subscription, QoS 1, duplicate UUID handling, offline pull and receipts against the C broker in an isolated Linux container. Device TLS and the share sheet still need device verification.
+
 ## 1.1.098 · 2026-12-14
 
 - Use the standard navigation bar appearance in the conversation screen.

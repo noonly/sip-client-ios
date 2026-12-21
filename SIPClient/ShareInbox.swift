@@ -139,6 +139,66 @@ enum ShareInbox {
             .appendingPathComponent(id).appendingPathExtension("jpg")
     }
 
+    // Upload a bounded run of photos, then publish their MQTT messages in job order.
+    // Persist successful uploads even when a sibling fails, so retry can reuse them.
+    @MainActor
+    private static func uploadPhotoBatch(_ job: inout SendJob, folder: URL, service: AttachmentService) async throws {
+        let start = job.nextIndex
+        let offset = start % job.photos.count
+        let recipients = job.recipients
+        let recipient = recipients[start / job.photos.count]
+        let accountKey = job.accountKey
+        try await withThrowingTaskGroup(of: (UUID, String, Bool, Result<ChatAttachment, Error>).self) { group in
+            var pendingBytes = 0
+            for index in start..<min(start + AccountSession.imageUploadLimit, start + job.photos.count - offset) {
+                let name = job.photos[index % job.photos.count]
+                let id = job.messageIDs[index]
+                let url = folder.appendingPathComponent(name)
+                guard name == (name as NSString).lastPathComponent,
+                      UTType(filenameExtension: url.pathExtension)?.conforms(to: .image) == true else { break }
+                if job.sharedPhotos?[name] != nil || job.uploadedImages?[id] != nil { continue }
+                let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+                guard (1...maxBytes).contains(size) else { throw AttachmentError.size }
+                // Bound peak memory in the share extension even for original photos.
+                if pendingBytes + size > maxBytes { break }
+                pendingBytes += size
+                let shared = recipients.count > 1 && !stride(from: index % job.photos.count,
+                    to: job.messageIDs.count, by: job.photos.count).contains { job.uploadedImages?[job.messageIDs[$0]] != nil }
+                group.addTask { @MainActor in
+                    do {
+                        try Task.checkCancellation()
+                        guard currentSession()?.key == accountKey else { throw CancellationError() }
+                        let data = try Data(contentsOf: url, options: .mappedIfSafe)
+                        let photo: ChatAttachment
+                        if shared {
+                            photo = try await service.uploadSharedPhoto(data, name: name, recipients: recipients)
+                        } else {
+                            photo = try await service.upload(data, name: name, kind: .image,
+                                                             recipient: recipient, retainLocalCopy: false)
+                        }
+                        return (id, name, shared, .success(photo))
+                    } catch { return (id, name, shared, .failure(error)) }
+                }
+            }
+            var failure: Error?
+            for try await (id, name, shared, result) in group {
+                switch result {
+                case .success(let photo):
+                    if shared {
+                        if job.sharedPhotos == nil { job.sharedPhotos = [:] }
+                        job.sharedPhotos?[name] = photo
+                    } else {
+                        if job.uploadedImages == nil { job.uploadedImages = [:] }
+                        job.uploadedImages?[id] = photo
+                    }
+                    try saveJob(job, in: folder)
+                case .failure(let error): failure = failure ?? error
+                }
+            }
+            if let failure { throw failure }
+        }
+    }
+
     @MainActor
     static func sendHTTPSJob(in folder: URL, snapshot: Session, session: AccountSession,
                              skipIfBusy: Bool = false) async throws {
@@ -165,6 +225,11 @@ enum ShareInbox {
         let history = try ChatHistoryStore.shared(accountKey: snapshot.key)
         let historyKey = snapshot.historyKey
         let manager = FileManager.default
+        let mqtt = MQTTChat(account: account)
+        defer { mqtt.close() }
+        if job.nextIndex < job.messageIDs.count {
+            try await mqtt.start(session: session)
+        }
 
         while job.nextIndex < job.messageIDs.count {
             try Task.checkCancellation()
@@ -185,26 +250,32 @@ enum ShareInbox {
                 text = ""
                 if attachment == nil {
                     let isImage = UTType(filenameExtension: file.pathExtension)?.conforms(to: .image) == true
-                    let hasLegacyUpload = stride(from: index % job.photos.count, to: job.messageIDs.count, by: job.photos.count)
-                        .contains { job.uploadedImages?[job.messageIDs[$0]] != nil }
-                    if isImage, job.recipients.count > 1, !hasLegacyUpload {
-                        attachment = try await service.uploadSharedPhoto(Data(contentsOf: file), name: name,
-                                                                         recipients: job.recipients)
-                        if job.sharedPhotos == nil { job.sharedPhotos = [:] }
-                        job.sharedPhotos?[name] = attachment
+                    if isImage {
+                        try await uploadPhotoBatch(&job, folder: folder, service: service)
+                        guard let uploaded = job.sharedPhotos?[name] ?? job.uploadedImages?[id] else {
+                            throw AttachmentError.upload
+                        }
+                        attachment = uploaded
                     } else {
                         if isVideo(named: name) {
                             attachment = try await service.uploadVideo(file, name: name, recipient: recipient, retainLocalCopy: false)
                         } else {
                             attachment = try await service.upload(Data(contentsOf: file), name: name,
-                                                                 kind: isImage ? .image : .file, recipient: recipient,
-                                                                 retainLocalCopy: false)
+                                                                 kind: .file, recipient: recipient, retainLocalCopy: false)
                         }
                         if job.uploadedImages == nil { job.uploadedImages = [:] }
                         job.uploadedImages?[id] = attachment
+                        try saveJob(job, in: folder)
                     }
-                    try saveJob(job, in: folder)
                 }
+                if var attachment, attachment.isImage, attachment.pixelSize == nil {
+                    attachment.readImageDimensions(file: file)
+                    if job.sharedPhotos?[name] != nil { job.sharedPhotos?[name] = attachment }
+                    else { job.uploadedImages?[id] = attachment }
+                    try saveJob(job, in: folder)
+                    // The saved dimensions also apply when this upload is retried.
+                }
+                attachment = job.sharedPhotos?[name] ?? job.uploadedImages?[id] ?? attachment
                 if let attachment {
                     let original = try service.localFile(attachment, outgoing: true)
                     if !manager.fileExists(atPath: original.path) {
@@ -223,14 +294,14 @@ enum ShareInbox {
                     }
                 }
             }
-            let body = try attachment?.wireText(sentAt: job.createdAt) ?? text
+            let message = try MQTTMessage.chat(text: text, attachment: attachment)
             guard currentSession()?.key == snapshot.key else { throw CancellationError() }
             try history.insertSharedMessage(.init(id: id, recipient: recipient, text: text,
-                                                  sentAt: job.createdAt, status: 0, attachment: attachment,
-                                                  cpimID: id.uuidString),
+                                                  sentAt: job.createdAt.addingTimeInterval(Double(index % job.photos.count) / 1_000_000),
+                                                  status: 0, attachment: attachment,
+                                                  cpimID: id.uuidString.lowercased(), mqtt: true),
                                             account: historyKey)
-            try ChatHistoryStore.recordSDKShare(id, account: account, recipient: recipient, body: body, sentAt: job.createdAt)
-            try await session.sendSharedMessage(account, id: id, recipient: recipient, body: body, sentAt: job.createdAt)
+            try await mqtt.publishMessage(to: recipient, id: id, message: message)
             try history.markSharedMessageAccepted(id: id, account: historyKey)
             job.nextIndex += 1
             try saveJob(job, in: folder)

@@ -126,54 +126,54 @@
       }
     },
     "NSLocalNetworkUsageDescription" : {
-      "comment" : "Privacy - Local Network Usage Description",
-      "localizations" : {
+      "comment": "Privacy - Local Network Usage Description",
+      "localizations": {
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "로컬 네트워크의 SIP 서버와 음성 통화 기기에 연결합니다."
+            "value": "로컬 네트워크의 서버와 음성 통화 기기에 연결합니다."
           }
         },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Connect to SIP servers and voice calling devices on your local network."
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connect to servers and voice calling devices on your local network."
           }
         },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ローカルネットワーク上の SIP サーバーや音声通話機器に接続するために使用します。"
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ローカルネットワーク上のサーバーや音声通話機器に接続するために使用します。"
           }
         },
-        "my" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "စက်တွင်းကွန်ရက်ရှိ SIP ဆာဗာများနှင့် အသံခေါ်ဆိုမှု စက်များကို ချိတ်ဆက်ရန် အသုံးပြုသည်။"
+        "my": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "စက်တွင်းကွန်ရက်ရှိ ဆာဗာများနှင့် အသံခေါ်ဆိုမှု စက်များကို ချိတ်ဆက်ရန် အသုံးပြုသည်။"
           }
         },
-        "ne" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "स्थानीय नेटवर्कमा रहेका SIP सर्भर र भ्वाइस कल उपकरणमा जडान गर्न प्रयोग हुन्छ।"
+        "ne": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "स्थानीय नेटवर्कमा रहेका सर्भर र भ्वाइस कल उपकरणमा जडान गर्न प्रयोग हुन्छ।"
           }
         },
-        "vi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Kết nối với máy chủ SIP và thiết bị gọi thoại trên mạng nội bộ của bạn."
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kết nối với máy chủ và thiết bị gọi thoại trên mạng nội bộ của bạn."
           }
         },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "连接局域网内的 SIP 服务器和语音通话设备。"
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "连接局域网内的服务器和语音通话设备。"
           }
         },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "用於連線至區域網路內的 SIP 伺服器與語音通話裝置。"
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "用於連線至區域網路內的伺服器與語音通話裝置。"
           }
         }
       }

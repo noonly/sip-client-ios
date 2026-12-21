@@ -1,6 +1,144 @@
 {
   "sourceLanguage" : "zh-Hans",
   "strings" : {
+    "最小化通话": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Minimize call"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "通話を最小化"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "통화 최소화"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "最小化通話"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Thu nhỏ cuộc gọi"
+          }
+        },
+        "my": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ခေါ်ဆိုမှုကို ချုံ့ရန်"
+          }
+        },
+        "ne": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "कल सानो बनाउनुहोस्"
+          }
+        }
+      }
+    },
+    "返回通话": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Return to call"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "通話に戻る"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "통화로 돌아가기"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "返回通話"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Quay lại cuộc gọi"
+          }
+        },
+        "my": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ခေါ်ဆိုမှုသို့ ပြန်သွားရန်"
+          }
+        },
+        "ne": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "कलमा फर्कनुहोस्"
+          }
+        }
+      }
+    },
+    "原图": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Original"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "オリジナル"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "原圖"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "원본"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ảnh gốc"
+          }
+        },
+        "my": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "မူရင်းပုံ"
+          }
+        },
+        "ne": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "मूल तस्बिर"
+          }
+        }
+      }
+    },
     "账号" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -706,53 +844,6 @@
         }
       }
     },
-    "SIP 服务器" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "SIP Server"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "SIP サーバー"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "SIP 伺服器"
-          }
-        },
-        "vi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Máy chủ SIP"
-          }
-        },
-        "my" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "SIP ဆာဗာ"
-          }
-        },
-        "ne" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "SIP सर्भर"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "SIP 서버"
-          }
-        }
-      }
-    },
     "图片服务器地址" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -941,6 +1032,59 @@
         }
       }
     },
+      "时间未知": {
+        "extractionState": "manual",
+        "localizations": {
+          "zh-Hans": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "时间未知"
+            }
+          },
+          "zh-Hant": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "時間未知"
+            }
+          },
+          "en": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "Time unknown"
+            }
+          },
+          "ja": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "時刻不明"
+            }
+          },
+          "ko": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "시간 알 수 없음"
+            }
+          },
+          "vi": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "Không rõ thời gian"
+            }
+          },
+          "my": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "အချိန် မသိရပါ"
+            }
+          },
+          "ne": {
+            "stringUnit": {
+              "state": "translated",
+              "value": "समय अज्ञात"
+            }
+          }
+        }
+      },
     "找不到原消息" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -3103,49 +3247,49 @@
         }
       }
     },
-    "SIP 服务器找不到该分机（404）。请确认分机号。": {
+    "未找到该账号（404）。请检查账号。" : {
       "extractionState": "manual",
       "localizations": {
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "SIP 서버에서 해당 내선을 찾을 수 없습니다(404). 내선 번호를 확인해 주세요."
+            "value": "계정을 찾을 수 없습니다(404). 계정 ID를 확인하세요."
           }
         },
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "The SIP server could not find this extension (404). Check the extension number."
+            "value": "Account not found (404). Check the account ID."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "SIPサーバーで内線番号が見つかりませんでした（404）。内線番号を確認してください。"
+            "value": "アカウントが見つかりません（404）。IDを確認してください。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "SIP 伺服器找不到該分機（404）。請確認分機號碼。"
+            "value": "找不到此帳號（404）。請檢查帳號。"
           }
         },
         "vi": {
           "stringUnit": {
             "state": "translated",
-            "value": "Máy chủ SIP không tìm thấy số máy lẻ này (404). Hãy kiểm tra số máy lẻ."
+            "value": "Không tìm thấy tài khoản (404). Hãy kiểm tra ID tài khoản."
           }
         },
         "my": {
           "stringUnit": {
             "state": "translated",
-            "value": "SIP ဆာဗာတွင် ဤလိုင်းခွဲကို မတွေ့ပါ (404)။ လိုင်းခွဲနံပါတ်ကို စစ်ဆေးပါ။"
+            "value": "အကောင့်ကို ရှာမတွေ့ပါ (404)။ အကောင့် ID ကို စစ်ဆေးပါ။"
           }
         },
         "ne": {
           "stringUnit": {
             "state": "translated",
-            "value": "SIP सर्भरले यो एक्सटेन्सन फेला पारेन (404)। एक्सटेन्सन नम्बर जाँच गर्नुहोस्।"
+            "value": "खाता भेटिएन (404)। खाता आईडी जाँच्नुहोस्।"
           }
         }
       }
@@ -3714,6 +3858,241 @@
         }
       }
     },
+    "未接听" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Unanswered"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "応答なし"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "응답 없음"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未接聽"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Không trả lời"
+          }
+        },
+        "my" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "မဖြေကြားပါ"
+          }
+        },
+        "ne" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "जवाफ आएन"
+          }
+        }
+      }
+    },
+    "已取消" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Canceled"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "キャンセル済み"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "취소됨"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已取消"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Đã hủy"
+          }
+        },
+        "my" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ပယ်ဖျက်ပြီး"
+          }
+        },
+        "ne" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "रद्द भयो"
+          }
+        }
+      }
+    },
+    "已拒接" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Declined"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "着信拒否"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "거절됨"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已拒接"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Đã từ chối"
+          }
+        },
+        "my" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ငြင်းပယ်ပြီး"
+          }
+        },
+        "ne" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "अस्वीकार गरियो"
+          }
+        }
+      }
+    },
+    "忙线" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Busy"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "通話中"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "통화 중"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "忙線"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Đang bận"
+          }
+        },
+        "my" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "လိုင်းမအားပါ"
+          }
+        },
+        "ne" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "व्यस्त"
+          }
+        }
+      }
+    },
+    "隐私政策" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Privacy Policy"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "プライバシーポリシー"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "개인정보 처리방침"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "隱私政策"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Chính sách quyền riêng tư"
+          }
+        },
+        "my" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ကိုယ်ရေးကိုယ်တာ မူဝါဒ"
+          }
+        },
+        "ne" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "गोपनीयता नीति"
+          }
+        }
+      }
+    },
     "App 版本号" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -4137,49 +4516,49 @@
         }
       }
     },
-    "当前 SIP 账号无法使用附件服务。" : {
-      "extractionState" : "manual",
-      "localizations" : {
+    "当前账号无法使用附件服务。" : {
+      "extractionState": "manual",
+      "localizations": {
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "현재 SIP 계정은 첨부 파일 서비스를 사용할 수 없습니다."
+            "value": "현재 계정은 첨부 파일 서비스를 사용할 수 없습니다."
           }
         },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Attachments are unavailable for this SIP account."
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Attachments are unavailable for this account."
           }
         },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "この SIP アカウントでは添付ファイルを利用できません。"
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このアカウントでは添付ファイルを利用できません。"
           }
         },
-        "my" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ဤ SIP အကောင့်ဖြင့် ပူးတွဲဖိုင် မသုံးနိုင်ပါ။"
+        "my": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ဤ အကောင့်ဖြင့် ပူးတွဲဖိုင် မသုံးနိုင်ပါ။"
           }
         },
-        "ne" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "यो SIP खातामा संलग्नक उपलब्ध छैन।"
+        "ne": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "यो खातामा संलग्नक उपलब्ध छैन।"
           }
         },
-        "vi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Tài khoản SIP này không hỗ trợ tệp đính kèm."
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tài khoản này không hỗ trợ tệp đính kèm."
           }
         },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "目前的 SIP 帳號無法使用附件服務。"
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "目前的帳號無法使用附件服務。"
           }
         }
       }
@@ -4278,96 +4657,96 @@
         }
       }
     },
-    "请先登录 SIP 账号。" : {
-      "extractionState" : "manual",
-      "localizations" : {
+    "请先登录账号。" : {
+      "extractionState": "manual",
+      "localizations": {
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "먼저 SIP 계정에 로그인해 주세요."
+            "value": "먼저 계정에 로그인해 주세요."
           }
         },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Sign in to your SIP account first."
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sign in to your account first."
           }
         },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "先に SIP アカウントにログインしてください。"
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "先に アカウントにログインしてください。"
           }
         },
-        "my" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "SIP အကောင့်သို့ ဦးစွာ ဝင်ရောက်ပါ။"
+        "my": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "အကောင့်သို့ ဦးစွာ ဝင်ရောက်ပါ။"
           }
         },
-        "ne" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "पहिले SIP खातामा साइन इन गर्नुहोस्।"
+        "ne": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "पहिले खातामा साइन इन गर्नुहोस्।"
           }
         },
-        "vi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Hãy đăng nhập vào tài khoản SIP trước."
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hãy đăng nhập vào tài khoản trước."
           }
         },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "請先登入 SIP 帳號。"
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "請先登入帳號。"
           }
         }
       }
     },
-    "当前 SIP 账号不支持诊断上传。" : {
-      "extractionState" : "manual",
-      "localizations" : {
+    "当前账号不支持诊断上传。" : {
+      "extractionState": "manual",
+      "localizations": {
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "현재 SIP 계정은 진단 로그 업로드를 지원하지 않습니다."
+            "value": "현재 계정은 진단 로그 업로드를 지원하지 않습니다."
           }
         },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Diagnostics upload is unavailable for this SIP account."
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Diagnostics upload is unavailable for this account."
           }
         },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "この SIP アカウントでは診断ログを送信できません。"
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このアカウントでは診断ログを送信できません。"
           }
         },
-        "my" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ဤ SIP အကောင့်ဖြင့် ရောဂါရှာဖွေမှုမှတ်တမ်း မပို့နိုင်ပါ။"
+        "my": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ဤ အကောင့်ဖြင့် ရောဂါရှာဖွေမှုမှတ်တမ်း မပို့နိုင်ပါ။"
           }
         },
-        "ne" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "यो SIP खाताबाट निदान लग पठाउन मिल्दैन।"
+        "ne": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "यो खाताबाट निदान लग पठाउन मिल्दैन।"
           }
         },
-        "vi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Tài khoản SIP này không hỗ trợ gửi nhật ký chẩn đoán."
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tài khoản này không hỗ trợ gửi nhật ký chẩn đoán."
           }
         },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "目前的 SIP 帳號不支援提交診斷日誌。"
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "目前的帳號不支援提交診斷日誌。"
           }
         }
       }
@@ -5371,331 +5750,96 @@
         }
       }
     },
-    "SIP 呼叫未能发起，请检查分机号和网络。" : {
-      "extractionState" : "stale",
-      "localizations" : {
+    "登录失败（%lld）。请检查账号和密码。" : {
+      "extractionState": "stale",
+      "localizations": {
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "SIP 통화를 시작할 수 없습니다. 내선 번호와 네트워크를 확인해 주세요."
+            "value": "로그인 실패(%lld). 계정 ID와 비밀번호를 확인하세요."
           }
         },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Could not place the SIP call. Check the extension number and your connection."
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sign-in failed (%lld). Check your account ID and password."
           }
         },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "SIP 通話を発信できませんでした。内線番号とネットワーク接続を確認してください。"
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ログインできませんでした（%lld）。アカウントIDとパスワードを確認してください。"
           }
         },
-        "my" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "SIP ဖုန်းခေါ်၍ မရပါ။ လိုင်းခွဲနံပါတ်နှင့် ကွန်ရက်ကို စစ်ဆေးပါ။"
+        "my": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ဝင်၍မရပါ (%lld)။ အကောင့် ID နှင့် စကားဝှက်ကို စစ်ဆေးပါ။"
           }
         },
-        "ne" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "SIP कल गर्न सकिएन। एक्सटेन्सन नम्बर र नेटवर्क जाँच गर्नुहोस्।"
+        "ne": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "लगइन असफल भयो (%lld)। खाता आईडी र पासवर्ड जाँच्नुहोस्।"
           }
         },
-        "vi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Không thực hiện được cuộc gọi SIP. Hãy kiểm tra số máy nhánh và kết nối mạng."
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Đăng nhập thất bại (%lld). Kiểm tra ID tài khoản và mật khẩu."
           }
         },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "無法撥出 SIP 通話，請檢查分機號碼與網路連線。"
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "登入失敗（%lld）。請檢查帳號及密碼。"
           }
         }
       }
     },
-    "SIP 地址" : {
-      "extractionState" : "stale",
-      "localizations" : {
+    "服务器未及时响应。" : {
+      "extractionState": "stale",
+      "localizations": {
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "SIP 주소"
+            "value": "서버 응답 시간이 초과되었습니다."
           }
         },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "SIP Address"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "SIP アドレス"
-          }
-        },
-        "my" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "SIP လိပ်စာ"
-          }
-        },
-        "ne" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "SIP ठेगाना"
-          }
-        },
-        "vi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Địa chỉ SIP"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "SIP 位址"
-          }
-        }
-      }
-    },
-    "SIP 服务器拒绝了通话请求。" : {
-      "extractionState" : "stale",
-      "localizations" : {
-        "ko": {
+        "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "SIP 서버에서 통화 요청을 거부했습니다."
+            "value": "The server did not respond in time."
           }
         },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "The SIP server rejected the call."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "SIP サーバーが発信を拒否しました。"
-          }
-        },
-        "my" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "SIP ဆာဗာက ခေါ်ဆိုမှုကို ငြင်းပယ်ခဲ့သည်။"
-          }
-        },
-        "ne" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "SIP सर्भरले कल अस्वीकार गर्‍यो।"
-          }
-        },
-        "vi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Máy chủ SIP đã từ chối cuộc gọi."
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "SIP 伺服器拒絕了通話請求。"
-          }
-        }
-      }
-    },
-    "SIP 服务器拒绝授权（%lld）。请确认分机号和 SIP 密码。" : {
-      "extractionState" : "stale",
-      "localizations" : {
-        "ko": {
+        "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "SIP 서버에서 인증을 거부했습니다(%lld). 내선 번호와 SIP 비밀번호를 확인해 주세요."
+            "value": "サーバーから時間内に応答がありませんでした。"
           }
         },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "The SIP server denied authorization (%lld). Check the extension and SIP password."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "SIP サーバーが認証を拒否しました（%lld）。内線番号と SIP パスワードを確認してください。"
-          }
-        },
-        "my" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "SIP ဆာဗာက ခွင့်ပြုချက် ငြင်းပယ်ခဲ့သည် (%lld)။ လိုင်းခွဲနှင့် SIP စကားဝှက်ကို စစ်ဆေးပါ။"
-          }
-        },
-        "ne" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "SIP सर्भरले अनुमति दिएन (%lld)। एक्सटेन्सन र SIP पासवर्ड जाँच गर्नुहोस्।"
-          }
-        },
-        "vi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Máy chủ SIP từ chối cấp quyền (%lld). Hãy kiểm tra số máy nhánh và mật khẩu SIP."
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "SIP 伺服器拒絕授權（%lld）。請確認分機號碼與 SIP 密碼。"
-          }
-        }
-      }
-    },
-    "SIP 服务器未及时响应。" : {
-      "extractionState" : "stale",
-      "localizations" : {
-        "ko": {
+        "my": {
           "stringUnit": {
             "state": "translated",
-            "value": "SIP 서버 응답 시간이 초과되었습니다."
+            "value": "ဆာဗာ အချိန်မီ မတုံ့ပြန်ပါ။"
           }
         },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "The SIP server did not respond in time."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "SIP サーバーから時間内に応答がありませんでした。"
-          }
-        },
-        "my" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "SIP ဆာဗာ အချိန်မီ မတုံ့ပြန်ပါ။"
-          }
-        },
-        "ne" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "SIP सर्भरले समयमा जवाफ दिएन।"
-          }
-        },
-        "vi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Máy chủ SIP không phản hồi kịp thời."
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "SIP 伺服器未及時回應。"
-          }
-        }
-      }
-    },
-    "SIP 账号" : {
-      "extractionState" : "stale",
-      "localizations" : {
-        "ko": {
+        "ne": {
           "stringUnit": {
             "state": "translated",
-            "value": "SIP 계정"
+            "value": "सर्भरले समयमा जवाफ दिएन।"
           }
         },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "SIP account"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "SIP アカウント"
-          }
-        },
-        "my" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "SIP အကောင့်"
-          }
-        },
-        "ne" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "SIP खाता"
-          }
-        },
-        "vi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Tài khoản SIP"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "SIP 帳號"
-          }
-        }
-      }
-    },
-    "UDP 端口" : {
-      "extractionState" : "stale",
-      "localizations" : {
-        "ko": {
+        "vi": {
           "stringUnit": {
             "state": "translated",
-            "value": "UDP 포트"
+            "value": "Máy chủ không phản hồi kịp thời."
           }
         },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "UDP port"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "UDP ポート"
-          }
-        },
-        "my" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "UDP ပေါက်"
-          }
-        },
-        "ne" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "UDP पोर्ट"
-          }
-        },
-        "vi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Cổng UDP"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "UDP 連接埠"
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "伺服器未及時回應。"
           }
         }
       }
@@ -5743,53 +5887,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "上傳權杖"
-          }
-        }
-      }
-    },
-    "传输" : {
-      "extractionState" : "stale",
-      "localizations" : {
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "전송 방식"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Transport"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "トランスポート"
-          }
-        },
-        "my" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ပို့ဆောင်ရေး ပရိုတိုကော"
-          }
-        },
-        "ne" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "प्रसारण प्रोटोकल"
-          }
-        },
-        "vi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Giao thức truyền tải"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "傳輸"
           }
         }
       }
@@ -6170,143 +6267,49 @@
         }
       }
     },
-    "分机" : {
-      "extractionState" : "stale",
-      "localizations" : {
+    "账号 ID" : {
+      "extractionState": "stale",
+      "localizations": {
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "내선"
+            "value": "계정 ID"
           }
         },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Extension"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "内線"
-          }
-        },
-        "my" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "လိုင်းခွဲ"
-          }
-        },
-        "ne" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "एक्सटेन्सन"
-          }
-        },
-        "vi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Máy nhánh"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "分機"
-          }
-        }
-      }
-    },
-    "分机号" : {
-      "extractionState" : "stale",
-      "localizations" : {
-        "ko": {
+        "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "내선 번호"
+            "value": "Account ID"
           }
         },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Extension number"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "内線番号"
-          }
-        },
-        "my" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "လိုင်းခွဲနံပါတ်"
-          }
-        },
-        "ne" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "एक्सटेन्सन नम्बर"
-          }
-        },
-        "vi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Số máy nhánh"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "分機號碼"
-          }
-        }
-      }
-    },
-    "分机登录" : {
-      "extractionState" : "stale",
-      "localizations" : {
-        "ko": {
+        "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "내선 로그인"
+            "value": "アカウントID"
           }
         },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Extension Sign-In"
+        "my": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "အကောင့် ID"
           }
         },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "内線ログイン"
+        "ne": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "खाता आईडी"
           }
         },
-        "my" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "လိုင်းခွဲအကောင့် ဝင်ရန်"
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ID tài khoản"
           }
         },
-        "ne" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "एक्सटेन्सन साइन इन"
-          }
-        },
-        "vi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Đăng nhập máy nhánh"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "分機登入"
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "帳號 ID"
           }
         }
       }
@@ -6922,53 +6925,6 @@
         }
       }
     },
-    "域名" : {
-      "extractionState" : "stale",
-      "localizations" : {
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "도메인"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Domain"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ドメイン"
-          }
-        },
-        "my" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ဒိုမိန်း"
-          }
-        },
-        "ne" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "डोमेन"
-          }
-        },
-        "vi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Tên miền"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "網域"
-          }
-        }
-      }
-    },
     "备注" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -7063,49 +7019,49 @@
         }
       }
     },
-    "好友分机号" : {
-      "extractionState" : "stale",
-      "localizations" : {
+    "好友账号" : {
+      "extractionState": "stale",
+      "localizations": {
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "연락처 내선 번호"
+            "value": "친구 계정 ID"
           }
         },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Contact’s extension"
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Contact’s account ID"
           }
         },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "相手の内線番号"
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "相手のアカウントID"
           }
         },
-        "my" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "အဆက်အသွယ်၏ လိုင်းခွဲနံပါတ်"
+        "my": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "သူငယ်ချင်း၏ အကောင့် ID"
           }
         },
-        "ne" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "सम्पर्कको एक्सटेन्सन नम्बर"
+        "ne": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "साथीको खाता आईडी"
           }
         },
-        "vi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Số máy nhánh của liên hệ"
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ID tài khoản bạn bè"
           }
         },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "聯絡人的分機號碼"
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "好友帳號"
           }
         }
       }
@@ -7580,49 +7536,49 @@
         }
       }
     },
-    "将删除当前 SIP 账号在这台设备上的对应记录，删除后无法恢复。" : {
-      "extractionState" : "stale",
-      "localizations" : {
+    "将删除当前账号在这台设备上的对应记录，删除后无法恢复。" : {
+      "extractionState": "stale",
+      "localizations": {
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "이 기기에 저장된 현재 SIP 계정의 해당 기록이 삭제됩니다. 삭제 후 복구할 수 없습니다."
+            "value": "이 기기에 저장된 현재 계정의 해당 기록이 삭제됩니다. 삭제 후 복구할 수 없습니다."
           }
         },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "This permanently deletes the selected history for the current SIP account on this device."
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This permanently deletes the selected history for the current account on this device."
           }
         },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "この端末から現在の SIP アカウントの該当する履歴を消去します。元には戻せません。"
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "この端末から現在のアカウントの該当する履歴を消去します。元には戻せません。"
           }
         },
-        "my" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ဤစက်ရှိ လက်ရှိ SIP အကောင့်၏ ရွေးထားသော မှတ်တမ်းကို အပြီးဖျက်ပါမည်။"
+        "my": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ဤစက်ရှိ လက်ရှိ အကောင့်၏ ရွေးထားသော မှတ်တမ်းကို အပြီးဖျက်ပါမည်။"
           }
         },
-        "ne" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "यस उपकरणमा हालको SIP खाताको चयन गरिएको इतिहास स्थायी रूपमा मेटिनेछ।"
+        "ne": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "यस उपकरणमा हालको खाताको चयन गरिएको इतिहास स्थायी रूपमा मेटिनेछ।"
           }
         },
-        "vi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Thao tác này sẽ xóa vĩnh viễn lịch sử đã chọn của tài khoản SIP hiện tại trên thiết bị này."
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Thao tác này sẽ xóa vĩnh viễn lịch sử đã chọn của tài khoản hiện tại trên thiết bị này."
           }
         },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "將永久刪除此裝置上目前 SIP 帳號的對應記錄。"
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "將永久刪除此裝置上目前帳號的對應記錄。"
           }
         }
       }
@@ -7815,49 +7771,49 @@
         }
       }
     },
-    "当前 SIP 账号无法呼叫或发送消息到这个地址。" : {
-      "extractionState" : "stale",
-      "localizations" : {
+    "当前账号无法与此好友通话或发送消息。" : {
+      "extractionState": "stale",
+      "localizations": {
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "현재 SIP 계정으로는 이 주소에 전화하거나 메시지를 보낼 수 없습니다."
+            "value": "현재 계정으로 이 연락처에 전화하거나 메시지를 보낼 수 없습니다."
           }
         },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "This SIP account cannot call or message this address."
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This account cannot call or message this contact."
           }
         },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "現在の SIP アカウントでは、このアドレスに発信やメッセージ送信ができません。"
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "現在のアカウントではこの連絡先に通話やメッセージを送信できません。"
           }
         },
-        "my" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "လက်ရှိ SIP အကောင့်ဖြင့် ဤလိပ်စာကို ဖုန်းခေါ်၍ သို့မဟုတ် စာပို့၍ မရပါ။"
+        "my": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ဤအကောင့်ဖြင့် ဤသူထံ ဖုန်းခေါ်၍ မရပါ၊ စာပို့၍ မရပါ။"
           }
         },
-        "ne" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "हालको SIP खाताबाट यो ठेगानामा कल गर्न वा सन्देश पठाउन मिल्दैन।"
+        "ne": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "यो खाताबाट यस सम्पर्कलाई कल गर्न वा सन्देश पठाउन सकिँदैन।"
           }
         },
-        "vi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Tài khoản SIP hiện tại không thể gọi hoặc nhắn tin đến địa chỉ này."
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tài khoản này không thể gọi hoặc nhắn tin cho liên hệ này."
           }
         },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "目前的 SIP 帳號無法撥打或傳送訊息到這個地址。"
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "目前帳號無法與此好友通話或傳送訊息。"
           }
         }
       }
@@ -8708,49 +8664,49 @@
         }
       }
     },
-    "无法完成 SIP Digest 认证。" : {
-      "extractionState" : "stale",
-      "localizations" : {
+    "账号验证失败。" : {
+      "extractionState": "stale",
+      "localizations": {
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "SIP 다이제스트 인증에 실패했습니다."
+            "value": "계정 인증에 실패했습니다."
           }
         },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "SIP Digest authentication failed."
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Account verification failed."
           }
         },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "SIP ダイジェスト認証に失敗しました。"
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "アカウントの認証に失敗しました。"
           }
         },
-        "my" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "SIP Digest အထောက်အထားစစ်ဆေးမှု မအောင်မြင်ပါ။"
+        "my": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "အကောင့်အတည်ပြုမှု မအောင်မြင်ပါ။"
           }
         },
-        "ne" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "SIP Digest प्रमाणीकरण असफल भयो।"
+        "ne": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "खाता प्रमाणीकरण असफल भयो।"
           }
         },
-        "vi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Xác thực SIP Digest thất bại."
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Xác thực tài khoản thất bại."
           }
         },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "無法完成 SIP Digest 驗證。"
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "帳號驗證失敗。"
           }
         }
       }
@@ -8896,49 +8852,49 @@
         }
       }
     },
-    "无法连接 SIP 服务器。" : {
-      "extractionState" : "stale",
-      "localizations" : {
+    "无法连接服务器。" : {
+      "extractionState": "stale",
+      "localizations": {
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "SIP 서버에 연결할 수 없습니다."
+            "value": "서버에 연결할 수 없습니다."
           }
         },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Could not connect to the SIP server."
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not connect to the server."
           }
         },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "SIP サーバーに接続できませんでした。"
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "サーバーに接続できませんでした。"
           }
         },
-        "my" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "SIP ဆာဗာသို့ ချိတ်ဆက်၍ မရပါ။"
+        "my": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ဆာဗာသို့ ချိတ်ဆက်၍ မရပါ။"
           }
         },
-        "ne" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "SIP सर्भरमा जडान गर्न सकिएन।"
+        "ne": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "सर्भरमा जडान गर्न सकिएन।"
           }
         },
-        "vi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Không kết nối được với máy chủ SIP."
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Không kết nối được với máy chủ."
           }
         },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "無法連線至 SIP 伺服器。"
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "無法連線至 伺服器。"
           }
         }
       }
@@ -9131,143 +9087,49 @@
         }
       }
     },
-    "服务器" : {
-      "extractionState" : "stale",
-      "localizations" : {
+    "服务器返回错误 %lld。" : {
+      "extractionState": "stale",
+      "localizations": {
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "서버"
+            "value": "서버 오류 %lld."
           }
         },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Server"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "サーバー"
-          }
-        },
-        "my" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ဆာဗာ"
-          }
-        },
-        "ne" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "सर्भर"
-          }
-        },
-        "vi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Máy chủ"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "伺服器"
-          }
-        }
-      }
-    },
-    "服务器找不到这个分机。" : {
-      "extractionState" : "stale",
-      "localizations" : {
-        "ko": {
+        "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "서버에서 이 내선을 찾을 수 없습니다."
+            "value": "Server error %lld."
           }
         },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "The server could not find this extension."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "サーバーにこの内線番号が見つかりません。"
-          }
-        },
-        "my" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ဆာဗာတွင် ဤလိုင်းခွဲကို ရှာမတွေ့ပါ။"
-          }
-        },
-        "ne" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "सर्भरले यो एक्सटेन्सन भेटेन।"
-          }
-        },
-        "vi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Máy chủ không tìm thấy máy nhánh này."
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "伺服器找不到這個分機。"
-          }
-        }
-      }
-    },
-    "服务器返回 SIP %lld。" : {
-      "extractionState" : "stale",
-      "localizations" : {
-        "ko": {
+        "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "서버에서 SIP %lld 응답을 반환했습니다."
+            "value": "サーバーエラー %lld。"
           }
         },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "The server returned SIP %lld."
+        "my": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ဆာဗာအမှား %lld။"
           }
         },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "サーバーから SIP %lld が返されました。"
+        "ne": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "सर्भर त्रुटि %lld।"
           }
         },
-        "my" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ဆာဗာက SIP %lld ပြန်ပို့ခဲ့သည်။"
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lỗi máy chủ %lld."
           }
         },
-        "ne" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "सर्भरले SIP %lld फर्कायो।"
-          }
-        },
-        "vi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Máy chủ trả về mã SIP %lld."
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "伺服器傳回 SIP %lld。"
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "伺服器回傳錯誤 %lld。"
           }
         }
       }
@@ -9409,53 +9271,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "未接通"
-          }
-        }
-      }
-    },
-    "未知分机" : {
-      "extractionState" : "stale",
-      "localizations" : {
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "알 수 없는 내선"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Unknown Extension"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "不明な内線"
-          }
-        },
-        "my" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "မသိသော လိုင်းခွဲ"
-          }
-        },
-        "ne" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "अज्ञात एक्सटेन्सन"
-          }
-        },
-        "vi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Máy nhánh không xác định"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "未知分機"
           }
         }
       }
@@ -10823,96 +10638,96 @@
         }
       }
     },
-    "请输入分机号或 SIP 地址，例如 1001 或 sip:1001@example.com。" : {
-      "extractionState" : "stale",
-      "localizations" : {
+    "请输入有效的账号，例如 1001。" : {
+      "extractionState": "stale",
+      "localizations": {
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "내선 번호 또는 SIP 주소(예: 1001 또는 sip:1001@example.com)를 입력해 주세요."
+            "value": "올바른 계정 ID를 입력하세요. 예: 1001"
           }
         },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Enter an extension or SIP address, such as 1001 or sip:1001@example.com."
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enter a valid account ID, such as 1001."
           }
         },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "内線番号または SIP アドレスを入力してください（例：1001、sip:1001@example.com）。"
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "有効なアカウントIDを入力してください（例：1001）。"
           }
         },
-        "my" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "1001 သို့မဟုတ် sip:1001@example.com ကဲ့သို့ လိုင်းခွဲ သို့မဟုတ် SIP လိပ်စာ ထည့်ပါ။"
+        "my": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "မှန်ကန်သော အကောင့် ID ကို ထည့်ပါ။ ဥပမာ 1001။"
           }
         },
-        "ne" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "1001 वा sip:1001@example.com जस्तो एक्सटेन्सन वा SIP ठेगाना हाल्नुहोस्।"
+        "ne": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "मान्य खाता आईडी लेख्नुहोस्, जस्तै 1001।"
           }
         },
-        "vi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Nhập số máy nhánh hoặc địa chỉ SIP, ví dụ 1001 hoặc sip:1001@example.com."
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nhập ID tài khoản hợp lệ, ví dụ 1001."
           }
         },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "請輸入分機號碼或 SIP 位址，例如 1001 或 sip:1001@example.com。"
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "請輸入有效的帳號，例如 1001。"
           }
         }
       }
     },
-    "输入分机号" : {
-      "extractionState" : "stale",
-      "localizations" : {
+    "输入账号" : {
+      "extractionState": "stale",
+      "localizations": {
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "내선 번호 입력"
+            "value": "계정 ID 입력"
           }
         },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Enter extension number"
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enter account ID"
           }
         },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "内線番号を入力"
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "アカウントIDを入力"
           }
         },
-        "my" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "လိုင်းခွဲနံပါတ် ထည့်ပါ"
+        "my": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "အကောင့် ID ထည့်ပါ"
           }
         },
-        "ne" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "एक्सटेन्सन नम्बर हाल्नुहोस्"
+        "ne": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "खाता आईडी लेख्नुहोस्"
           }
         },
-        "vi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Nhập số máy nhánh"
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nhập ID tài khoản"
           }
         },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "輸入分機號碼"
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "輸入帳號"
           }
         }
       }
@@ -11289,53 +11104,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "通話已結束"
-          }
-        }
-      }
-    },
-    "通话未接通，请检查网络和分机状态。" : {
-      "extractionState" : "stale",
-      "localizations" : {
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "통화가 연결되지 않았습니다. 네트워크와 내선 상태를 확인해 주세요."
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "The call did not connect. Check the network and extension status."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "通話がつながりませんでした。ネットワークと内線の状態を確認してください。"
-          }
-        },
-        "my" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ဖုန်းမချိတ်ဆက်ပါ။ ကွန်ရက်နှင့် လိုင်းခွဲအခြေအနေကို စစ်ဆေးပါ။"
-          }
-        },
-        "ne" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "कल जडान भएन। नेटवर्क र एक्सटेन्सनको स्थिति जाँच गर्नुहोस्।"
-          }
-        },
-        "vi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Không kết nối được cuộc gọi. Hãy kiểm tra mạng và trạng thái máy nhánh."
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "通話未接通，請檢查網路與分機狀態。"
           }
         }
       }
