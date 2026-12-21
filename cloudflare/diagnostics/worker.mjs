@@ -40,6 +40,7 @@ const reportLine = new RegExp([
   `^${TIME} BADGE sync skipped (?:missing account, token or environment|cache count=[0-9]{1,9})$`,
   `^${TIME} BADGE synced count=[0-9]{1,9} forced=(?:true|false) remove=(?:true|false)$`,
   `^${TIME} BADGE sync failed count=[0-9]{1,9} attempt=[1-4] remove=(?:true|false)$`,
+  `^${TIME} WEBRTC call=[0-9A-Fa-f]{8} timing=(?:dial|push|mqtt-ready|invite-in|invite-out|reported|report-failed|ringing-in|answer-action|waiting-invite|accept-start|mic-check|turn-start|turn-ready|peer-ready|accept-out|accept-in|offer-in|offer-out|answer-in|answer-out|remote-sdp|local-sdp|local-candidate|remote-candidate|ice-checking|ice-connected|ice-failed|audio-activated|audio-deactivated|audio-packet|answer-timeout|failed-(?:accept|offer|remote-sdp)|end-(?:cancel|reject|busy|failed|hangup|timeout)) elapsedMs=[0-9]{1,12}(?: sinceAnswerMs=[0-9]{1,12})?$`,
   `^${TIME} WEBRTC background call retained$`,
   `^${TIME} WEBRTC call=[0-9A-Fa-f]{8} (?:direction=(?:incoming|outgoing)|turn-request|turn-ready|ice-state=[0-9]{1,2}|connected(?: answerToConnectMs=[0-9]{1,9})?)$`,
   `^SIP method=(?:MESSAGE|INVITE|ACK|CANCEL|BYE|PRACK|UPDATE|INFO) status=(?:Request|[1-6][0-9]{2}) call-id=${ID_FIELD}(?: message-id=${ID_FIELD})?$`,

@@ -58,6 +58,7 @@ final class VoiceCall: NSObject, ObservableObject {
         var accepted = false
         var connectedAt: ContinuousClock.Instant?
         var answeredAt: ContinuousClock.Instant?
+        var answerActionAt: ContinuousClock.Instant?
         var pendingCandidates: [VoiceSignal.Candidate] = []
         var seenCandidates: [VoiceSignal.Candidate] = []
         var localCandidates: [VoiceSignal.Candidate] = []
@@ -158,6 +159,7 @@ final class VoiceCall: NSObject, ObservableObject {
         self.transport = transport
         self.account = account
         self.credentials = credentials
+        if awaitingInvite { mark("mqtt-ready") }
         if let end = deferredEnd, end.user == account.user, end.until > .now {
             publish(end.action, id: end.id, to: end.peer)
         }
@@ -214,6 +216,7 @@ final class VoiceCall: NSObject, ObservableObject {
                 return
             }
             if replay, let call = session {
+                mark("invite-in")
                 awaitingInvite = false
                 setTimeout(min(25, Double(expires) - now.timeIntervalSince1970), serial: call.serial)
                 publish("ringing", id: callID, to: event.sender)
@@ -256,9 +259,11 @@ final class VoiceCall: NSObject, ObservableObject {
         case "reject", "busy":
             if call.outgoing && !call.accepted { finish(notify: false, outcome: action) }
         case "ringing" where call.outgoing && call.stage == .ringing:
+            mark("ringing-in")
             phase = .ringing
             startRingbackIfReady()
         case "accept" where call.outgoing && call.stage == .ringing:
+            mark("accept-in")
             stopRingback()
             session?.accepted = true
             session?.stage = .awaitingAnswer
@@ -266,10 +271,12 @@ final class VoiceCall: NSObject, ObservableObject {
             setTimeout(35, serial: call.serial)
             negotiation = Task { await self.makeOffer(serial: call.serial) }
         case "offer" where !call.outgoing && call.stage == .awaitingOffer:
+            mark("offer-in")
             guard let sdp = signal.sdp, Self.audioSDP(sdp) else { finish(notify: true, outcome: "failed"); return }
             session?.stage = .negotiating
             negotiation = Task { await self.negotiate(serial: call.serial, remote: RTCSessionDescription(type: .offer, sdp: sdp)) }
         case "answer" where call.outgoing && call.stage == .awaitingAnswer:
+            mark("answer-in")
             guard let sdp = signal.sdp, Self.audioSDP(sdp), peer != nil else { return }
             session?.stage = .negotiating
             negotiation = Task { await self.negotiate(serial: call.serial, remote: RTCSessionDescription(type: .answer, sdp: sdp)) }
@@ -317,6 +324,11 @@ final class VoiceCall: NSObject, ObservableObject {
         #endif
         session?.stage = .preparing
         session?.answeredAt = .now
+        if session?.answerActionAt == nil {
+            session?.answerActionAt = .now
+            mark("answer-action")
+        }
+        mark("accept-start")
         phase = .connecting
         do {
             try await preparePeer(serial: call.serial)
@@ -387,6 +399,8 @@ final class VoiceCall: NSObject, ObservableObject {
         endedConnectedSeconds = nil
         session = call
         logActivity("WEBRTC call=\(call.id.prefix(8)) direction=\(call.outgoing ? "outgoing" : "incoming")")
+        timingEvents.removeAll(keepingCapacity: true)
+        mark(call.outgoing ? "dial" : awaitingInvite ? "push" : "invite-in")
         number = call.peer
         self.phase = phase
         setTimeout(seconds, serial: call.serial)
@@ -406,15 +420,18 @@ final class VoiceCall: NSObject, ObservableObject {
     }
 
     private func preparePeer(serial: UUID) async throws {
+        mark("mic-check", serial: serial)
         guard await AVAudioApplication.requestRecordPermission() else {
             if session?.serial == serial { error = AppLanguage.text("请在设置中允许使用麦克风。") }
             throw MQTTChatError.unavailable
         }
         try check(serial)
         guard let credentials else { throw MQTTChatError.unavailable }
+        mark("turn-start", serial: serial)
         logActivity("WEBRTC call=\(serialLabel) turn-request")
         let ticket = try await credentials()
         try check(serial)
+        mark("turn-ready", serial: serial)
         logActivity("WEBRTC call=\(serialLabel) turn-ready")
         let config = RTCConfiguration()
         config.sdpSemantics = .unifiedPlan
@@ -445,12 +462,32 @@ final class VoiceCall: NSObject, ObservableObject {
         let track = Self.factory.audioTrack(with: Self.factory.audioSource(with: constraints), trackId: "voice")
         guard peer.add(track, streamIds: ["audio"]) != nil else { throw MQTTChatError.unavailable }
         audioTrack = track
+        timingReceiver = peer.receivers.first
+        timingReceiver?.delegate = self
+        mark("peer-ready", serial: serial)
+    }
+
+    // All markers use this call's monotonic clock. Never log SDP, addresses or credentials.
+    private var timingReceiver: RTCRtpReceiver?
+    private var timingEvents = Set<String>()
+
+    private func mark(_ event: String, serial: UUID? = nil) {
+        guard let call = session, serial == nil || call.serial == serial,
+              timingEvents.insert(event).inserted else { return }
+        let now = ContinuousClock.now
+        func ms(_ start: ContinuousClock.Instant) -> Int64 {
+            let elapsed = start.duration(to: now).components
+            return elapsed.seconds * 1000 + elapsed.attoseconds / 1_000_000_000_000_000
+        }
+        let answer = call.answerActionAt.map { " sinceAnswerMs=\(ms($0))" } ?? ""
+        logActivity("WEBRTC call=\(serialLabel) timing=\(event) elapsedMs=\(ms(call.startedClock))\(answer)")
     }
 
     private var serialLabel: String { session.map { String($0.id.prefix(8)) } ?? "-" }
 
     private func fail(_ error: Error, stage: String, serial: UUID) {
         guard session?.serial == serial else { return }
+        mark("failed-" + stage, serial: serial)
         let failure = error as NSError
         logActivity("WEBRTC call=\(serialLabel) stage=\(stage) error=\(failure.domain):\(failure.code)")
         finish(notify: true, outcome: "failed")
@@ -472,6 +509,7 @@ final class VoiceCall: NSObject, ObservableObject {
         do {
             try await peer.setRemoteDescription(remote)
             try check(serial)
+            mark("remote-sdp", serial: serial)
             drainCandidates(serial: serial)
             if remote.type == .offer {
                 let description = try await peer.answer(for: RTCMediaConstraints(mandatoryConstraints: nil, optionalConstraints: nil))
@@ -487,6 +525,7 @@ final class VoiceCall: NSObject, ObservableObject {
         try check(call.serial)
         try await peer.setLocalDescription(description)
         try check(call.serial)
+        mark("local-sdp", serial: call.serial)
         guard let sdp = peer.localDescription?.sdp else { throw MQTTChatError.unavailable }
         let included = Set(sdp.components(separatedBy: .newlines)
             .filter { $0.hasPrefix("a=candidate:") }.map { String($0.dropFirst(2)) })
@@ -503,6 +542,7 @@ final class VoiceCall: NSObject, ObservableObject {
 
     private func didGather(_ candidate: VoiceSignal.Candidate, peer: RTCPeerConnection) {
         guard self.peer === peer, let call = session, candidate.candidate.utf8.count <= 1024 else { return }
+        mark("local-candidate")
         if call.localDescriptionSent {
             publishCandidate(candidate, call: call)
         } else if call.localCandidates.count < 64, !call.localCandidates.contains(candidate) {
@@ -527,6 +567,7 @@ final class VoiceCall: NSObject, ObservableObject {
         guard let call = session, call.serial == serial, call.seenCandidates.count < 64,
               candidate.candidate.hasPrefix("candidate:"), candidate.candidate.utf8.count <= 1024,
               candidate.sdpMLineIndex == 0, !call.seenCandidates.contains(candidate) else { return }
+        mark("remote-candidate")
         session?.seenCandidates.append(candidate)
         session?.pendingCandidates.append(candidate)
         drainCandidates(serial: serial)
@@ -549,6 +590,7 @@ final class VoiceCall: NSObject, ObservableObject {
         guard let transport else { throw MQTTChatError.unavailable }
         let frame = VoiceSignal(media: action == "invite" ? "audio" : nil, expires: expires, sdp: sdp)
         try await transport.publishCall(to: call.peer, callID: call.id, action: action, payload: JSONEncoder().encode(frame))
+        mark(action + "-out", serial: call.serial)
     }
 
     private func publish(_ action: String, id: String, to recipient: String) {
@@ -594,6 +636,7 @@ final class VoiceCall: NSObject, ObservableObject {
     private func finish(notify: Bool, outcome: String, showFailure: Bool = true, fromProvider: Bool = false,
                         endAction: CXEndCallAction? = nil) {
         guard let call = session else { return }
+        mark("end-" + outcome)
         stopRingback()
         // Keep the process runnable while the final signaling and call log are sent,
         // even after the active audio session is released on the lock screen.
@@ -643,6 +686,8 @@ final class VoiceCall: NSObject, ObservableObject {
         #endif
         // Stop both media directions immediately. Only the local audio route stays alive for the cue.
         audioTrack?.isEnabled = false
+        timingReceiver?.delegate = nil
+        timingReceiver = nil
         peer?.close()
         peer = nil
         audioTrack = nil
@@ -694,6 +739,8 @@ final class VoiceCall: NSObject, ObservableObject {
 
     private func iceChanged(_ state: RTCIceConnectionState, peer: RTCPeerConnection) {
         guard self.peer === peer, let call = session else { return }
+        if state == .checking { mark("ice-checking") }
+        if state == .failed { mark("ice-failed") }
         logActivity("WEBRTC call=\(serialLabel) ice-state=\(state.rawValue)")
         switch state {
         case .connected, .completed:
@@ -701,6 +748,7 @@ final class VoiceCall: NSObject, ObservableObject {
             timeout?.cancel()
             if session?.connectedAt == nil {
                 session?.connectedAt = .now
+                mark("ice-connected")
                 if call.outgoing, let systemID {
                     provider?.reportOutgoingCall(with: systemID, connectedAt: Date())
                 }
@@ -762,6 +810,17 @@ final class VoiceCall: NSObject, ObservableObject {
         guard let historyKey else { return }
         UserDefaults.standard.set(try? JSONEncoder().encode(recentCalls), forKey: historyKey)
         UserDefaults.standard.set(unreadMissedCalls, forKey: historyKey + ".unread")
+    }
+}
+
+extension VoiceCall: RTCRtpReceiverDelegate {
+    nonisolated func rtpReceiver(_ rtpReceiver: RTCRtpReceiver, didReceiveFirstPacketFor mediaType: RTCRtpMediaType) {
+        guard mediaType == .audio else { return }
+        let receiverID = ObjectIdentifier(rtpReceiver)
+        Task { @MainActor [weak self] in
+            guard let self, let receiver = self.timingReceiver, ObjectIdentifier(receiver) == receiverID else { return }
+            self.mark("audio-packet")
+        }
     }
 }
 
@@ -867,6 +926,9 @@ extension VoiceCall: @preconcurrency CXProviderDelegate {
             Task { @MainActor in
                 defer { completion() }
                 guard let self else { return }
+                if adopted, self.session?.id == id {
+                    self.mark(error == nil ? "reported" : "report-failed")
+                }
                 self.logActivity("CALLKIT report id=\(id.prefix(8)) status=\((error as NSError?)?.code ?? 0)")
                 if error != nil {
                     if adopted && self.systemID == uuid { self.finish(notify: true, outcome: "failed") }
@@ -939,6 +1001,9 @@ extension VoiceCall: @preconcurrency CXProviderDelegate {
             return
         }
         pendingAnswer = action
+        session?.answerActionAt = .now
+        mark("answer-action")
+        if awaitingInvite { mark("waiting-invite") }
         if !awaitingInvite { answerSystem(action) }
     }
 
@@ -956,6 +1021,7 @@ extension VoiceCall: @preconcurrency CXProviderDelegate {
         if let start = action as? CXStartCallAction, pendingStart == start.callUUID {
             finish(notify: false, outcome: "failed", fromProvider: true)
         } else if pendingAnswer === action {
+            mark("answer-timeout")
             pendingAnswer = nil
             finish(notify: true, outcome: "failed")
         }
@@ -977,6 +1043,7 @@ extension VoiceCall: @preconcurrency CXProviderDelegate {
     func provider(_ provider: CXProvider, didActivate audioSession: AVAudioSession) {
         systemAudio = true
         logActivity("CALLKIT audio=activated")
+        mark("audio-activated")
         let rtc = RTCAudioSession.sharedInstance()
         rtc.audioSessionDidActivate(audioSession)
         rtc.isAudioEnabled = true
@@ -987,6 +1054,7 @@ extension VoiceCall: @preconcurrency CXProviderDelegate {
         stopRingback()
         systemAudio = false
         completeEndTone(fallback: true)
+        mark("audio-deactivated")
         logActivity("CALLKIT audio=deactivated")
         let rtc = RTCAudioSession.sharedInstance()
         rtc.isAudioEnabled = false
