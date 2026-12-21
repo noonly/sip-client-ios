@@ -89,10 +89,10 @@ final class VoiceCall: NSObject, ObservableObject {
     private var pendingAnswer: CXAnswerCallAction?
     private var awaitingInvite = false
     private var systemAudio = false
-    private var deferredReject: (user: String, peer: String, id: String, until: Date)?
+    private var deferredEnd: (user: String, peer: String, id: String, action: String, until: Date)?
     private var pushUser: String?
-    var needsRejectDelivery: Bool { (deferredReject?.until ?? .distantPast) > .now }
-    var needsCallTransport: Bool { hasSystemCall || needsRejectDelivery }
+    var needsEndDelivery: Bool { (deferredEnd?.until ?? .distantPast) > .now }
+    var needsCallTransport: Bool { session != nil || needsEndDelivery }
     var hasSystemCall: Bool { systemID != nil }
     private var pendingStart: UUID?
     private var ringback: AVAudioPlayer?
@@ -154,15 +154,21 @@ final class VoiceCall: NSObject, ObservableObject {
         self.transport = transport
         self.account = account
         self.credentials = credentials
-        if let reject = deferredReject, reject.user == account.user, reject.until > .now {
-            publish("reject", id: reject.id, to: reject.peer)
+        if let end = deferredEnd, end.user == account.user, end.until > .now {
+            publish(end.action, id: end.id, to: end.peer)
         }
-        deferredReject = nil
+        if session?.connectedAt != nil { logActivity("WEBRTC call=\(serialLabel) signaling=restored") }
+        deferredEnd = nil
         if awaitingInvite && !transport.supportsCalls { failPendingPush() }
     }
 
     func disconnect(notify: Bool) {
-        if notify || !awaitingInvite { finish(notify: notify, outcome: "hangup") }
+        // MQTT carries signaling. An established WebRTC media session can outlive its socket.
+        if !notify, session?.connectedAt != nil {
+            logActivity("WEBRTC call=\(serialLabel) signaling=lost media=retained")
+        } else if notify || !awaitingInvite {
+            finish(notify: notify, outcome: "hangup")
+        }
         transport = nil
         credentials = nil
     }
@@ -176,7 +182,7 @@ final class VoiceCall: NSObject, ObservableObject {
 
     func stop() {
         disconnect(notify: true)
-        deferredReject = nil
+        deferredEnd = nil
         account = nil
         finished = [:]
         reset()
@@ -354,8 +360,21 @@ final class VoiceCall: NSObject, ObservableObject {
         } catch {}
     }
 
-    func audioInterrupted() {
-        if audioActive { finish(notify: true, outcome: "failed") }
+    func audioInterruption(_ type: AVAudioSession.InterruptionType) {
+        guard let call = session else { return }
+        logActivity("WEBRTC call=\(serialLabel) interruption=\(type.rawValue) systemAudio=\(systemAudio)")
+        switch type {
+        case .began:
+            stopRingback()
+            // CallKit owns activation. Do not end the call or steal the audio session.
+            if hasSystemCall && audioActive { RTCAudioSession.sharedInstance().isAudioEnabled = false }
+        case .ended:
+            if hasSystemCall && audioActive && systemAudio {
+                RTCAudioSession.sharedInstance().isAudioEnabled = true
+            }
+            if call.outgoing { startRingbackIfReady() }
+        @unknown default: break
+        }
     }
 
     private func begin(_ call: Session, phase: Phase, seconds: Double) {
@@ -548,8 +567,12 @@ final class VoiceCall: NSObject, ObservableObject {
                 endBackgroundTask()
             }
         }
-        if notify, outcome == "reject", transport == nil, let pushUser {
-            deferredReject = (pushUser, call.peer, call.id, Date.now.addingTimeInterval(8))
+        if notify, transport == nil {
+            if call.accepted, let account {
+                deferredEnd = (account.user, call.peer, call.id, "hangup", Date.now.addingTimeInterval(8))
+            } else if outcome == "reject", let pushUser {
+                deferredEnd = (pushUser, call.peer, call.id, "reject", Date.now.addingTimeInterval(8))
+            }
         }
         pushUser = nil
         let managed = hasSystemCall
@@ -594,7 +617,7 @@ final class VoiceCall: NSObject, ObservableObject {
         speaker = false
         let seconds = call.connectedAt.map { $0.duration(to: .now).components.seconds }
         endedConnectedSeconds = seconds
-        logActivity("WEBRTC call=\(call.id.prefix(8)) ended=\(outcome) duration=\(seconds ?? 0)")
+        logActivity("WEBRTC call=\(call.id.prefix(8)) ended=\(outcome) duration=\(seconds ?? 0) provider=\(fromProvider) notify=\(notify)")
         let missed = !call.outgoing && seconds == nil && ["timeout", "cancel"].contains(outcome)
         let recent = RecentCall(id: call.id, number: call.peer, address: nil, startedAt: call.started,
                                 duration: Int(seconds ?? 0), incoming: !call.outgoing,
@@ -879,6 +902,7 @@ extension VoiceCall: @preconcurrency CXProviderDelegate {
 
     func provider(_ provider: CXProvider, perform action: CXEndCallAction) {
         guard action.callUUID == systemID else { action.fail(); return }
+        logActivity("CALLKIT endAction id=\(serialLabel)")
         endLocal(fromProvider: true)
         action.fulfill()
     }
@@ -892,6 +916,7 @@ extension VoiceCall: @preconcurrency CXProviderDelegate {
 
     func provider(_ provider: CXProvider, didActivate audioSession: AVAudioSession) {
         systemAudio = true
+        logActivity("CALLKIT audio=activated")
         let rtc = RTCAudioSession.sharedInstance()
         rtc.audioSessionDidActivate(audioSession)
         rtc.isAudioEnabled = true
@@ -901,6 +926,7 @@ extension VoiceCall: @preconcurrency CXProviderDelegate {
     func provider(_ provider: CXProvider, didDeactivate audioSession: AVAudioSession) {
         stopRingback()
         systemAudio = false
+        logActivity("CALLKIT audio=deactivated")
         let rtc = RTCAudioSession.sharedInstance()
         rtc.isAudioEnabled = false
         rtc.audioSessionDidDeactivate(audioSession)

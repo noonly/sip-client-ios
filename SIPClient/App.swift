@@ -88,8 +88,9 @@ struct ExtensionApp: App {
                 }) { showingImportedPhotos = false }
             }
             .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)) { note in
-                let type = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
-                if type == AVAudioSession.InterruptionType.began.rawValue { model.voice.audioInterrupted() }
+                guard let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+                      let type = AVAudioSession.InterruptionType(rawValue: raw) else { return }
+                model.voice.audioInterruption(type)
             }
             .onReceive(model.voice.$unreadMissedCalls) { unreadMissedCalls = $0 }
             .task(id: launching ? nil : badge) {
@@ -283,12 +284,12 @@ final class PhoneModel: NSObject, ObservableObject {
         }
         voice.onCallEnded = { [weak self] in
             guard let self else { return }
-            // Keep a cold-launch connection alive long enough to send an early decline.
-            while self.voice.needsRejectDelivery {
+            // Allow a pending decline or hangup to reach the peer after reconnecting.
+            while self.voice.needsEndDelivery {
                 do { try await Task.sleep(for: .milliseconds(100)) } catch { break }
             }
             await self.flushCallLogs()
-            if self.messagesPaused, !self.voice.hasSystemCall, !self.voice.phase.active, self.mqttTask != nil {
+            if self.messagesPaused, !self.voice.needsCallTransport, self.mqttTask != nil {
                 self.stopMQTT()
             }
         }
@@ -568,7 +569,7 @@ final class PhoneModel: NSObject, ObservableObject {
         voice.logActivity("APP active=\(!paused)")
         if paused {
             cancelRedial()
-            if voice.phase == .connected || voice.needsCallTransport {
+            if voice.needsCallTransport {
                 stopComposing()
                 clearTypingIndicator()
                 voice.logActivity("WEBRTC background call retained")
