@@ -437,7 +437,7 @@ enum AttachmentError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .configuration: AppLanguage.text("当前 SIP 账号无法使用附件服务。")
+        case .configuration: AppLanguage.text("当前账号无法使用附件服务。")
         case .recipient: AppLanguage.text("找不到可以接收附件的账号。")
         case .videoSize: AppLanguage.text("视频大小不能超过 500 MB。")
         case .size: AppLanguage.text("附件不能为空，且大小不能超过 10 MB。")

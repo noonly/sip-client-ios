@@ -15,7 +15,8 @@ struct SIPContact: Codable, Identifiable, Hashable {
     var notes = ""
     var avatar: Data?
 
-    var displayName: String { name.isEmpty ? address : name }
+    var accountID: String { ContactAddress(address)?.user ?? "" }
+    var displayName: String { name.isEmpty ? accountID : name }
 
     func displayName(fallback: String) -> String { name.isEmpty ? fallback : name }
 
@@ -137,7 +138,7 @@ struct ContactsPage: View {
                     VStack(alignment: .leading, spacing: 4) {
                         Text(contact.displayName).font(.headline).lineLimit(1)
                         if !contact.name.isEmpty {
-                            Text(contact.address).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+                            Text(contact.accountID).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
                         }
                         if !contact.company.isEmpty {
                             Text(contact.company).font(.caption).foregroundStyle(.secondary).lineLimit(1)
@@ -275,11 +276,11 @@ struct ContactDetails: View {
                         .buttonStyle(.bordered)
                         .disabled(recipient == nil)
                     } footer: {
-                        if recipient == nil { Text(AppLanguage.text("当前 SIP 账号无法呼叫或发送消息到这个地址。")) }
+                        if recipient == nil { Text(AppLanguage.text("当前账号无法与此好友通话或发送消息。")) }
                     }
 
                     Section(AppLanguage.text("详细信息")) {
-                        detail(AppLanguage.text("SIP 地址"), contact.address)
+                        detail(AppLanguage.text("账号 ID"), contact.accountID)
                         detail(AppLanguage.text("公司"), contact.company)
                         detail(AppLanguage.text("职位"), contact.title)
                         detail(AppLanguage.text("邮件"), contact.email)
@@ -323,7 +324,18 @@ struct ContactDetails: View {
 }
 
 struct ContactEditor: View {
-    @State var draft: SIPContact
+    @State private var draft: SIPContact
+    @State private var accountInput: String
+
+    init(draft: SIPContact, existing: Bool, save: @escaping (SIPContact) -> Bool) {
+        _draft = State(initialValue: draft)
+        _accountInput = State(initialValue: draft.accountID)
+        self.existing = existing
+        self.save = save
+    }
+
+    private var accountID: String { accountInput.trimmingCharacters(in: .whitespacesAndNewlines) }
+
     let existing: Bool
     let save: (SIPContact) -> Bool
     @Environment(\.dismiss) private var dismiss
@@ -352,8 +364,7 @@ struct ContactEditor: View {
             }
             Section {
                 TextField(AppLanguage.text("姓名"), text: $draft.name).textContentType(.name)
-                TextField(AppLanguage.text("SIP 地址"), text: $draft.address)
-                    .keyboardType(.URL)
+                TextField(AppLanguage.text("账号 ID"), text: $accountInput)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                 TextField(AppLanguage.text("公司名称"), text: $draft.company).textContentType(.organizationName)
@@ -372,8 +383,8 @@ struct ContactEditor: View {
             } header: {
                 Text(AppLanguage.text("好友资料"))
             } footer: {
-                if !draft.address.isEmpty, ContactAddress(draft.address) == nil {
-                    Text(AppLanguage.text("请输入分机号或 SIP 地址，例如 1001 或 sip:1001@example.com。"))
+                if !accountInput.isEmpty, !SIPAccount.validUser(accountID) {
+                    Text(AppLanguage.text("请输入有效的账号，例如 1001。"))
                 }
             }
             Section(AppLanguage.text("备注")) {
@@ -386,7 +397,7 @@ struct ContactEditor: View {
         .toolbar {
             ToolbarItem(placement: .confirmationAction) {
                 Button(AppLanguage.text("保存")) { saveDraft() }
-                    .disabled(ContactAddress(draft.address) == nil || loadingPhoto)
+                    .disabled(!SIPAccount.validUser(accountID) || loadingPhoto)
             }
         }
         .task(id: selectedPhoto) { if let selectedPhoto { await loadAvatar(selectedPhoto) } }
@@ -404,7 +415,8 @@ struct ContactEditor: View {
 
     private func saveDraft() {
         draft.name = draft.name.trimmingCharacters(in: .whitespacesAndNewlines)
-        draft.address = draft.address.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Keep the original routing scope when only editing a legacy contact’s profile.
+        if accountID != draft.accountID { draft.address = accountID }
         draft.company = draft.company.trimmingCharacters(in: .whitespacesAndNewlines)
         draft.title = draft.title.trimmingCharacters(in: .whitespacesAndNewlines)
         draft.notes = draft.notes.trimmingCharacters(in: .whitespacesAndNewlines)

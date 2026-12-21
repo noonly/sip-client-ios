@@ -55,13 +55,13 @@ enum SIPError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .connection: AppLanguage.text("无法连接 SIP 服务器。")
-        case .timeout: AppLanguage.text("SIP 服务器未及时响应。")
-        case .authentication: AppLanguage.text("无法完成 SIP Digest 认证。")
+        case .connection: AppLanguage.text("无法连接服务器。")
+        case .timeout: AppLanguage.text("服务器未及时响应。")
+        case .authentication: AppLanguage.text("账号验证失败。")
         case .response(let status) where [401, 403, 407].contains(status):
-            AppLanguage.text("SIP 服务器拒绝授权（\(status)）。请确认分机号和 SIP 密码。")
-        case .response(404): AppLanguage.text("SIP 服务器找不到该分机（404）。请确认分机号。")
-        case .response(let status): AppLanguage.text("服务器返回 SIP \(status)。")
+            AppLanguage.text("登录失败（\(status)）。请检查账号和密码。")
+        case .response(404): AppLanguage.text("未找到该账号（404）。请检查账号。")
+        case .response(let status): AppLanguage.text("服务器返回错误 \(status)。")
         case .tooLong: AppLanguage.text("消息过长。请缩短后重试。")
         }
     }

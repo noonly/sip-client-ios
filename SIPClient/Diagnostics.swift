@@ -182,7 +182,7 @@ enum DiagnosticSubmissionError: Error {
 
     var diagnosticCode: String {
         switch self {
-        case .unsupportedAccount: return "SIP_ACCOUNT"
+        case .unsupportedAccount: return "UNSUPPORTED_ACCOUNT"
         case .credentialsRejected: return "AUTH_LOGIN · HTTP 401"
         case .invalidTokenResponse: return "AUTH_RESPONSE"
         case .invalidReportID: return "REPORT_ID"
@@ -534,9 +534,9 @@ struct DiagnosticUploadView: View {
                     }
 
                     if let account = model.account, !AccountSession.supports(account) {
-                        Text(AppLanguage.text("当前 SIP 账号不支持诊断上传。")).foregroundStyle(.secondary)
+                        Text(AppLanguage.text("当前账号不支持诊断上传。")).foregroundStyle(.secondary)
                     } else if model.account == nil {
-                        Text(AppLanguage.text("请先登录 SIP 账号。")).foregroundStyle(.secondary)
+                        Text(AppLanguage.text("请先登录账号。")).foregroundStyle(.secondary)
                     }
                     Button(AppLanguage.text("确认提交")) { Task { await submit() } }
                         .disabled(sending || report.text.isEmpty || model.account.map { !AccountSession.supports($0) } != false)

@@ -170,7 +170,7 @@ private final class MessagePushDelegate: NSObject, UIApplicationDelegate, @preco
 
     func userNotificationCenter(_ center: UNUserNotificationCenter,
                                 willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
-        // Foreground SIP delivery already handles in-app sound and vibration.
+        // Foreground message delivery already handles in-app sound and vibration.
         notification.request.trigger is UNPushNotificationTrigger ? [] : [.banner, .sound]
     }
 
@@ -1636,10 +1636,10 @@ struct Login: View {
                     .padding(.vertical, 12)
                     .listRowBackground(Color.clear)
                 }
-                Section(AppLanguage.text("SIP 账号")) {
+                Section {
                     VStack(alignment: .leading, spacing: 5) {
-                        Text(AppLanguage.text("分机号")).font(.subheadline).foregroundStyle(.secondary)
-                        TextField(AppLanguage.text("分机号"), text: $user)
+                        Text(AppLanguage.text("账号 ID")).font(.subheadline).foregroundStyle(.secondary)
+                        TextField(AppLanguage.text("账号 ID"), text: $user)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
                     }
@@ -1702,7 +1702,7 @@ struct Login: View {
                 Button(AppLanguage.text("仅本次登录")) { signIn(mode: .once) }
                 Button(AppLanguage.text("取消"), role: .cancel) {}
             }
-            .sipError(model)
+            .appError(model)
         }
     }
 
@@ -1721,16 +1721,14 @@ struct Login: View {
 
 private struct ServerConfigurationView: View {
     @Environment(\.dismiss) private var dismiss
-    @State private var host: String
-    @State private var port: String
+    private let configuration: ServerConfiguration
     @State private var images: String
     @State private var attachments: String
     @State private var logs: String
     let onSave: (ServerConfiguration) -> Void
 
     init(configuration: ServerConfiguration, onSave: @escaping (ServerConfiguration) -> Void) {
-        _host = State(initialValue: configuration.sipHost)
-        _port = State(initialValue: String(configuration.sipPort))
+        self.configuration = configuration
         _images = State(initialValue: configuration.imageURL.absoluteString)
         _attachments = State(initialValue: configuration.attachmentURL.absoluteString)
         _logs = State(initialValue: configuration.logsURL.absoluteString)
@@ -1738,22 +1736,16 @@ private struct ServerConfigurationView: View {
     }
 
     private var validated: ServerConfiguration? {
-        let host = host.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard ServerConfiguration.validSIPHost(host), let port = UInt16(port), port > 0,
-              let imageURL = ServerConfiguration.httpsURL(images),
+        guard let imageURL = ServerConfiguration.httpsURL(images),
               let attachmentURL = ServerConfiguration.httpsURL(attachments),
               let logsURL = ServerConfiguration.httpsURL(logs, logs: true) else { return nil }
-        return ServerConfiguration(sipHost: host, sipPort: port, imageURL: imageURL,
+        return ServerConfiguration(sipHost: configuration.sipHost, sipPort: configuration.sipPort, imageURL: imageURL,
                                    attachmentURL: attachmentURL, logsURL: logsURL)
     }
 
     var body: some View {
         NavigationStack {
             Form {
-                Section(AppLanguage.text("SIP 服务器")) {
-                    field("域名", text: $host)
-                    field("UDP 端口", text: $port, keyboard: .numberPad)
-                }
                 Section {
                     field("图片服务器地址", text: $images)
                     field("附件服务器地址", text: $attachments)
@@ -1778,11 +1770,11 @@ private struct ServerConfigurationView: View {
         }
     }
 
-    private func field(_ title: String.LocalizationValue, text: Binding<String>, keyboard: UIKeyboardType = .URL) -> some View {
+    private func field(_ title: String.LocalizationValue, text: Binding<String>) -> some View {
         VStack(alignment: .leading, spacing: 5) {
             Text(AppLanguage.text(title)).font(.subheadline).foregroundStyle(.secondary)
             TextField(AppLanguage.text(title), text: text)
-                .keyboardType(keyboard)
+                .keyboardType(.URL)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
         }
@@ -1898,7 +1890,7 @@ private struct Dashboard: View {
                     }
                     Button(AppLanguage.text("取消"), role: .cancel) {}
                 } message: { _ in
-                    Text(AppLanguage.text("将删除当前 SIP 账号在这台设备上的对应记录，删除后无法恢复。"))
+                    Text(AppLanguage.text("将删除当前账号在这台设备上的对应记录，删除后无法恢复。"))
                 }
                 .overlay {
                     if recentConversations.isEmpty {
@@ -1924,7 +1916,7 @@ private struct Dashboard: View {
                 .sheet(isPresented: $composing) {
                     NavigationStack {
                         Form {
-                            TextField(AppLanguage.text("好友分机号"), text: $recipient)
+                            TextField(AppLanguage.text("好友账号"), text: $recipient)
                                 .textInputAutocapitalization(.never)
                                 .autocorrectionDisabled()
                                 .onSubmit { createConversation() }
@@ -1950,12 +1942,8 @@ private struct Dashboard: View {
 
             NavigationStack {
                 Form {
-                    if let account = model.rememberedLogin ?? model.account.map({
-                        RememberedSIPLogin(host: $0.host, port: $0.port, user: $0.user)
-                    }) {
-                        LabeledContent(AppLanguage.text("分机"), value: account.user)
-                        LabeledContent(AppLanguage.text("服务器"), value: account.host)
-                        LabeledContent(AppLanguage.text("传输"), value: "UDP \(account.port)")
+                    if let user = model.account?.user ?? model.rememberedLogin?.user {
+                        LabeledContent(AppLanguage.text("当前账号"), value: user)
                     }
                     if model.account == nil {
                         if model.connecting {
@@ -2006,7 +1994,7 @@ private struct Dashboard: View {
                 .alert(item: $historyToDelete) { deletion in
                     Alert(
                         title: Text(deletion.title),
-                        message: Text(AppLanguage.text("将删除当前 SIP 账号在这台设备上的对应记录，删除后无法恢复。")),
+                        message: Text(AppLanguage.text("将删除当前账号在这台设备上的对应记录，删除后无法恢复。")),
                         primaryButton: .destructive(Text(AppLanguage.text("清空"))) {
                             switch deletion {
                             case .chats: model.clearChatHistory()
@@ -2026,7 +2014,7 @@ private struct Dashboard: View {
             openConversation(destination.sender)
             model.messagePushDestination = nil
         }
-        .sipError(model)
+        .appError(model)
     }
 
     private var recentConversations: [OutgoingMessage] {
@@ -2070,10 +2058,7 @@ private struct SavedAccountsPage: View {
             ForEach(accounts, id: \.historyKey) { account in
                 let current = model.storageAccountKey == account.historyKey
                 HStack(spacing: 12) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(account.user).font(.headline)
-                        Text("\(account.host):\(account.port)").font(.caption).foregroundStyle(.secondary)
-                    }
+                    Text(account.user).font(.headline)
                     Spacer()
                     if current {
                         Text(AppLanguage.text("当前账号")).font(.caption).foregroundStyle(.secondary)
@@ -2107,7 +2092,7 @@ private struct SavedAccountsPage: View {
             }
             Button(AppLanguage.text("取消"), role: .cancel) {}
         } message: { account in
-            Text("\(account.historyKey)\n" + AppLanguage.text("将清空此账号的本机聊天、联系人、通话、附件、日志和已保存的密码。此操作无法恢复。"))
+            Text("\(account.user)\n" + AppLanguage.text("将清空此账号的本机聊天、联系人、通话、附件、日志和已保存的密码。此操作无法恢复。"))
         }
     }
 
@@ -2541,12 +2526,6 @@ private struct CallDetails: View {
                     if let contact, !contact.name.isEmpty, contact.name != number {
                         Text(number).font(.subheadline).foregroundStyle(.secondary)
                     }
-                    if let address = calls.first?.address {
-                        Text(address)
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                            .textSelection(.enabled)
-                    }
                 }
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 12)
@@ -2635,13 +2614,13 @@ private struct DialPad: View {
 
     private var keypad: some View {
         VStack(spacing: 20) {
-            Text(number.isEmpty ? AppLanguage.text("输入分机号") : number)
+            Text(number.isEmpty ? AppLanguage.text("输入账号") : number)
                 .font(number.isEmpty ? .title2 : .system(size: 40, weight: .medium, design: .monospaced))
                 .foregroundStyle(number.isEmpty ? .secondary : .primary)
                 .lineLimit(1)
                 .minimumScaleFactor(0.5)
                 .frame(maxWidth: .infinity, minHeight: 52)
-                .accessibilityLabel(AppLanguage.text("分机号"))
+                .accessibilityLabel(AppLanguage.text("账号 ID"))
                 .accessibilityValue(number.isEmpty ? AppLanguage.text("未输入") : number)
 
             LazyVGrid(columns: columns, spacing: 12) {
@@ -3502,9 +3481,8 @@ struct Conversation: View {
             ConversationSettingsPage(model: model, recipient: recipient)
         }
         .navigationDestination(isPresented: $showingContactEditor) {
-            if let account = model.account {
-                let port = account.port == 5060 ? "" : ":\(account.port)"
-                ContactEditor(draft: contact ?? SIPContact(address: "sip:\(recipient)@\(account.host)\(port)"),
+            if model.account != nil {
+                ContactEditor(draft: contact ?? SIPContact(address: recipient),
                               existing: contact != nil) { updated in
                     guard let data = SIPContact.saving(updated, in: model.contactsData) else { return false }
                     return model.saveContacts(data)
@@ -3865,12 +3843,9 @@ private struct ConversationSettingsPage: View {
                             if let data = SIPContact.deleting(contact.id, in: model.contactsData) { _ = model.saveContacts(data) }
                         }
                     }
-                } else if let account = model.account {
+                } else if model.account != nil {
                     Button {
-                        var draft = SIPContact()
-                        let port = account.port == 5060 ? "" : ":\(account.port)"
-                        draft.address = "sip:\(recipient)@\(account.host)\(port)"
-                        editing = draft
+                        editing = SIPContact(address: recipient)
                     } label: {
                         Label(AppLanguage.text("添加好友"), systemImage: "person.badge.plus")
                     }
@@ -5722,7 +5697,7 @@ private struct ChatPhotoForwardSheet: View {
             Form {
                 Section {
                     HStack {
-                        TextField(AppLanguage.text("分机"), text: $recipient)
+                        TextField(AppLanguage.text("账号 ID"), text: $recipient)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
                             .disabled(selectionLocked)
@@ -6362,8 +6337,8 @@ private struct VoiceMessageLabel: View {
 }
 
 private extension View {
-    func sipError(_ model: PhoneModel) -> some View {
-        alert("SIP", isPresented: Binding(get: { model.error != nil }, set: { if !$0 { model.error = nil } })) {
+    func appError(_ model: PhoneModel) -> some View {
+        alert(AppLanguage.text("CFBundleDisplayName", table: "InfoPlist"), isPresented: Binding(get: { model.error != nil }, set: { if !$0 { model.error = nil } })) {
             Button(AppLanguage.text("好"), role: .cancel) { model.error = nil }
         } message: {
             Text(model.error ?? "")

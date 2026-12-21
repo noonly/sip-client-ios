@@ -334,7 +334,7 @@
 			buildSettings = {
 				SDKROOT = iphoneos;
 				CURRENT_PROJECT_VERSION = 1;
-				MARKETING_VERSION = 1.1.140;
+				MARKETING_VERSION = 1.1.141;
 			};
 			name = Debug;
 		};
@@ -343,7 +343,7 @@
 			buildSettings = {
 				SDKROOT = iphoneos;
 				CURRENT_PROJECT_VERSION = 1;
-				MARKETING_VERSION = 1.1.140;
+				MARKETING_VERSION = 1.1.141;
 			};
 			name = Release;
 		};
@@ -356,7 +356,7 @@
 				INFOPLIST_FILE = SIPClient/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = "鳄鱼通话";
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.social-networking";
-				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "连接局域网内的 SIP 服务器和语音通话设备。";
+				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "连接局域网内的服务器和语音通话设备。";
 				INFOPLIST_KEY_NSMicrophoneUsageDescription = "用于语音通话和录制语音消息。";
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				LD_RUNPATH_SEARCH_PATHS = (
@@ -387,7 +387,7 @@
 				INFOPLIST_FILE = SIPClient/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = "鳄鱼通话";
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.social-networking";
-				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "连接局域网内的 SIP 服务器和语音通话设备。";
+				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "连接局域网内的服务器和语音通话设备。";
 				INFOPLIST_KEY_NSMicrophoneUsageDescription = "用于语音通话和录制语音消息。";
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				LD_RUNPATH_SEARCH_PATHS = (
