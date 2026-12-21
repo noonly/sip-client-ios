@@ -263,7 +263,6 @@ final class PhoneModel: NSObject, ObservableObject {
     }
     let voice = VoiceCall()
     private var receiptTask: Task<Void, Never>?
-    private var callLogTask: Task<Void, Never>?
     private var visibleConversation: String?
     @Published private(set) var typingPeer: String?
     private var typingExpiry: Task<Void, Never>?
@@ -288,7 +287,6 @@ final class PhoneModel: NSObject, ObservableObject {
             while self.voice.needsEndDelivery {
                 do { try await Task.sleep(for: .milliseconds(100)) } catch { break }
             }
-            await self.flushCallLogs()
             if self.messagesPaused, !self.voice.needsCallTransport, self.mqttTask != nil {
                 self.stopMQTT()
             }
@@ -346,7 +344,11 @@ final class PhoneModel: NSObject, ObservableObject {
             var stored = try store.load(account: key, migrating: [])
             var changed: [OutgoingMessage] = []
             for index in stored.indices {
-                if !sendingMessageIDs.contains(stored[index].id), stored[index].status == OutgoingMessage.sendingLocally {
+                if stored[index].callLog != nil, stored[index].status == 0 {
+                    // Retire unsent call logs from previous releases without publishing them.
+                    stored[index].status = 200
+                    changed.append(stored[index])
+                } else if !sendingMessageIDs.contains(stored[index].id), stored[index].status == OutgoingMessage.sendingLocally {
                     stored[index].status = OutgoingMessage.sendFailed
                     changed.append(stored[index])
                 } else if stored[index].mqtt == true, stored[index].callLog == nil,
@@ -702,11 +704,8 @@ final class PhoneModel: NSObject, ObservableObject {
             return true
         }
         let payload = try? JSONDecoder().decode(MQTTMessage.self, from: data)
-        if payload?.type == .call { return true }
-        if payload?.type == .callLog {
-            guard let record = payload?.callRecord(messageID: event.id) else { return true }
-            return receiveCallRecord(record, event: event, account: account, sentAt: sentAt)
-        }
+        // Consume legacy call events without overwriting this device's call result.
+        if payload?.type == .call || payload?.type == .callLog { return true }
         let content: (text: String, attachment: ChatAttachment?)
         if let payload {
             guard let decoded = payload.chatContent() else { return true }
@@ -754,55 +753,12 @@ final class PhoneModel: NSObject, ObservableObject {
     }
 
     private func saveCallRecord(_ recent: RecentCall, record: MQTTCallRecord) {
-        guard let account, let id = UUID(uuidString: record.callId),
+        // A PushKit call can end before login finishes. Use the same account as local history.
+        guard let key = storageAccountKey, persistedHistoryKey == key,
               !history.contains(where: { $0.recipient == recent.number && $0.callLog?.callId == record.callId }) else { return }
-        // The caller owns the durable MQTT call record. A callee also records the
-        // call locally immediately and merges the caller's record on delivery.
-        let message = OutgoingMessage(id: recent.incoming ? UUID() : id, recipient: recent.number,
-                                      text: "", sentAt: .now, status: recent.incoming ? 200 : 0,
-                                      incoming: recent.incoming, cpimID: record.callId, mqtt: true, callLog: record)
-        save(message, for: account)
-    }
-
-    private func receiveCallRecord(_ record: MQTTCallRecord, event: MQTTChat.Event,
-                                   account: SIPAccount, sentAt: Date) -> Bool {
-        let previous = history.first { $0.incoming == true && $0.recipient == event.sender && $0.callLog?.callId == record.callId }
-        if let previous, previous.remoteID == event.id {
-            if persistedHistory[previous.id] != previous { persist(for: account) }
-            return persistedHistory[previous.id] == previous
-        }
-        let message = OutgoingMessage(id: previous?.id ?? UUID(), recipient: event.sender, text: "",
-                                      sentAt: sentAt, status: 200, incoming: true, remoteID: event.id,
-                                      cpimID: record.callId, mqtt: true,
-                                      brokerTimeMilliseconds: event.brokerTimeMilliseconds, callLog: record)
-        save(message, for: account)
-        return persistedHistory[message.id] == message
-    }
-
-    private func flushCallLogs() async {
-        if let callLogTask { await callLogTask.value; return }
-        guard let mqtt, let account else { return }
-        let generation = mqttGeneration
-        let task = Task { [weak self] in
-            while !Task.isCancelled, let self, self.mqttGeneration == generation, self.mqtt === mqtt,
-                  let pending = self.history.last(where: { $0.callLog != nil && $0.incoming != true && $0.status == 0 }),
-                  let record = pending.callLog {
-                do {
-                    try await mqtt.publishMessage(to: pending.recipient, id: pending.id, message: .callRecord(record))
-                    guard !Task.isCancelled, self.mqttGeneration == generation, self.mqtt === mqtt else { return }
-                    guard let index = self.history.firstIndex(where: { $0.id == pending.id }) else { continue }
-                    self.history[index].status = 202
-                    self.persist(for: account)
-                    guard self.persistedHistory[pending.id] == self.history[index] else {
-                        self.history[index].status = 0
-                        return
-                    }
-                } catch { return }
-            }
-        }
-        callLogTask = task
-        await task.value
-        if mqttGeneration == generation, self.mqtt === mqtt { callLogTask = nil }
+        let message = OutgoingMessage(recipient: recent.number, text: "", sentAt: .now, status: 200,
+                                      incoming: recent.incoming, callLog: record)
+        save(message, key: key)
     }
 
     func prepareIncomingPhoto(_ message: OutgoingMessage) {
@@ -1048,7 +1004,6 @@ final class PhoneModel: NSObject, ObservableObject {
                     earlySignals.removeAll()
                     self.resumeRedial()
                     self.flushReceipts()
-                    await self.flushCallLogs()
                     delay = 1
                     await transport.waitUntilClosed()
                 } catch {
@@ -1062,8 +1017,6 @@ final class PhoneModel: NSObject, ObservableObject {
                     return
                 }
                 self.mqtt = nil
-                self.callLogTask?.cancel()
-                self.callLogTask = nil
                 self.resetComposing()
                 self.clearTypingIndicator()
                 self.receiptTask?.cancel()
@@ -1077,8 +1030,6 @@ final class PhoneModel: NSObject, ObservableObject {
     private func stopMQTT() {
         voice.disconnect(notify: true)
         mqttGeneration = UUID()
-        callLogTask?.cancel()
-        callLogTask = nil
         mqttTask?.cancel()
         mqttTask = nil
         if let composingFor { mqtt?.publishTyping(to: composingFor, active: false, closing: true) }

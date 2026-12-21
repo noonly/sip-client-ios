@@ -23,7 +23,7 @@ App 内发送、转发和 iOS 系统分享统一使用 `chat/<接收者>/<发送
 - `text` / `link` 使用 `content`。`reply_to` 可选，为原消息小写 UUID。引用只在同一会话内关联原消息，支持已有本地缩略图和定位原文。
 - `image` / `video` / `voice` / `file` 使用 `attachment: {"id":"R2 对象 ID","name":"文件名","duration":12.5}`，图片附件可包含实际显示方向的像素 `width`、`height`，接收方据此提前预留显示空间。`duration` 可选，`content` 和 `reply_to` 同样可选。文件 ID 为 48 位十六进制字符；客户端下载地址根据自己的附件服务器配置生成。
 - 从 1.1.124 起，实时信令使用 `call/<接收方>/<发送方>/<callId>/<action>`，订阅 `call/<本人>/+/+/+`，QoS 0、retain=false。同一通电话的双向信令使用同一个小写 UUID。邀请携带 `media` 和 Unix 秒数 `expires`，offer 和 answer 携带 `sdp`，candidate 携带 `candidate` 对象，其他控制动作发送 `{}`。
-- `call_log` 为主叫发出的持久通话记录，Topic 的消息 UUID 等于 `callId`，例如 `{"type":"call_log","callId":"550e8400-e29b-41d4-a716-446655440000","result":"connected","duration":42}`。结果为 `connected`、`timeout`、`cancel`、`reject`、`busy` 或 `failed`；`duration` 是接通秒数，未接通为 0。双方立即记录本地通话，收到主叫记录后按 callId 合并，主叫未成功提交则在下次连接重试。
+- 从 1.1.143 起，双方根据本机通话信令和 WebRTC 接通时间各自保存通话记录，按会话和通话 UUID 去重。聊天窗口和电话列表仍显示本地记录，不再发布或补发 `call_log`。保留已有历史，忽略旧版客户端或离线补拉发来的通话记录。未收到来电信令或推送的设备无法据此补齐历史，双方的本地计时可能略有差异。
 - 投递及已读回执继续使用独立 `ack/<接收者>/<发送者>/<原消息UUID>` Topic，正文为 `delivered` 或 `read`。输入状态继续使用独立 `typing` Topic，正文为 `1` 或 `0`。通话记录本身不增加聊天未读数，也不发送消息已读回执。
 
 五层信令需要同时更新 Broker、voip.conf 及通话双方客户端。未获通话订阅权限时聊天仍可使用。邀请可在过期前补发，不依赖聊天历史同步完成。以下 SIP 部署说明保留供旧分支参考。

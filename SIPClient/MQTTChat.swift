@@ -109,10 +109,6 @@ struct MQTTMessage: Codable {
                                      height: attachment.isImage && attachment.pixelSize != nil ? attachment.height : nil))
     }
 
-    static func callRecord(_ record: MQTTCallRecord) -> Self {
-        Self(type: .callLog, callId: record.callId, result: record.result.rawValue, duration: record.duration)
-    }
-
     var referencedMessageID: String? { replyTo.flatMap(Self.reference) }
 
     func chatContent() -> (text: String, attachment: ChatAttachment?)? {
@@ -318,6 +314,7 @@ final class MQTTChat {
     }
 
     func publishMessage(to recipient: String, id: UUID, message: MQTTMessage) async throws {
+        guard message.type != .callLog else { throw MQTTChatError.invalidMessage }
         let body = String(decoding: try JSONEncoder().encode(message), as: UTF8.self)
         try await publish("chat", to: recipient, id: id, body: body)
     }
