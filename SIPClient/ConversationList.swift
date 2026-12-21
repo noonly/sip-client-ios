@@ -1,6 +1,47 @@
 import SwiftUI
 import UIKit
 
+// History is already in display order (newest first). Use the same snapshot for
+// both the visible window and its continuation, even while SQLite is being updated.
+struct ConversationHistoryPage {
+    struct Boundary: Equatable {
+        let id: UUID
+        let count: Int
+    }
+
+    static let size = 30
+    let messages: [OutgoingMessage]
+    let boundary: Boundary?
+    let next: Boundary?
+
+    init(history: [OutgoingMessage], recipient: String, through anchor: Boundary?) {
+        var rows: [OutgoingMessage] = []
+        var end = anchor == nil ? Self.size : Int.max
+        var continuation: Boundary?
+        for message in history where message.recipient == recipient {
+            if rows.count < end {
+                rows.append(message)
+                if message.id == anchor?.id { end = max(Self.size, rows.count) }
+            } else {
+                let count = (continuation?.count ?? rows.count) + 1
+                continuation = Boundary(id: message.id, count: count)
+                if count == end + Self.size { break }
+            }
+        }
+        // If a deletion removed the anchor, retain the previous depth instead
+        // of exposing the whole history or starting over at the latest message.
+        if end == Int.max, let anchor {
+            let keep = min(rows.count, max(Self.size, anchor.count))
+            let limit = min(rows.count, keep + Self.size)
+            if limit > keep { continuation = Boundary(id: rows[limit - 1].id, count: limit) }
+            rows.removeLast(rows.count - keep)
+        }
+        boundary = rows.last.map { Boundary(id: $0.id, count: rows.count) }
+        next = continuation
+        messages = rows.reversed()
+    }
+}
+
 struct ConversationRow: Equatable, Identifiable {
     let message: OutgoingMessage
     let quoteSource: OutgoingMessage?
@@ -132,6 +173,8 @@ final class ConversationListController: UIViewController, UICollectionViewDataSo
     private var prefetchTask: Task<Void, Never>?
     private var prefetchIDs: [UUID] = []
     private var wantsOlderPage = false
+    private var earlierRequestScheduled = false
+    private var measurementScheduled = false
     private let olderIndicator = UIActivityIndicatorView(style: .medium)
     private let olderLabel = UILabel()
     private lazy var olderStatus: UIStackView = {
@@ -221,6 +264,8 @@ final class ConversationListController: UIViewController, UICollectionViewDataSo
         self.makeRow = makeRow
         let environment = SizingEnvironment(locale: locale, typeSize: typeSize, direction: direction)
         if sizingEnvironment != environment {
+            prefetchTask?.cancel()
+            prefetchIDs = []
             sizingEnvironment = environment
             measuredWidth = 0
         }
@@ -400,10 +445,21 @@ final class ConversationListController: UIViewController, UICollectionViewDataSo
     }
 
     private func premeasureOlderPage() {
-        guard !updating, measuredWidth > 0, let first = displayed.first,
-              let index = source.firstIndex(where: { $0.id == first.id }) else { return }
-        if hasEarlierMessages, index <= 8 {
-            DispatchQueue.main.async { [weak self] in self?.loadEarlier?() }
+        guard !updating else { return }
+        guard measuredWidth > 0, let first = displayed.first,
+              let index = source.firstIndex(where: { $0.id == first.id }) else {
+            showOlderStatus(false)
+            return
+        }
+        if hasEarlierMessages, index <= Self.insertionSize, !earlierRequestScheduled {
+            earlierRequestScheduled = true
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.earlierRequestScheduled = false
+                guard self.hasEarlierMessages, let first = self.displayed.first,
+                      self.source.prefix(Self.insertionSize + 1).contains(where: { $0.id == first.id }) else { return }
+                self.loadEarlier?()
+            }
         }
         guard index > 0 else {
             showOlderStatus(wantsOlderPage && hasEarlierMessages && isNearOlderPage)
@@ -516,7 +572,14 @@ final class ConversationListController: UIViewController, UICollectionViewDataSo
         let hasOlderRows = !displayed.isEmpty && (displayed.count < source.count || hasEarlierMessages)
         wantsOlderPage = hasOlderRows && isNearOlderPage
         showOlderStatus(wantsOlderPage)
-        if wantsOlderPage { DispatchQueue.main.async { [weak self] in self?.premeasureOlderPage() } }
+        if wantsOlderPage, !measurementScheduled {
+            measurementScheduled = true
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.measurementScheduled = false
+                self.premeasureOlderPage()
+            }
+        }
     }
 
     func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
