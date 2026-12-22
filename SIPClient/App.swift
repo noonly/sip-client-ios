@@ -2864,11 +2864,15 @@ private struct CallBar: View {
             HStack(spacing: 6) {
                 Image(systemName: voice.muted ? "mic.slash.fill" : "phone.fill")
                 if voice.phase == .connected {
-                    TimelineView(.periodic(from: .now, by: 1)) { _ in
-                        let seconds = voice.connectedSeconds
-                        Text(Duration.seconds(seconds), format: .time(pattern: seconds >= 3600 ? .hourMinuteSecond : .minuteSecond(padMinuteToLength: 2)))
-                            .monospacedDigit()
+                    VStack(spacing: 0) {
+                        Text(voice.phase.label)
+                        TimelineView(.periodic(from: .now, by: 1)) { _ in
+                            let seconds = voice.connectedSeconds
+                            Text(Duration.seconds(seconds), format: .time(pattern: seconds >= 3600 ? .hourMinuteSecond : .minuteSecond(padMinuteToLength: 2)))
+                                .monospacedDigit()
+                        }
                     }
+                    .font(.caption.bold())
                 } else {
                     Text(voice.phase.label)
                 }

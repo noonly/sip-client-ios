@@ -64,11 +64,11 @@ private struct SelectedRoute: Sendable {
 @MainActor
 final class VoiceCall: NSObject, ObservableObject {
     enum Phase: Equatable {
-        case idle, incoming, connecting, ringing, connected, ending, ended, failed
+        case idle, incoming, dialing, connecting, ringing, connected, ending, ended, failed, connectionFailed
 
         var active: Bool {
             switch self {
-            case .incoming, .connecting, .ringing, .connected, .ending: true
+            case .incoming, .dialing, .connecting, .ringing, .connected, .ending: true
             default: false
             }
         }
@@ -77,7 +77,9 @@ final class VoiceCall: NSObject, ObservableObject {
             switch self {
             case .idle: ""
             case .incoming: AppLanguage.text("来电")
-            case .connecting: AppLanguage.text("正在连接…")
+            case .dialing: AppLanguage.text("正在连接…")
+            case .connecting: AppLanguage.text("连接中")
+            case .connectionFailed: AppLanguage.text("连接失败")
             case .ringing: AppLanguage.text("对方振铃中…")
             case .connected: AppLanguage.text("通话中")
             case .ending: AppLanguage.text("正在挂断…")
@@ -101,7 +103,6 @@ final class VoiceCall: NSObject, ObservableObject {
         var stage = Stage.ringing
         var accepted = false
         var connectedAt: ContinuousClock.Instant?
-        var answeredAt: ContinuousClock.Instant?
         var answerActionAt: ContinuousClock.Instant?
         var pendingCandidates: [VoiceSignal.Candidate] = []
         var seenCandidates: [VoiceSignal.Candidate] = []
@@ -266,7 +267,9 @@ final class VoiceCall: NSObject, ObservableObject {
             if replay, let call = session {
                 mark("invite-in")
                 awaitingInvite = false
-                setTimeout(min(25, Double(expires) - now.timeIntervalSince1970), serial: call.serial)
+                if call.answerActionAt == nil {
+                    setTimeout(min(25, Double(expires) - now.timeIntervalSince1970), serial: call.serial)
+                }
                 publish("ringing", id: callID, to: event.sender)
                 logActivity("PUSH voip confirmed id=\(callID.prefix(8))")
                 if let action = pendingAnswer { answerSystem(action) }
@@ -315,8 +318,7 @@ final class VoiceCall: NSObject, ObservableObject {
             stopRingback()
             session?.accepted = true
             session?.stage = .awaitingAnswer
-            phase = .connecting
-            setTimeout(35, serial: call.serial)
+            startConnecting()
             negotiation = Task { await self.makeOffer(serial: call.serial) }
         case "offer" where !call.outgoing && call.stage == .awaitingOffer:
             mark("offer-in")
@@ -343,13 +345,13 @@ final class VoiceCall: NSObject, ObservableObject {
         let uuid = UUID()
         let call = Session(id: uuid.uuidString.lowercased(), peer: number, outgoing: true)
         #if targetEnvironment(simulator)
-        begin(call, phase: .connecting, seconds: 25)
+        begin(call, phase: .dialing, seconds: 25)
         sendInvite(call)
         #else
         configureProvider()
         systemID = uuid
         pendingStart = uuid
-        begin(call, phase: .connecting, seconds: 25)
+        begin(call, phase: .dialing, seconds: 25)
         let action = CXStartCallAction(call: uuid, handle: CXHandle(type: .generic, value: number))
         action.isVideo = false
         request(action)
@@ -371,19 +373,13 @@ final class VoiceCall: NSObject, ObservableObject {
         ring = nil
         #endif
         session?.stage = .preparing
-        session?.answeredAt = .now
-        if session?.answerActionAt == nil {
-            session?.answerActionAt = .now
-            mark("answer-action")
-        }
+        startConnecting()
         mark("accept-start")
-        phase = .connecting
         do {
             try await preparePeer(serial: call.serial)
             try check(call.serial)
             session?.stage = .awaitingOffer
             session?.accepted = true
-            setTimeout(35, serial: call.serial)
             try await send("accept", call: call)
         } catch {
             fail(error, stage: "accept", serial: call.serial)
@@ -499,11 +495,31 @@ final class VoiceCall: NSObject, ObservableObject {
         guard session?.serial == serial, !Task.isCancelled else { throw CancellationError() }
     }
 
+    // One deadline covers PushKit replay, TURN, SDP and ICE. Replaying an
+    // invite or entering acceptInvite after CallKit must not restart the clock.
+    private func startConnecting() {
+        guard let call = session, call.answerActionAt == nil else { return }
+        let started = ContinuousClock.now
+        session?.answerActionAt = started
+        if !call.outgoing { mark("answer-action") }
+        phase = .connecting
+        logActivity("WEBRTC call=\(serialLabel) ui-state=connecting")
+        timeout?.cancel()
+        timeout = Task { [weak self] in
+            do { try await Task.sleep(until: started.advanced(by: .seconds(10)), clock: .continuous) }
+            catch { return }
+            guard !Task.isCancelled, let self, self.session?.serial == call.serial,
+                  self.session?.connectedAt == nil else { return }
+            self.mark("answer-timeout")
+            self.finish(notify: true, outcome: "failed")
+        }
+    }
+
     private func setTimeout(_ seconds: Double, serial: UUID) {
         timeout?.cancel()
         timeout = Task { [weak self] in
             do { try await Task.sleep(for: .seconds(seconds)) } catch { return }
-            guard let self, self.session?.serial == serial else { return }
+            guard !Task.isCancelled, let self, self.session?.serial == serial, self.session?.answerActionAt == nil else { return }
             self.finish(notify: true, outcome: "timeout")
         }
     }
@@ -784,7 +800,7 @@ final class VoiceCall: NSObject, ObservableObject {
         if notify, transport == nil {
             if call.accepted, let account {
                 deferredEnd = (account.user, call.peer, call.id, "hangup", Date.now.addingTimeInterval(8))
-            } else if outcome == "reject", let pushUser {
+            } else if outcome == "reject" || call.answerActionAt != nil, let pushUser {
                 deferredEnd = (pushUser, call.peer, call.id, "reject", Date.now.addingTimeInterval(8))
             }
         }
@@ -864,7 +880,7 @@ final class VoiceCall: NSObject, ObservableObject {
             onUnansweredIncoming?(call.peer, outcome == "reject", call.startedClock.duration(to: .now))
         }
         if showFailure && ["failed", "busy", "reject"].contains(outcome) {
-            phase = .failed
+            phase = call.answerActionAt != nil && call.connectedAt == nil ? .connectionFailed : .failed
         } else {
             phase = .idle
         }
@@ -872,6 +888,23 @@ final class VoiceCall: NSObject, ObservableObject {
             await self.onCallEnded?()
             endBackgroundTask()
         }
+    }
+
+    private func mediaConnected() {
+        guard let call = session, call.connectedAt == nil, let started = call.answerActionAt else { return }
+        let now = ContinuousClock.now
+        timeout?.cancel()
+        recovery?.cancel()
+        session?.connectedAt = now
+        session?.stage = .connected
+        phase = .connected
+        logActivity("WEBRTC call=\(serialLabel) ui-state=connected")
+        if call.outgoing, let systemID {
+            provider?.reportOutgoingCall(with: systemID, connectedAt: Date())
+        }
+        let elapsed = started.duration(to: now).components
+        let milliseconds = elapsed.seconds * 1_000 + elapsed.attoseconds / 1_000_000_000_000_000
+        logActivity("WEBRTC call=\(serialLabel) connected answerToConnectMs=\(milliseconds)")
     }
 
     private func iceChanged(_ state: RTCIceConnectionState, peer: RTCPeerConnection) {
@@ -883,20 +916,8 @@ final class VoiceCall: NSObject, ObservableObject {
         case .connected, .completed:
             sampleRoute(peer)
             recovery?.cancel()
-            timeout?.cancel()
-            if session?.connectedAt == nil {
-                session?.connectedAt = .now
-                mark("ice-connected")
-                if call.outgoing, let systemID {
-                    provider?.reportOutgoingCall(with: systemID, connectedAt: Date())
-                }
-                let elapsed = call.answeredAt.map { $0.duration(to: .now).components }
-                let milliseconds = elapsed.map { $0.seconds * 1_000 + $0.attoseconds / 1_000_000_000_000_000 }
-                let timing = milliseconds.map { " answerToConnectMs=\($0)" } ?? ""
-                logActivity("WEBRTC call=\(call.id.prefix(8)) connected\(timing)")
-            }
-            session?.stage = .connected
-            phase = .connected
+            mark("ice-connected")
+            mediaConnected()
         case .failed:
             finish(notify: true, outcome: "failed")
         case .disconnected:
@@ -958,6 +979,7 @@ extension VoiceCall: RTCRtpReceiverDelegate {
         Task { @MainActor [weak self] in
             guard let self, let receiver = self.timingReceiver, ObjectIdentifier(receiver) == receiverID else { return }
             self.mark("audio-packet")
+            self.mediaConnected()
         }
     }
 }
@@ -1145,8 +1167,7 @@ extension VoiceCall: @preconcurrency CXProviderDelegate {
             return
         }
         pendingAnswer = action
-        session?.answerActionAt = .now
-        mark("answer-action")
+        startConnecting()
         if awaitingInvite { mark("waiting-invite") }
         if !awaitingInvite { answerSystem(action) }
     }
