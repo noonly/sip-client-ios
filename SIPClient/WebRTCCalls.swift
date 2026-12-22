@@ -79,6 +79,7 @@ final class VoiceCall: NSObject, ObservableObject {
     private var account: SIPAccount?
     private weak var transport: MQTTChat?
     private var credentials: (() async throws -> TURNResponse)?
+    private var turnPrefetch: Task<TURNResponse?, Never>?
     private var session: Session?
     private var peer: RTCPeerConnection?
     private var audioTrack: RTCAudioTrack?
@@ -159,7 +160,10 @@ final class VoiceCall: NSObject, ObservableObject {
         self.transport = transport
         self.account = account
         self.credentials = credentials
-        if awaitingInvite { mark("mqtt-ready") }
+        if awaitingInvite {
+            mark("mqtt-ready")
+            if transport.supportsCalls { prefetchPendingPush(for: account.user, credentials: credentials) }
+        }
         if let end = deferredEnd, end.user == account.user, end.until > .now {
             publish(end.action, id: end.id, to: end.peer)
         }
@@ -404,6 +408,47 @@ final class VoiceCall: NSObject, ObservableObject {
         number = call.peer
         self.phase = phase
         setTimeout(seconds, serial: call.serial)
+        if !awaitingInvite, let credentials { prefetchTURN(credentials) }
+    }
+
+    // PushKit reports the call first. Once the account is available, TURN can
+    // run alongside MQTT reconnect without waiting for the replayed invite.
+    func prefetchPendingPush(for user: String, credentials: @escaping () async throws -> TURNResponse) {
+        guard awaitingInvite, pushUser == user else { return }
+        prefetchTURN(credentials)
+    }
+
+    private func prefetchTURN(_ fetch: @escaping () async throws -> TURNResponse) {
+        guard let serial = session?.serial, turnPrefetch == nil else { return }
+        turnPrefetch = Task { [weak self] in
+            // A speculative failure must not end a ringing call.
+            try? await self?.requestTURN(serial: serial, fetch: fetch)
+        }
+    }
+
+    private func turnTicket(serial: UUID) async throws -> TURNResponse {
+        try check(serial)
+        if let pending = turnPrefetch {
+            let ticket = await pending.value
+            try check(serial)
+            turnPrefetch = nil
+            if let ticket, ticket.expires > Int64(Date.now.timeIntervalSince1970) + 35 {
+                return ticket
+            }
+        }
+        guard let credentials else { throw MQTTChatError.unavailable }
+        return try await requestTURN(serial: serial, fetch: credentials)
+    }
+
+    private func requestTURN(serial: UUID, fetch: () async throws -> TURNResponse) async throws -> TURNResponse {
+        try check(serial)
+        mark("turn-start", serial: serial)
+        logActivity("WEBRTC call=\(serialLabel) turn-request")
+        let ticket = try await fetch()
+        try check(serial)
+        mark("turn-ready", serial: serial)
+        logActivity("WEBRTC call=\(serialLabel) turn-ready")
+        return ticket
     }
 
     private func check(_ serial: UUID) throws {
@@ -426,13 +471,8 @@ final class VoiceCall: NSObject, ObservableObject {
             throw MQTTChatError.unavailable
         }
         try check(serial)
-        guard let credentials else { throw MQTTChatError.unavailable }
-        mark("turn-start", serial: serial)
-        logActivity("WEBRTC call=\(serialLabel) turn-request")
-        let ticket = try await credentials()
+        let ticket = try await turnTicket(serial: serial)
         try check(serial)
-        mark("turn-ready", serial: serial)
-        logActivity("WEBRTC call=\(serialLabel) turn-ready")
         let config = RTCConfiguration()
         config.sdpSemantics = .unifiedPlan
         config.iceServers = ticket.iceServers.map {
@@ -636,6 +676,8 @@ final class VoiceCall: NSObject, ObservableObject {
     private func finish(notify: Bool, outcome: String, showFailure: Bool = true, fromProvider: Bool = false,
                         endAction: CXEndCallAction? = nil) {
         guard let call = session else { return }
+        turnPrefetch?.cancel()
+        turnPrefetch = nil
         mark("end-" + outcome)
         stopRingback()
         // Keep the process runnable while the final signaling and call log are sent,

@@ -514,6 +514,7 @@ final class PhoneModel: NSObject, ObservableObject {
                 rememberedLogin = nil
             }
             account = candidate
+            prefetchIncomingTURN()
             syncVoIP()
             history = loadHistory(key: historyKey(candidate))
             loadContacts(for: candidate.storageKey)
@@ -956,6 +957,13 @@ final class PhoneModel: NSObject, ObservableObject {
         typingExpiry?.cancel()
         typingExpiry = nil
         if typingPeer != nil { typingPeer = nil }
+    }
+
+    private func prefetchIncomingTURN() {
+        guard !loggingOut, let account, AccountSession.supports(account) else { return }
+        voice.prefetchPendingPush(for: account.user) { [accountSession] in
+            try await accountSession.turnCredentials(for: account)
+        }
     }
 
     private func startMQTT() {
@@ -6450,6 +6458,7 @@ extension PhoneModel: @preconcurrency PKPushRegistryDelegate {
         let user = loggingOut || !confirmed ? nil : account?.user ?? rememberedLogin?.user
         guard voice.reportPush(payload.dictionaryPayload, user: user, required: required,
                                completion: completion) else { return }
+        prefetchIncomingTURN()
         if UIApplication.shared.applicationState == .background { messagesPaused = true }
         Task {
             await restoreLogin()
