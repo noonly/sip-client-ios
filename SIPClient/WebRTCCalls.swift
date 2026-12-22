@@ -1,5 +1,6 @@
 import AVFoundation
 import CallKit
+import Network
 import SwiftUI
 import UIKit
 import WebRTC
@@ -15,6 +16,49 @@ struct VoiceSignal: Codable {
     var expires: Int64? = nil
     var sdp: String? = nil
     var candidate: Candidate? = nil
+}
+
+// Keep raw ICE identifiers in memory only. SDP, addresses and TURN URLs
+// must never enter either the local log or a diagnostic submission.
+private struct SelectedRoute: Sendable {
+    let id: String
+    let details: String
+
+    static func read(_ stats: [String: RTCStatistics]) -> SelectedRoute? {
+        for transport in stats.values where transport.type == "transport" {
+            guard let id = transport.values["selectedCandidatePairId"] as? String,
+                  let pair = stats[id], pair.type == "candidate-pair",
+                  let localID = pair.values["localCandidateId"] as? String,
+                  let remoteID = pair.values["remoteCandidateId"] as? String,
+                  let local = stats[localID], local.type == "local-candidate",
+                  let remote = stats[remoteID], remote.type == "remote-candidate" else { continue }
+            return SelectedRoute(id: id, details: describe(local.values, remote.values))
+        }
+        return nil
+    }
+
+    static func describe(_ local: [String: NSObject], _ remote: [String: NSObject]) -> String {
+        func field(_ values: [String: NSObject], _ name: String, _ allowed: [String]) -> String {
+            guard let value = (values[name] as? String)?.lowercased(), allowed.contains(value) else { return "unknown" }
+            return value
+        }
+        func family(_ values: [String: NSObject]) -> String {
+            guard let address = (values["address"] ?? values["ip"]) as? String else { return "unknown" }
+            if IPv4Address(address) != nil { return "ipv4" }
+            if IPv6Address(address) != nil { return "ipv6" }
+            return "unknown"
+        }
+        let types = ["host", "srflx", "prflx", "relay"]
+        let left = field(local, "candidateType", types)
+        let right = field(remote, "candidateType", types)
+        let mode = [left, right].contains("relay") ? "turn" :
+            [left, right].contains("unknown") ? "unknown" : "direct"
+        let proto = field(local, "protocol", ["udp", "tcp"])
+        let relay = left == "relay" ? field(local, "relayProtocol", ["udp", "tcp", "tls", "dtls"]) : "na"
+        let network = field(local, "networkType", ["wifi", "cellular", "ethernet", "vpn"])
+        return "route=\(mode) protocol=\(proto) turnProtocol=\(relay) iceNetwork=\(network)" +
+            " local=\(left)/\(family(local)) remote=\(right)/\(family(remote))"
+    }
 }
 
 @MainActor
@@ -483,6 +527,7 @@ final class VoiceCall: NSObject, ObservableObject {
             throw MQTTChatError.unavailable
         }
         self.peer = peer
+        monitorRoute(peer)
         let audio = RTCAudioSession.sharedInstance()
         let settings = RTCAudioSessionConfiguration.webRTC()
         settings.category = AVAudioSession.Category.playAndRecord.rawValue
@@ -508,6 +553,48 @@ final class VoiceCall: NSObject, ObservableObject {
     }
 
     // All markers use this call's monotonic clock. Never log SDP, addresses or credentials.
+    private var routeMonitor: NWPathMonitor?
+    private var routeNetwork = "unknown"
+    private var routePairs = [String: Int]()
+    private var lastRoute: String?
+    private var routeSample: Task<Void, Never>?
+
+    private func monitorRoute(_ peer: RTCPeerConnection) {
+        let monitor = NWPathMonitor()
+        routeMonitor = monitor
+        monitor.pathUpdateHandler = { [weak self, weak peer] path in
+            let network = path.status != .satisfied ? "offline" : path.usesInterfaceType(.wifi) ? "wifi" :
+                path.usesInterfaceType(.cellular) ? "cellular" : path.usesInterfaceType(.wiredEthernet) ? "ethernet" : "other"
+            Task { @MainActor in
+                guard let self, let peer, self.peer === peer, self.routeNetwork != network else { return }
+                self.routeNetwork = network
+                if self.session?.connectedAt != nil { self.sampleRoute(peer) }
+            }
+        }
+        monitor.start(queue: DispatchQueue(label: "win.amazonberry.sipclient.call-path"))
+    }
+
+    private func sampleRoute(_ peer: RTCPeerConnection) {
+        guard self.peer === peer, let call = session else { return }
+        routeSample?.cancel()
+        routeSample = Task { [weak self, weak peer] in
+            // getStats may briefly return the preceding pair after a network handoff.
+            for delay in [0, 350, 1200] {
+                if delay > 0 { try? await Task.sleep(for: .milliseconds(delay)) }
+                guard !Task.isCancelled, let self, let peer, self.peer === peer else { return }
+                let report = await peer.statistics()
+                guard !Task.isCancelled, self.session?.serial == call.serial, self.peer === peer else { return }
+                guard let route = SelectedRoute.read(report.statistics) else { continue }
+                let number = self.routePairs[route.id] ?? (self.routePairs.count + 1)
+                self.routePairs[route.id] = number
+                let summary = "pair=\(number) network=\(self.routeNetwork) \(route.details)"
+                guard summary != self.lastRoute else { continue }
+                self.lastRoute = summary
+                self.logActivity("WEBRTC call=\(self.serialLabel) \(summary)")
+            }
+        }
+    }
+
     private var timingReceiver: RTCRtpReceiver?
     private var timingEvents = Set<String>()
 
@@ -678,6 +765,7 @@ final class VoiceCall: NSObject, ObservableObject {
         guard let call = session else { return }
         turnPrefetch?.cancel()
         turnPrefetch = nil
+        if peer != nil, lastRoute == nil { logActivity("WEBRTC call=\(serialLabel) pair=unknown network=\(routeNetwork)") }
         mark("end-" + outcome)
         stopRingback()
         // Keep the process runnable while the final signaling and call log are sent,
@@ -728,6 +816,13 @@ final class VoiceCall: NSObject, ObservableObject {
         #endif
         // Stop both media directions immediately. Only the local audio route stays alive for the cue.
         audioTrack?.isEnabled = false
+        routeSample?.cancel()
+        routeSample = nil
+        routeMonitor?.cancel()
+        routeMonitor = nil
+        routeNetwork = "unknown"
+        routePairs.removeAll()
+        lastRoute = nil
         timingReceiver?.delegate = nil
         timingReceiver = nil
         peer?.close()
@@ -786,6 +881,7 @@ final class VoiceCall: NSObject, ObservableObject {
         logActivity("WEBRTC call=\(serialLabel) ice-state=\(state.rawValue)")
         switch state {
         case .connected, .completed:
+            sampleRoute(peer)
             recovery?.cancel()
             timeout?.cancel()
             if session?.connectedAt == nil {
@@ -867,6 +963,12 @@ extension VoiceCall: RTCRtpReceiverDelegate {
 }
 
 extension VoiceCall: RTCPeerConnectionDelegate {
+    nonisolated func peerConnection(_ peerConnection: RTCPeerConnection, didChangeLocalCandidate local: RTCIceCandidate,
+                                    remoteCandidate remote: RTCIceCandidate, lastReceivedMs: Int32, changeReason: String) {
+        Task { @MainActor [weak self] in self?.sampleRoute(peerConnection) }
+    }
+
+
     nonisolated func peerConnection(_ peerConnection: RTCPeerConnection, didChange newState: RTCIceConnectionState) {
         Task { @MainActor [weak self] in self?.iceChanged(newState, peer: peerConnection) }
     }

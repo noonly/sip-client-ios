@@ -45,6 +45,7 @@ struct DiagnosticReport: Sendable {
         "^\(date) BADGE synced count=[0-9]{1,9} forced=(?:true|false) remove=(?:true|false)$",
         "^\(date) BADGE sync failed count=[0-9]{1,9} attempt=[1-4] remove=(?:true|false)$",
         "^\(date) WEBRTC call=[0-9A-Fa-f]{8} timing=(?:dial|push|mqtt-ready|invite-in|invite-out|reported|report-failed|ringing-in|answer-action|waiting-invite|accept-start|mic-check|turn-start|turn-ready|peer-ready|accept-out|accept-in|offer-in|offer-out|answer-in|answer-out|remote-sdp|local-sdp|local-candidate|remote-candidate|ice-checking|ice-connected|ice-failed|audio-activated|audio-deactivated|audio-packet|answer-timeout|failed-(?:accept|offer|remote-sdp)|end-(?:cancel|reject|busy|failed|hangup|timeout)) elapsedMs=[0-9]{1,12}(?: sinceAnswerMs=[0-9]{1,12})?$",
+        "^\(date) WEBRTC call=[0-9A-Fa-f]{8} pair=(?:unknown network=(?:wifi|cellular|ethernet|offline|other|unknown)|[1-9][0-9]{0,8} network=(?:wifi|cellular|ethernet|offline|other|unknown) route=(?:direct|turn|unknown) protocol=(?:udp|tcp|unknown) turnProtocol=(?:udp|tcp|tls|dtls|unknown|na) iceNetwork=(?:wifi|cellular|ethernet|vpn|unknown) local=(?:host|srflx|prflx|relay|unknown)/(?:ipv4|ipv6|unknown) remote=(?:host|srflx|prflx|relay|unknown)/(?:ipv4|ipv6|unknown))$",
         "^\(date) WEBRTC background call retained$",
         "^\(date) WEBRTC call=[0-9A-Fa-f]{8} (?:direction=(?:incoming|outgoing)|turn-request|turn-ready|ice-state=[0-9]{1,2}|connected(?: answerToConnectMs=[0-9]{1,9})?)$"
     ].joined(separator: "|"))
