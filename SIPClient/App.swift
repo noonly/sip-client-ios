@@ -622,6 +622,55 @@ final class PhoneModel: NSObject, ObservableObject {
               uploadedAttachment: ChatAttachment? = nil, quote: ChatQuote? = nil,
               forwarded: Bool = false, queuedAt: Date = .now,
               publishAfter predecessor: Task<Void, Never>? = nil, onQueued: (() -> Void)? = nil) async -> Bool {
+        guard ShareInbox.needsTextFile(text) else {
+            return await sendSingle(to: recipient, text: text, media: media, messageID: id,
+                                    sharedThumbnail: sharedThumbnail, uploadedAttachment: uploadedAttachment,
+                                    quote: quote, forwarded: forwarded, queuedAt: queuedAt,
+                                    publishAfter: predecessor, onQueued: onQueued)
+        }
+        guard text.utf8.count <= ShareInbox.maxBytes else {
+            error = AttachmentError.size.localizedDescription
+            return false
+        }
+        guard let owner = storageAccount, !loggingOut, !managingAccounts,
+              !sendingMessageIDs.contains(id) else { return false }
+        let key = owner.storageKey
+        let hasMedia = media != nil || uploadedAttachment != nil
+        let fileID = hasMedia ? UUID() : id
+        let document = DraftMedia(name: ShareInbox.textFileName(fileID), kind: .file, data: Data(text.utf8))
+        // Keep the draft intact if the generated file cannot be saved for retry.
+        let local: ChatAttachment
+        do {
+            local = try AttachmentService(account: owner, session: accountSession)
+                .stageOutgoing(id: fileID, name: document.name, kind: .file, data: document.data, file: nil)
+        } catch {
+            self.error = AppLanguage.text("发送失败") + "\n" + error.localizedDescription
+            return false
+        }
+        // A chat message can carry one attachment. Queue both before waiting on either upload.
+        if hasMedia {
+            let original = Task { @MainActor in
+                guard self.storageAccountKey == key else { return false }
+                return await self.sendSingle(to: recipient, text: "", media: media, messageID: id,
+                                             sharedThumbnail: sharedThumbnail, uploadedAttachment: uploadedAttachment,
+                                             quote: quote, forwarded: forwarded, queuedAt: queuedAt,
+                                             publishAfter: predecessor)
+            }
+            let ordered = Task { _ = await original.value }
+            let sent = await sendSingle(to: recipient, text: "", media: document, messageID: fileID, stagedFile: local,
+                                        forwarded: forwarded, queuedAt: queuedAt.addingTimeInterval(0.000001),
+                                        publishAfter: ordered, onQueued: onQueued)
+            let originalSent = await original.value
+            return originalSent && sent
+        }
+        return await sendSingle(to: recipient, text: "", media: document, messageID: id, stagedFile: local, quote: quote,
+                                forwarded: forwarded, queuedAt: queuedAt, publishAfter: predecessor, onQueued: onQueued)
+    }
+
+    private func sendSingle(to recipient: String, text: String, media: DraftMedia?, messageID id: UUID,
+                            sharedThumbnail: URL? = nil, uploadedAttachment: ChatAttachment? = nil,
+                            stagedFile: ChatAttachment? = nil, quote: ChatQuote? = nil, forwarded: Bool, queuedAt: Date,
+                            publishAfter predecessor: Task<Void, Never>?, onQueued: (() -> Void)? = nil) async -> Bool {
         guard let key = storageAccountKey, !loggingOut, !managingAccounts,
               sendingMessageIDs.insert(id).inserted else { return false }
         defer { sendingMessageIDs.remove(id) }
@@ -633,8 +682,8 @@ final class PhoneModel: NSObject, ObservableObject {
                                      pendingAttachmentName: media?.name, mqtt: true)
         var staged: ChatAttachment?
         if uploadedAttachment == nil, let media {
-            staged = try? localService?.stageOutgoing(id: id, name: media.name, kind: media.kind,
-                                                      data: media.data, file: media.videoFile?.url)
+            staged = stagedFile ?? (try? localService?.stageOutgoing(id: id, name: media.name, kind: media.kind,
+                                                                    data: media.data, file: media.videoFile?.url))
             if let staged {
                 record.attachment = staged
                 record.pendingAttachmentName = nil
@@ -3812,7 +3861,12 @@ struct Conversation: View {
         let marked = editor?.markedTextRange != nil
         if marked { editor?.unmarkText() }
         let originalDraft = focused ? (editor?.text ?? draft) : draft
-        let body = originalDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = originalDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let body = !trimmed.isEmpty && ShareInbox.needsTextFile(originalDraft) ? originalDraft : trimmed
+        guard body.utf8.count <= ShareInbox.maxBytes else {
+            model.error = AttachmentError.size.localizedDescription
+            return
+        }
         let media = pendingMedia
         let quote = draftQuote
         let id = UUID()

@@ -38,11 +38,20 @@ enum ShareInbox {
             .appendingPathComponent(digest, isDirectory: true)
     }
 
+    static func needsTextFile(_ text: String) -> Bool {
+        text.utf8.count > maxTextBytes
+    }
+
+    static func textFileName(_ id: UUID) -> String {
+        "Text-\(id.uuidString.prefix(8)).txt"
+    }
+
     static func messageText(_ value: String) throws -> String {
         let text = value.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { throw AttachmentError.download }
-        guard text.utf8.count <= maxTextBytes else { throw SIPError.tooLong }
-        return text
+        guard value.utf8.count <= maxBytes else { throw AttachmentError.size }
+        // Preserve indentation and line breaks when converting the original to a document.
+        return needsTextFile(value) ? value : text
     }
 
     static func webURL(_ value: String) -> URL? {
@@ -259,8 +268,10 @@ enum ShareInbox {
             let file = folder.appendingPathComponent(name)
             let text: String
             var attachment = job.sharedPhotos?[name] ?? job.uploadedImages?[id]
-            if [textExtension, linkExtension].contains(file.pathExtension) {
-                text = try messageText(String(contentsOf: file, encoding: .utf8))
+            let sharedText = [textExtension, linkExtension].contains(file.pathExtension)
+                ? try messageText(String(contentsOf: file, encoding: .utf8)) : nil
+            if let sharedText, !needsTextFile(sharedText) {
+                text = sharedText
             } else {
                 text = ""
                 if attachment == nil {
@@ -275,7 +286,8 @@ enum ShareInbox {
                         if isVideo(named: name) {
                             attachment = try await service.uploadVideo(file, name: name, recipient: recipient, retainLocalCopy: false)
                         } else {
-                            attachment = try await service.upload(Data(contentsOf: file), name: name,
+                            let uploadName = sharedText == nil ? name : textFileName(id)
+                            attachment = try await service.upload(Data(contentsOf: file), name: uploadName,
                                                                  kind: .file, recipient: recipient, retainLocalCopy: false)
                         }
                         if job.uploadedImages == nil { job.uploadedImages = [:] }

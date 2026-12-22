@@ -249,9 +249,9 @@ private struct MediaShareForm: View {
     private func message(from provider: NSItemProvider) async throws -> String {
         var text: String?
         if provider.hasItemConformingToTypeIdentifier(UTType.text.identifier) {
-            text = try? await loadString(from: provider).trimmingCharacters(in: .whitespacesAndNewlines)
+            text = try? await loadString(from: provider)
         }
-        if let text, !text.isEmpty {
+        if let text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             if provider.hasItemConformingToTypeIdentifier(UTType.url.identifier),
                let link = try? await loadLink(from: provider), !text.contains(link) {
                 return text + "\n" + link
